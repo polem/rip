@@ -1,10 +1,12 @@
 //! `Capture` on the system's audio inputs and `Playback` on its output, through cpal.
 
+mod monitor;
 mod output;
 
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
-use std::sync::mpsc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, RecvTimeoutError};
+use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
@@ -13,8 +15,12 @@ use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened};
 use rtrb::Producer;
 
+use crate::monitor::Monitor;
+
 /// Higher rates only make larger files of a record.
 const MAX_RATE: u32 = 96_000;
+/// How soon a stream's thread acts on a change, such as listening to the input.
+const TICK: Duration = Duration::from_millis(50);
 
 pub struct Cpal;
 
@@ -41,25 +47,32 @@ impl Capture for Cpal {
         input: Option<&str>,
         pair: usize,
         frames: Producer<[f32; 2]>,
+        monitor: Arc<AtomicBool>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened> {
         let input = input.map(str::to_string);
-        on_own_thread(move || open_stream(input.as_deref(), pair, frames, glitches))
+        on_own_thread(
+            move || open_stream(input.as_deref(), pair, frames, monitor, glitches),
+            |(_, monitor): &mut (cpal::Stream, Monitor)| monitor.tick(),
+        )
     }
 }
 
-/// Opens a stream on a thread of its own; dropping the handle closes it.
-fn on_own_thread(
-    open: impl FnOnce() -> Result<(cpal::Stream, u32)> + Send + 'static,
+/// Opens streams on a thread of its own, which `tick`s them now and then; dropping the handle closes them.
+fn on_own_thread<T: 'static>(
+    open: impl FnOnce() -> Result<(T, u32)> + Send + 'static,
+    mut tick: impl FnMut(&mut T) + Send + 'static,
 ) -> Result<Opened> {
     let (stop, stopped) = mpsc::channel::<()>();
     let (started, result) = mpsc::channel();
     // cpal streams are not `Send` on every host: they live and die on this thread.
     let thread = std::thread::spawn(move || match open() {
-        Ok((stream, rate)) => {
+        Ok((mut streams, rate)) => {
             let _ = started.send(Ok(rate));
-            let _ = stopped.recv();
-            drop(stream);
+            while stopped.recv_timeout(TICK) == Err(RecvTimeoutError::Timeout) {
+                tick(&mut streams);
+            }
+            drop(streams);
         }
         Err(e) => {
             let _ = started.send(Err(e));
@@ -129,22 +142,25 @@ fn open_stream(
     input: Option<&str>,
     pair: usize,
     mut frames: Producer<[f32; 2]>,
+    on: Arc<AtomicBool>,
     glitches: Arc<Glitches>,
-) -> Result<(cpal::Stream, u32)> {
+) -> Result<((cpal::Stream, Monitor), u32)> {
     let device = find_device(input)?;
     let config = input_config(device.supported_input_configs()?, pair)?;
     let (channels, rate) = (usize::from(config.channels), config.sample_rate);
+    let (mut listened, heard) = monitor::ring(rate);
+    let monitor = Monitor {
+        on: Arc::clone(&on),
+        rate,
+        frames: Some(heard),
+        stream: None,
+    };
     let errors = Arc::clone(&glitches);
     let stream = device.build_input_stream(
         config,
         move |data: &[f32], _: &_| {
-            let count = data.len() / channels;
-            let room = count.min(frames.slots());
-            let chunk = frames.write_chunk_uninit(room).unwrap();
-            chunk.fill_from_iter(data.chunks_exact(channels).map(|f| stereo(f, pair)));
-            if room < count {
-                (glitches.dropped).fetch_add((count - room) as u64, Ordering::Relaxed);
-            }
+            let monitor = on.load(Ordering::Relaxed).then_some(&mut listened);
+            route(data, channels, pair, &mut frames, monitor, &glitches);
         },
         move |_| {
             errors.errors.fetch_add(1, Ordering::Relaxed);
@@ -152,5 +168,75 @@ fn open_stream(
         None,
     )?;
     stream.play()?;
-    Ok((stream, rate))
+    Ok(((stream, monitor), rate))
+}
+
+/// Pushes the frames of `data`, `channels` samples each, to the take's `frames`, and to `monitor` when listened to:
+/// frames the take has no room for are lost, and counted; those the monitor has none for are only not heard.
+fn route(
+    data: &[f32],
+    channels: usize,
+    pair: usize,
+    frames: &mut Producer<[f32; 2]>,
+    monitor: Option<&mut Producer<[f32; 2]>>,
+    glitches: &Glitches,
+) {
+    let count = data.len() / channels;
+    let push = |ring: &mut Producer<[f32; 2]>| {
+        let room = count.min(ring.slots());
+        let chunk = ring.write_chunk_uninit(room).unwrap();
+        chunk.fill_from_iter(data.chunks_exact(channels).map(|f| stereo(f, pair)))
+    };
+    let room = push(frames);
+    if room < count {
+        (glitches.dropped).fetch_add((count - room) as u64, Ordering::Relaxed);
+    }
+    if let Some(monitor) = monitor {
+        push(monitor);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use rtrb::{Consumer, RingBuffer};
+
+    use super::*;
+
+    /// Two frames of a four-channel input.
+    const DATA: [f32; 8] = [0.0, 0.1, 0.2, 0.3, 1.0, 1.1, 1.2, 1.3];
+
+    fn drain(consumer: &mut Consumer<[f32; 2]>) -> Vec<[f32; 2]> {
+        std::iter::from_fn(|| consumer.pop().ok()).collect()
+    }
+
+    #[test]
+    fn a_listened_input_reaches_both_the_take_and_the_output() {
+        let (mut take, mut taken) = RingBuffer::new(4);
+        let (mut monitor, mut heard) = RingBuffer::new(4);
+
+        route(
+            &DATA,
+            4,
+            1,
+            &mut take,
+            Some(&mut monitor),
+            &Glitches::default(),
+        );
+
+        assert_eq!(drain(&mut taken), [[0.2, 0.3], [1.2, 1.3]]);
+        assert_eq!(drain(&mut heard), [[0.2, 0.3], [1.2, 1.3]]);
+    }
+
+    #[test]
+    fn frames_the_output_has_no_room_for_are_not_lost_from_the_take() {
+        let (mut take, mut taken) = RingBuffer::new(4);
+        let (mut monitor, mut heard) = RingBuffer::new(1);
+        let glitches = Glitches::default();
+
+        route(&DATA, 4, 1, &mut take, Some(&mut monitor), &glitches);
+
+        assert_eq!(drain(&mut taken), [[0.2, 0.3], [1.2, 1.3]]);
+        assert_eq!(drain(&mut heard), [[0.2, 0.3]]);
+        assert_eq!(glitches.dropped.load(Ordering::Relaxed), 0);
+    }
 }

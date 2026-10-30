@@ -13,7 +13,7 @@ use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Field, Format, Side, Track, side_name};
-use crate::levels::{self, Meter};
+use crate::levels::{self, LEVELS_PER_SECOND, Meter, Silence};
 use crate::photo::{self, Photo};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
@@ -56,6 +56,10 @@ pub struct Ripper {
     playing: Mutex<Option<Playing>>,
     gains: Arc<Gains>,
     acoustid_key: Mutex<Option<String>>,
+    /// Whether a recording's input is played on the output as it comes.
+    monitor: Arc<AtomicBool>,
+    /// Seconds of silence after music that end a recording, 0 for never.
+    stop_after_silence: AtomicU32,
 }
 
 /// What a recording screen shows, polled a few times a second.
@@ -71,6 +75,8 @@ pub struct Status {
     pub errors: u64,
     /// The peak stayed below −40 dBFS for the last `QUIET_SECONDS`.
     pub quiet: bool,
+    /// The recording ended by itself, after its silence: its side is saved, `stop` returns it.
+    pub stopped_on_silence: bool,
 }
 
 struct Recording {
@@ -91,6 +97,7 @@ struct Shared {
     peaks: [AtomicU32; 2],
     /// Frames written when the peak last reached `QUIET_PEAK`.
     loud: AtomicU64,
+    stopped_on_silence: AtomicBool,
     glitches: Arc<Glitches>,
 }
 
@@ -132,7 +139,19 @@ impl Ripper {
             playing: Mutex::new(None),
             gains: Arc::default(),
             acoustid_key: Mutex::new(None),
+            monitor: Arc::default(),
+            stop_after_silence: AtomicU32::new(20),
         })
+    }
+
+    /// Plays a recording's input on the output as it comes, to listen with headphones; at once when recording.
+    pub fn set_monitor(&self, on: bool) {
+        self.monitor.store(on, Ordering::Relaxed);
+    }
+
+    /// The seconds of silence after music that end the next recording, 0 for never.
+    pub fn set_stop_after_silence(&self, seconds: u32) {
+        self.stop_after_silence.store(seconds, Ordering::Relaxed);
     }
 
     pub fn with_playback(self, playback: Arc<dyn Playback>) -> Self {
@@ -286,7 +305,7 @@ impl Ripper {
         let mut recording = self.recording.lock().unwrap();
         self.stop_playback()?;
         if let Some(ended) = recording.take_if(|r| r.writer.is_finished()) {
-            // Ended by a failure no `stop` came for: its side is saved already.
+            // Ended by a failure or its silence, which no `stop` came for: its side is saved already.
             let _ = ended.writer.join();
         }
         ensure!(recording.is_none(), "already recording");
@@ -298,9 +317,13 @@ impl Ripper {
 
         let (producer, consumer) = RingBuffer::new(BUFFER_FRAMES);
         let shared = Arc::new(Shared::default());
-        let opened = self
-            .capture
-            .open(input, pair, producer, Arc::clone(&shared.glitches))?;
+        let opened = self.capture.open(
+            input,
+            pair,
+            producer,
+            Arc::clone(&self.monitor),
+            Arc::clone(&shared.glitches),
+        )?;
         let take = self.store.record(album, &file, opened.rate)?;
         // Kept in the album from the start: should the app be killed, the take is found again.
         record.sides.push(Side {
@@ -320,6 +343,7 @@ impl Ripper {
             album: album.to_string(),
             file,
             rate: opened.rate,
+            stop_after_silence: self.stop_after_silence.load(Ordering::Relaxed) * LEVELS_PER_SECOND,
             shared: Arc::clone(&shared),
         };
         *recording = Some(Recording {
@@ -352,8 +376,9 @@ impl Ripper {
         let frames = r.shared.frames.load(Ordering::Acquire);
         let loud = r.shared.loud.load(Ordering::Relaxed);
         Status {
-            // Its writer ends early only on an error, which `stop` returns.
+            // Its writer ends early only on an error, which `stop` returns, or on its silence.
             recording: !r.writer.is_finished(),
+            stopped_on_silence: r.shared.stopped_on_silence.load(Ordering::Acquire),
             rate: r.rate,
             frames,
             left_db,
@@ -843,14 +868,18 @@ struct Writer {
     album: String,
     file: String,
     rate: u32,
+    /// Levels of silence after music that end the recording, 0 for never.
+    stop_after_silence: u32,
     shared: Arc<Shared>,
 }
 
 impl Writer {
     fn run(mut self) -> Result<Album> {
         let mut levels = Vec::new();
+        let mut silence = Silence::default();
         let mut taken = 0;
         let mut flushed = Instant::now();
+        let window = levels::window(self.rate) as usize;
         let written = (|| -> Result<()> {
             loop {
                 if self.shared.stop.load(Ordering::Acquire) {
@@ -861,7 +890,8 @@ impl Writer {
                 if available > 0 {
                     let chunk = self.frames.read_chunk(available)?;
                     let (first, second) = chunk.as_slices();
-                    for part in [first, second] {
+                    // A level at a time: a recording stopping on silence ends right at it.
+                    for part in first.chunks(window).chain(second.chunks(window)) {
                         let from = levels.len();
                         self.meter.push(part, &mut levels);
                         self.take.write(part, &levels[from..])?;
@@ -875,6 +905,15 @@ impl Writer {
                         }
                         // Released after `loud`: a status reading these frames reads it as of them.
                         self.shared.frames.store(taken, Ordering::Release);
+                        let silent = levels[from..].iter().map(|&l| silence.push(l)).max();
+                        if self.stop_after_silence > 0
+                            && silent.is_some_and(|s| s >= self.stop_after_silence)
+                        {
+                            self.shared
+                                .stopped_on_silence
+                                .store(true, Ordering::Release);
+                            return Ok(());
+                        }
                     }
                     chunk.commit_all();
                 }

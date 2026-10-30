@@ -1,6 +1,6 @@
 use std::any::Any;
 use std::sync::Arc;
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 
 use anyhow::Result;
 use rtrb::{Consumer, Producer};
@@ -33,12 +33,13 @@ pub trait Capture: Send + Sync {
     fn inputs(&self) -> Result<Vec<Input>>;
     /// Opens `input`, the system's default when `None`, at its own rate, never resampled: the frames of its
     /// channels `2·pair` and `2·pair + 1`, as `inputs::stereo` takes them, are pushed to `frames` from the audio
-    /// callback.
+    /// callback. While `monitor` is set, they are played on the default output too, at once.
     fn open(
         &self,
         input: Option<&str>,
         pair: usize,
         frames: Producer<[f32; 2]>,
+        monitor: Arc<AtomicBool>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened>;
 }

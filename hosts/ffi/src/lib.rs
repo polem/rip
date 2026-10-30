@@ -144,6 +144,7 @@ pub struct Status {
     pub dropped: u64,
     pub errors: u64,
     pub quiet: bool,
+    pub stopped_on_silence: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -370,6 +371,16 @@ impl Ripper {
 
     pub fn stop(&self) -> Result<Album> {
         Ok(self.ripper.stop()?)
+    }
+
+    /// Plays the recording's input on the output, for headphones: on iOS, under a `.playAndRecord` session.
+    pub fn set_monitor(&self, on: bool) {
+        self.ripper.set_monitor(on);
+    }
+
+    /// The seconds of silence after music that end the next recording, 0 for never.
+    pub fn set_stop_after_silence(&self, seconds: u32) {
+        self.ripper.set_stop_after_silence(seconds);
     }
 
     pub fn delete_side(&self, album: String, side: u32) -> Result<Album> {

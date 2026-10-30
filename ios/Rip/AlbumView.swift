@@ -99,7 +99,7 @@ struct AlbumView: View {
                 Button(exporting ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { export() }
                     .disabled(exporting || album.sides.isEmpty)
             } footer: {
-                Text("Into \(Library.folder.appending(path: "Music").path(percentEncoded: false))")
+                Text("Into \(library.exports.path(percentEncoded: false))")
             }
             Section("Contribute") {
                 Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }

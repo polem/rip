@@ -11,8 +11,12 @@ struct RecordView: View {
     @State private var recording = false
     @State private var busy = false
     @State private var status: Status?
+    @State private var stoppedOnSilence = false
+    /// The session plays as it records: on iOS, listening can be switched only then.
+    @State private var sessionPlays = false
 
     var body: some View {
+        @Bindable var library = library
         NavigationStack {
             Form {
                 Picker("Input", selection: $input) {
@@ -34,6 +38,11 @@ struct RecordView: View {
                     meter("R", status?.rightDb ?? -90)
                 } footer: {
                     Text("Keep the loudest passages under −1 dB.")
+                }
+                Section {
+                    Toggle("Listen", isOn: $library.listen).disabled(listenLocked)
+                } footer: {
+                    Text("Plays the input in wired or USB headphones while recording.")
                 }
                 if let status {
                     LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
@@ -60,20 +69,35 @@ struct RecordView: View {
         }
         .interactiveDismissDisabled(recording || busy)
         .onAppear { inputs = AudioSession.inputs(library.ripper) }
-        .onDisappear { if !recording { AudioSession.end() } }
+        .onDisappear {
+            if !recording { AudioSession.end() }
+            if stoppedOnSilence { library.notice = "Stopped after \(library.stopAfterSilence) s of silence" }
+        }
         .onChange(of: input) { choosePair() }
         .onChange(of: pair) { if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) } }
         .task(id: recording) {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
                 self.status = status
-                if !status.recording { stop() }
+                if !status.recording {
+                    stoppedOnSilence = status.stoppedOnSilence
+                    stop()
+                }
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
     }
 
     private var choice: InputChoice? { inputs.first { $0.id == input } }
+
+    /// Switching a running session from `.record` to `.playAndRecord` would reconfigure the input under the take.
+    private var listenLocked: Bool {
+        #if os(iOS)
+        recording && !sessionPlays
+        #else
+        false
+        #endif
+    }
 
     /// Each interface's pair last recorded, by its name.
     private static func pairKey(_ input: InputChoice) -> String { "pair.\(input.name)" }
@@ -107,10 +131,11 @@ struct RecordView: View {
 
     private func start() {
         busy = true
-        Task { [id, pair, ripper = library.ripper] in
+        Task { [id, pair, ripper = library.ripper, listen = library.listen] in
             defer { busy = false }
             do {
-                let device = try await AudioSession.prepare(input)
+                let device = try await AudioSession.prepare(input, listen: listen)
+                sessionPlays = listen
                 try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
                 recording = true
                 setIdleTimer(disabled: true)
