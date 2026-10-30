@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::speed::SpeedCheck;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Album {
@@ -29,6 +31,8 @@ pub struct Side {
     pub rate: u32,
     pub frames: u64,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub speed: Option<SpeedCheck>,
 }
 
 /// A track's frames in its side's take.
@@ -41,6 +45,12 @@ pub struct Track {
     /// Empty when it is the album's.
     pub artist: String,
     pub musicbrainz_recording: Option<String>,
+    /// Its length on the release, in seconds.
+    pub release_seconds: Option<u32>,
+    pub bpm: Option<f64>,
+    /// In standard notation: `Am`, `F#`.
+    pub key: Option<String>,
+    pub tuning_cents: Option<f32>,
 }
 
 /// A track to encode from a take into the music folder.
@@ -142,6 +152,7 @@ impl Album {
                     "" => String::new(),
                     _ => (s / 2 + 1).to_string(),
                 };
+                let bpm = track.bpm.map(|bpm| format!("{bpm:.0}")).unwrap_or_default();
                 let tags = [
                     ("ARTIST", or(&track.artist, artist)),
                     ("ALBUMARTIST", artist),
@@ -162,6 +173,8 @@ impl Album {
                     ("DISCOGS_RELEASE_ID", &id(&self.discogs_id)),
                     // No standard tag holds it: Picard keeps it only in its hidden `_musicbrainz_tracknumber`.
                     ("VINYLTRACK", &position),
+                    ("BPM", &bpm),
+                    ("INITIALKEY", track.key.as_deref().unwrap_or_default()),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())

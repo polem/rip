@@ -10,6 +10,7 @@ use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use rip_core::ports::{Catalog, Fingerprints, Input};
+use rip_core::speed::SpeedCheck;
 use rip_core::{Album, Candidate, Criteria, Exported, Side, Source, Status, Track};
 use store_files::Files;
 
@@ -38,6 +39,14 @@ pub struct Side {
     pub rate: u32,
     pub frames: u64,
     pub tracks: Vec<Track>,
+    pub speed: Option<SpeedCheck>,
+}
+
+#[uniffi::remote(Record)]
+pub struct SpeedCheck {
+    pub ratio: f64,
+    pub confidence: f32,
+    pub wrong_rpm: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -47,6 +56,10 @@ pub struct Track {
     pub title: String,
     pub artist: String,
     pub musicbrainz_recording: Option<String>,
+    pub release_seconds: Option<u32>,
+    pub bpm: Option<f64>,
+    pub key: Option<String>,
+    pub tuning_cents: Option<f32>,
 }
 
 #[uniffi::remote(Record)]
@@ -272,6 +285,11 @@ impl Ripper {
 
     pub fn apply_release(&self, album: String, source: Source, id: String) -> Result<Album> {
         Ok(self.ripper.apply_release(&album, source, &id)?)
+    }
+
+    /// Measures every track's tempo, key and tuning, and checks each side's speed: call it off the main thread.
+    pub fn analyse(&self, album: String) -> Result<Album> {
+        Ok(self.ripper.analyse(&album)?)
     }
 
     pub fn discogs_request_token(&self, callback: String) -> Result<DiscogsAuthorization> {

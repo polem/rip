@@ -6,6 +6,7 @@ fn side(file: &str, track: Track) -> Side {
         rate: 8000,
         frames: 8000,
         tracks: vec![track],
+        speed: None,
     }
 }
 
@@ -93,4 +94,29 @@ fn the_tracks_of_a_single_disc_are_numbered_across_its_sides() {
     assert_eq!(tag("TRACKNUMBER"), Some("2"));
     assert_eq!(tag("TRACKTOTAL"), Some("2"));
     assert_eq!(tag("DISCNUMBER"), None);
+}
+
+#[test]
+fn a_track_is_tagged_with_its_rounded_tempo_and_its_key() {
+    let album = Album {
+        sides: vec![side(
+            "side-a.wav",
+            Track {
+                bpm: Some(123.6),
+                key: Some("Am".to_string()),
+                ..Track::default()
+            },
+        )],
+        ..Album::default()
+    };
+
+    let tags = &album.exports()[0].tags;
+
+    assert_eq!(
+        tags[tags.len() - 2..],
+        [
+            ("BPM".to_string(), "124".to_string()),
+            ("INITIALKEY".to_string(), "Am".to_string())
+        ]
+    );
 }

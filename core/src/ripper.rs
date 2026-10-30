@@ -1,12 +1,14 @@
 //! The use cases: albums, recording a side, identifying its release, editing its tracks, exporting them.
 
 use std::any::Any;
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, ensure};
+use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Side, side_name};
@@ -15,7 +17,7 @@ use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Store, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
-use crate::split;
+use crate::{speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
 const BUFFER_FRAMES: usize = 4 * 96_000;
@@ -183,6 +185,7 @@ impl Ripper {
             rate: opened.rate,
             frames: 0,
             tracks: Vec::new(),
+            speed: None,
         });
         self.store.save(&record)?;
         let writer = Writer {
@@ -306,6 +309,48 @@ impl Ripper {
             .collect())
     }
 
+    /// Every track's tempo, key and tuning, in parallel, and each side's speed from them.
+    pub fn analyse(&self, album: &str) -> Result<Album> {
+        let analysed = self.store.album(album)?;
+        let analyses: HashMap<_, _> = std::thread::scope(|scope| {
+            let analysers: Vec<_> = (analysed.sides.iter())
+                .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
+                .map(|(side, track)| {
+                    let analysis = scope.spawn(|| {
+                        let mut analyser = Analyser::new(side.rate);
+                        self.store.read(
+                            &analysed.id,
+                            &side.file,
+                            track.start,
+                            track.end - track.start,
+                            &mut |frames| analyser.push(frames),
+                        )?;
+                        anyhow::Ok(analyser.finish())
+                    });
+                    ((side.file.as_str(), track.start, track.end), analysis)
+                })
+                .collect();
+            (analysers.into_iter())
+                .map(|(track, analysis)| Ok((track, analysis.join().unwrap()?)))
+                .collect::<Result<_>>()
+        })?;
+        // Read again: the album may have been edited meanwhile, and only tracks left as they were are analysed.
+        let mut album = self.store.album(album)?;
+        for side in &mut album.sides {
+            for track in &mut side.tracks {
+                if let Some(analysis) = analyses.get(&(side.file.as_str(), track.start, track.end))
+                {
+                    track.bpm = analysis.bpm;
+                    track.key = analysis.key.map(|k| k.name());
+                    track.tuning_cents = analysis.tuning_cents;
+                }
+            }
+            side.speed = speed::check(side);
+        }
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
     /// Every catalogue's candidates, interleaved: one failing hides the others' only when all fail.
     pub fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
         let results: Vec<_> = std::thread::scope(|scope| {
@@ -398,6 +443,7 @@ impl Ripper {
                 track.title = named.title.clone();
                 track.artist = named.artist.clone();
                 track.musicbrainz_recording = named.musicbrainz_recording.clone();
+                track.release_seconds = named.seconds;
             }
         }
         // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.

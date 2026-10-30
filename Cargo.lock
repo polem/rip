@@ -1271,10 +1271,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "rip-analysis"
+version = "0.1.0"
+dependencies = [
+ "rustfft",
+]
+
+[[package]]
 name = "rip-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "rip-analysis",
  "rtrb",
  "serde",
 ]
