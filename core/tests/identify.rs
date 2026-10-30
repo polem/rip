@@ -9,7 +9,7 @@ use rip_core::ports::{
 };
 use rip_core::{
     Album, Candidate, Criteria, Export, Field, Level, Line, Photo, PhotoKind, Reading, Release,
-    ReleaseTrack, Ripper, Side, Source, Track,
+    ReleaseTrack, Ripper, Second, Side, Source, Track,
 };
 use rtrb::Producer;
 
@@ -93,6 +93,10 @@ impl Store for Memory {
 
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
+    }
+
+    fn save_log(&self, _: &str, _: &str, _: &[Second]) -> Result<()> {
+        unreachable!()
     }
 }
 

@@ -132,11 +132,32 @@ impl Silence {
 /// 0.5 for a second at most.
 pub const MUSIC: f32 = 0.4;
 
-/// Whether `music`, a probability per second, heard music and then nine in ten of its last `seconds` were not.
+/// Above it for two seconds in a row, the classifier surely hears music: it gave 0.47 to 0.52 for an idle input's
+/// mains hum, and 0.8 to 0.97 for a record's music.
+pub const SURE_MUSIC: f32 = 0.6;
+
+/// Whether `music`, a probability per second, surely heard music.
+pub fn music_heard(music: &[f32]) -> bool {
+    music.windows(2).any(|w| w.iter().all(|&p| p >= SURE_MUSIC))
+}
+
+/// Whether `music`, a probability per second, surely heard music and then nine in ten of its last `seconds` were
+/// not: a beat-only intro, at 0.1 to 0.4, never ends a side that has not begun.
 pub fn music_ended(music: &[f32], seconds: usize) -> bool {
     let Some(last) = music.len().checked_sub(seconds) else {
         return false;
     };
     let low = music[last..].iter().filter(|&&p| p < MUSIC).count();
-    music.iter().any(|&p| p >= MUSIC) && low >= seconds * 9 / 10
+    music_heard(&music[..last]) && low >= seconds * 9 / 10
+}
+
+/// The value below which `q` of `values`, none empty, are.
+pub(crate) fn quantile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
+    let mut values: Vec<f32> = values.collect();
+    values.sort_by(f32::total_cmp);
+    values[((values.len() - 1) as f32 * q) as usize]
+}
+
+pub(crate) fn db(amplitude: f32) -> f32 {
+    20.0 * amplitude.max(1e-9).log10()
 }

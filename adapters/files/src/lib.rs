@@ -11,7 +11,7 @@ use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
 use rip_core::ports::{Encoder, Pcm, Store, TakeWriter};
 use rip_core::sound::{Processor, normalising_gain};
-use rip_core::{Album, Export, Level};
+use rip_core::{Album, Export, Level, Second};
 
 pub use tags::tag;
 
@@ -203,6 +203,11 @@ impl Store for Files {
         let folder = self.folder(album)?;
         fs::create_dir_all(&folder)?;
         Ok(fs::write(folder.join(file), jpeg)?)
+    }
+
+    fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()> {
+        let path = self.folder(album)?.join(file).with_extension("log.json");
+        Ok(fs::write(path, serde_json::to_vec_pretty(log)?)?)
     }
 }
 

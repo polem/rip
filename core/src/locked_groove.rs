@@ -1,6 +1,6 @@
 //! Finds a side's locked groove: the needle looping at its end, the same crackle every turn, quiet in between.
 
-use crate::levels::{LEVELS_PER_SECOND, Level, MUSIC};
+use crate::levels::{LEVELS_PER_SECOND, Level, MUSIC, quantile};
 
 /// A turn at 33⅓ and at 45 rpm, in seconds.
 const TURNS: [f32; 2] = [1.8, 4.0 / 3.0];
@@ -59,6 +59,15 @@ impl LockedGroove {
             let crests: Vec<f32> = (window.iter())
                 .map(|l| 20.0 * (l.peak.max(1e-9) / l.rms.max(1e-9)).log10())
                 .collect();
+            // Each the loudest of its level and its neighbours': a turn of 35.6 levels, at 1 % fast, falls a level
+            // early one turn in two, and would not be alike.
+            let crests: Vec<f32> = (0..crests.len())
+                .map(|i| {
+                    crests[i.saturating_sub(1)..(i + 2).min(crests.len())]
+                        .iter()
+                        .fold(0.0, |a, &b| f32::max(a, b))
+                })
+                .collect();
             let lags = (turn * (1.0 - SPEED_ERROR)).floor() as usize
                 ..=(turn * (1.0 + SPEED_ERROR)).ceil() as usize;
             let alike = lags.map(|lag| likeness(&crests[..crests.len() - lag], &crests[lag..]));
@@ -72,12 +81,6 @@ impl LockedGroove {
 pub fn locked_groove(levels: &[Level], music: &[f32]) -> Option<usize> {
     let mut groove = LockedGroove::default();
     (1..=levels.len()).find_map(|n| groove.push(&levels[..n], music))
-}
-
-fn quantile(values: impl Iterator<Item = f32>, q: f32) -> f32 {
-    let mut values: Vec<f32> = values.collect();
-    values.sort_by(f32::total_cmp);
-    values[((values.len() - 1) as f32 * q) as usize]
 }
 
 /// The correlation of `a` and `b`, as long as each other: 1 when one is the other, louder or quieter.

@@ -4,15 +4,20 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
-use rip_core::{Album, Export, Level, Reading, ReleaseTrack, Ripper, Status, StopReason, Track};
+use rip_core::{
+    Album, Export, Level, Reading, ReleaseTrack, Ripper, Second, Status, StopReason, Track,
+};
 use rtrb::Producer;
 
 const RATE: u32 = 1000;
 
-/// A six-channel interface whose every frame is `frames`' next, once, from when `playing`.
+/// A six-channel interface at `rate` whose every frame is `frames`' next, once, from when `playing` until `played`.
+#[derive(Default)]
 struct Interface {
+    rate: u32,
     frames: Vec<[f32; 6]>,
     playing: Arc<AtomicBool>,
+    played: Arc<AtomicBool>,
 }
 
 impl Capture for Interface {
@@ -31,6 +36,7 @@ impl Capture for Interface {
     ) -> Result<Opened> {
         let frames = self.frames.clone();
         let playing = Arc::clone(&self.playing);
+        let played = Arc::clone(&self.played);
         let pusher = std::thread::spawn(move || {
             while !playing.load(Ordering::Acquire) {
                 std::thread::yield_now();
@@ -40,9 +46,10 @@ impl Capture for Interface {
                     std::thread::yield_now();
                 }
             }
+            played.store(true, Ordering::Release);
         });
         Ok(Opened {
-            rate: RATE,
+            rate: self.rate,
             stream: Box::new(Joined(Some(pusher))),
         })
     }
@@ -61,6 +68,7 @@ impl Drop for Joined {
 struct Memory {
     album: Mutex<Album>,
     take: Arc<Mutex<Vec<[f32; 2]>>>,
+    log: Mutex<Vec<Second>>,
 }
 
 struct MemoryTake(Arc<Mutex<Vec<[f32; 2]>>>);
@@ -133,6 +141,11 @@ impl Store for Memory {
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
         unreachable!()
     }
+
+    fn save_log(&self, _: &str, _: &str, log: &[Second]) -> Result<()> {
+        *self.log.lock().unwrap() = log.to_vec();
+        Ok(())
+    }
 }
 
 /// Records `frames` from the pair `pair`: the status once they are all written or the recording stopped by itself,
@@ -160,11 +173,28 @@ fn recording(
     auto_start: bool,
     count: u64,
 ) -> (Status, Album, Vec<[f32; 2]>) {
+    let (status, album, take, _) = recording_at(RATE, frames, pair, music, auto_start, Some(count));
+    (status, album, take)
+}
+
+/// Records `frames` at `rate` as `recording` does, until `count` frames are written or, when `None`, all are
+/// played: its log too.
+fn recording_at(
+    rate: u32,
+    frames: Vec<[f32; 6]>,
+    pair: usize,
+    music: &[f32],
+    auto_start: bool,
+    count: Option<u64>,
+) -> (Status, Album, Vec<[f32; 2]>, Vec<Second>) {
     let store = Arc::new(Memory::default());
     let playing = Arc::new(AtomicBool::new(false));
+    let played = Arc::new(AtomicBool::new(false));
     let interface = Interface {
+        rate,
         frames,
         playing: Arc::clone(&playing),
+        played: Arc::clone(&played),
     };
     let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
     ripper.set_auto_start(auto_start);
@@ -175,14 +205,16 @@ fn recording(
     playing.store(true, Ordering::Release);
     let status = loop {
         let status = ripper.status();
-        if status.frames == count || !status.recording {
+        let done = count.map_or(played.load(Ordering::Acquire), |c| status.frames == c);
+        if done || !status.recording {
             break status;
         }
         std::thread::yield_now();
     };
     let album = ripper.stop().unwrap();
     let take = store.take.lock().unwrap().clone();
-    (status, album, take)
+    let log = store.log.lock().unwrap().clone();
+    (status, album, take, log)
 }
 
 /// `seconds` of a level held at `level`.
@@ -294,15 +326,173 @@ fn a_classified_recording_keeps_on_through_a_silent_passage_heard_as_music() {
     assert_eq!(take.len(), 80_000);
 }
 
+/// `seconds` at `rate` of a groove's noise at −60 dBFS, a click every `turn` seconds.
+fn groove_at(rate: u32, seconds: f32, turn: f32) -> Vec<[f32; 6]> {
+    let turn = (turn * rate as f32).round() as usize;
+    (0..(seconds * rate as f32) as usize)
+        .map(|i| match i % turn {
+            0 => [0.5; 6],
+            i if i % 2 == 0 => [0.001; 6],
+            _ => [-0.001; 6],
+        })
+        .collect()
+}
+
+/// `seconds` of white noise peaking at `amplitude`: surface noise when faint, music when loud.
+fn noise(seconds: f32, amplitude: f32) -> Vec<[f32; 6]> {
+    let mut state = 0x2545_f491_u32;
+    (0..(seconds * RATE as f32) as usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            [amplitude * (state as f32 / u32::MAX as f32 * 2.0 - 1.0); 6]
+        })
+        .collect()
+}
+
+/// `frames` with a pop, two samples at −6 dBFS, every three seconds.
+fn popped(mut frames: Vec<[f32; 6]>) -> Vec<[f32; 6]> {
+    for pop in (1500..frames.len() - 1).step_by(3 * RATE as usize) {
+        frames[pop] = [0.5; 6];
+        frames[pop + 1] = [-0.5; 6];
+    }
+    frames
+}
+
+/// `seconds` of an idle input's 50 Hz mains hum at −68 dBFS.
+fn hum(seconds: f32) -> Vec<[f32; 6]> {
+    sine(seconds, 50.0, 0.0004)
+}
+
+fn sine(seconds: f32, hz: f32, amplitude: f32) -> Vec<[f32; 6]> {
+    (0..(seconds * RATE as f32) as usize)
+        .map(|i| [amplitude * (std::f32::consts::TAU * hz * i as f32 / RATE as f32).sin(); 6])
+        .collect()
+}
+
+/// Why the log says the recording stopped.
+fn stopped(log: &[Second]) -> &str {
+    log.iter()
+        .rev()
+        .find_map(|s| s.decision.as_deref())
+        .unwrap()
+}
+
+/// When the log says the recording started, in seconds of its input.
+fn started(log: &[Second]) -> Option<u32> {
+    let start = |s: &&Second| {
+        s.decision
+            .as_deref()
+            .is_some_and(|d| d.starts_with("start"))
+    };
+    log.iter().find(start).map(|s| s.time)
+}
+
 #[test]
-fn an_armed_recording_starts_at_the_needle_drop_with_the_ten_seconds_before() {
-    let before = groove(30.3);
-    let frames = [before.clone(), held(40.0, 0.5)].concat();
+fn quiet_pops_before_the_music_never_start_an_armed_recording() {
+    let (_, album, _, log) = recording_at(RATE, popped(noise(30.0, 0.003)), 0, &[], true, None);
 
-    let (_, album, take) = recording(frames, 0, &[], true, 50_300);
+    assert!(album.sides.is_empty());
+    assert_eq!(started(&log), None);
+    assert_eq!(stopped(&log), "stop: by the user");
+}
 
-    assert_eq!(take[..10_300], stereo_of(&before[20_000..]));
-    assert_eq!(album.sides[0].tracks[0].start, 9_800);
+#[test]
+fn a_needle_drop_starts_an_armed_recording_by_the_music_with_its_onset_and_the_seconds_before() {
+    let surface = || popped(noise(4.0, 0.003));
+    let thump = sine(0.3, 15.0, 0.5);
+    let music = noise(20.0, 0.2);
+    let frames = [hum(6.0), thump, surface(), music.clone()].concat();
+
+    let (_, album, take, log) = recording_at(RATE, frames, 0, &[], true, None);
+
+    assert!(started(&log).unwrap() <= 12);
+    assert_eq!(take[take.len() - music.len()..], stereo_of(&music));
+    assert!(take.len() >= music.len() + 4300);
+    assert_eq!(album.sides.len(), 1);
+}
+
+#[test]
+fn an_armed_recording_on_surface_noise_starts_within_two_and_a_half_seconds_of_the_music() {
+    let frames = [popped(noise(20.0, 0.003)), noise(20.0, 0.2)].concat();
+
+    let (_, _, take, log) = recording_at(RATE, frames, 0, &[], true, None);
+
+    assert!((20..=22).contains(&started(&log).unwrap()));
+    assert!(take.len() >= 28 * RATE as usize);
+}
+
+#[test]
+fn an_idle_inputs_hum_heard_as_half_a_chance_of_music_never_starts_an_armed_recording() {
+    let (_, album, _, log) = recording_at(RATE, hum(20.0), 0, &[0.5; 20], true, None);
+
+    assert!(album.sides.is_empty());
+    assert_eq!(started(&log), None);
+}
+
+#[test]
+fn music_the_classifier_is_sure_of_starts_an_armed_recording_on_a_quiet_input() {
+    let (_, album, _, log) = recording_at(RATE, hum(20.0), 0, &[0.9; 20], true, None);
+
+    assert_eq!(album.sides.len(), 1);
+    let decision = log.iter().find_map(|s| s.decision.as_deref()).unwrap();
+    assert!(decision.starts_with("start: music by the classifier"));
+}
+
+/// A kick every 0.984 s over surface noise: the intro of the iPhone's take of 2026-10-30 15:09.
+fn beat_only_intro(seconds: f32) -> Vec<[f32; 6]> {
+    let mut frames = noise(seconds, 0.01);
+    for kick in (0..frames.len()).step_by(984) {
+        for (i, frame) in frames[kick..].iter_mut().take(60).enumerate() {
+            *frame = [0.15 * (std::f32::consts::TAU * i as f32 / 12.0).sin(); 6];
+        }
+    }
+    frames
+}
+
+#[test]
+fn a_beat_only_intro_after_an_idle_inputs_hum_never_stops_a_recording() {
+    // The classifier's probabilities in that take: about half for the hum, then below 0.44 for the intro, which it
+    // ended on 20 s of silence.
+    let music = [
+        0.472, 0.472, 0.523, 0.517, 0.511, 0.215, 0.149, 0.078, 0.156, 0.111, 0.154, 0.016, 0.048,
+        0.161, 0.111, 0.366, 0.199, 0.114, 0.432, 0.238, 0.294, 0.149, 0.356, 0.186, 0.2, 0.2, 0.2,
+        0.2, 0.2, 0.2,
+    ];
+    let frames = [hum(6.0), beat_only_intro(24.0)].concat();
+
+    let (_, album, _, log) = recording_at(RATE, frames, 0, &music, true, None);
+
+    assert_eq!(stopped(&log), "stop: by the user");
+    assert_eq!(album.sides.len(), 1);
+}
+
+/// Twenty seconds of music at `rate` then its locked groove at 33 rpm, 1 % fast: the take's length in seconds, and
+/// why the recording stopped by its log.
+fn run_out_at(rate: u32) -> (f32, String) {
+    let music = vec![[0.5; 6]; 20 * rate as usize];
+    let frames = [music, groove_at(rate, 10.0, 1.8 / 1.01)].concat();
+
+    let (_, _, take, log) = recording_at(rate, frames, 0, &[], false, None);
+
+    (take.len() as f32 / rate as f32, stopped(&log).to_string())
+}
+
+#[test]
+fn a_recording_at_48_khz_stops_at_its_locked_groove_as_it_comes() {
+    let (seconds, why) = run_out_at(48_000);
+
+    assert_eq!(why, "stop: locked groove since 20.0 s into the take");
+    assert!((26.0..30.0).contains(&seconds), "{seconds}");
+}
+
+#[test]
+fn a_recording_at_44_1_khz_stops_at_its_locked_groove_as_it_comes() {
+    let (seconds, why) = run_out_at(44_100);
+
+    assert_eq!(why, "stop: locked groove since 20.0 s into the take");
+    assert!((26.0..30.0).contains(&seconds), "{seconds}");
 }
 
 fn stereo_of(frames: &[[f32; 6]]) -> Vec<[f32; 2]> {
@@ -316,8 +506,10 @@ fn record_live(frames: Vec<[f32; 6]>, album: Album, shown: usize) -> (Vec<Track>
         ..Memory::default()
     });
     let interface = Interface {
+        rate: RATE,
         frames,
         playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
     };
     let ripper = Ripper::new(Arc::new(interface), store, Vec::new(), None).unwrap();
     ripper.start("1", None, 0).unwrap();

@@ -12,9 +12,10 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
+use serde::Serialize;
 
 use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
-use crate::levels::{self, LEVELS_PER_SECOND, Level, MUSIC, Meter, Silence};
+use crate::levels::{self, LEVELS_PER_SECOND, Level, Meter, Silence, db, quantile};
 use crate::locked_groove::LockedGroove;
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
@@ -57,6 +58,13 @@ const RESPLIT_SECONDS: usize = 5;
 const PRE_ROLL_SECONDS: usize = 10;
 /// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
 const MUSIC_LAG_SECONDS: usize = 10;
+/// An armed recording measures its level above this: an idle input's mains hum, a needle drop's thump and the
+/// turntable's rumble are below.
+const HIGH_PASS_HZ: f32 = 150.0;
+/// How far above the surface noise the level of a record's music stays, and for how long, once it starts: a pop or
+/// a knock on the turntable is shorter.
+const START_ABOVE_DB: f32 = 12.0;
+const START_LEVELS: u32 = 2 * LEVELS_PER_SECOND;
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
@@ -255,8 +263,8 @@ impl Ripper {
     }
 
     /// Whether the next recording waits for the record to start: its input open, nothing is written until the level
-    /// stays above the surface noise for half a second, or the host's classifier hears music; the take then starts
-    /// with the `PRE_ROLL_SECONDS` before.
+    /// stays 12 dB above the surface noise for two seconds, or the host's classifier surely hears music for two; the
+    /// take then starts with the `PRE_ROLL_SECONDS` before.
     pub fn set_auto_start(&self, on: bool) {
         self.auto_start.store(on, Ordering::Relaxed);
     }
@@ -562,6 +570,7 @@ impl Ripper {
             },
             stop_after_silence: self.stop_after_silence.load(Ordering::Relaxed),
             shared: Arc::clone(&shared),
+            log: Log::new(opened.rate),
         };
         *recording = Some(Recording {
             album: album.to_string(),
@@ -1268,6 +1277,7 @@ struct Writer {
     /// Seconds of silence after music that end the recording, 0 for never.
     stop_after_silence: u32,
     shared: Arc<Shared>,
+    log: Log,
 }
 
 enum State {
@@ -1297,9 +1307,11 @@ impl Writer {
                                 recorded.write(part, &self.shared, self.stop_after_silence)?
                             }
                             State::Armed(armed) => {
-                                let Some(head) = armed.push(part, &self.shared) else {
+                                let Some((head, why)) = armed.push(part, &self.shared) else {
+                                    self.log.hear(part, Some(armed.floor_db));
                                     continue;
                                 };
+                                self.log.decide(why);
                                 let preroll = std::mem::take(&mut armed.preroll);
                                 let mut recorded = Recorded::begin(
                                     &self.store,
@@ -1325,7 +1337,11 @@ impl Writer {
                                 reason
                             }
                         };
-                        if let Some(reason) = reason {
+                        if let Some((_, why)) = &reason {
+                            self.log.decide(why.clone());
+                        }
+                        self.log.hear(part, None);
+                        if let Some((reason, _)) = reason {
                             let _ = self.shared.stop_reason.set(reason);
                             return Ok(());
                         }
@@ -1348,9 +1364,16 @@ impl Writer {
             }
         })();
         self.stream = None;
+        match (&written, self.shared.stop_reason.get()) {
+            (Err(e), _) => self.log.decide(format!("stop: failed: {e:#}")),
+            (Ok(()), None) => self.log.decide("stop: by the user".to_string()),
+            (Ok(()), Some(_)) => {}
+        }
+        let music = self.shared.music.lock().unwrap().clone();
+        let logged = (self.store).save_log(&self.album, &self.file, &self.log.finish(&music));
         let State::Recording(recorded) = self.state else {
             // Stopped before the record started: no side was made of it.
-            written?;
+            written.and(logged)?;
             return self.store.album(&self.album);
         };
         let Recorded {
@@ -1396,6 +1419,7 @@ impl Writer {
         self.store.save(&album)?;
         written
             .and(finished)
+            .and(logged)
             .context("the side is kept up to the failure")?;
         analysed.context("the side is saved, its tracks not analysed")?;
         Ok(album)
@@ -1425,7 +1449,14 @@ struct Armed {
     preroll: VecDeque<[f32; 2]>,
     /// The input's second the pre-roll starts on.
     second: usize,
-    /// Levels above the surface noise in a row.
+    high_pass: HighPass,
+    /// Measures the input above `HIGH_PASS_HZ`.
+    above: Meter,
+    /// The last `PRE_ROLL_SECONDS` of levels above `HIGH_PASS_HZ`, in dBFS.
+    heard: VecDeque<f32>,
+    /// The surface noise: the level above `HIGH_PASS_HZ` nine in ten of `heard` exceed.
+    floor_db: f32,
+    /// Levels `START_ABOVE_DB` above the surface noise in a row.
     loud: u32,
 }
 
@@ -1436,28 +1467,166 @@ impl Armed {
             meter: Meter::new(rate),
             preroll: VecDeque::new(),
             second: 0,
+            high_pass: HighPass::new(rate, HIGH_PASS_HZ),
+            above: Meter::new(rate),
+            heard: VecDeque::new(),
+            floor_db: db(0.0),
             loud: 0,
         }
     }
 
-    /// Hears `part`: once the record started, the input's second its pre-roll starts on.
-    fn push(&mut self, part: &[[f32; 2]], shared: &Shared) -> Option<usize> {
+    /// Hears `part`: once the record started, the input's second its pre-roll starts on, and why it started.
+    fn push(&mut self, part: &[[f32; 2]], shared: &Shared) -> Option<(usize, String)> {
         let second = self.rate as usize;
         self.preroll.extend(part);
         while self.preroll.len() >= (PRE_ROLL_SECONDS + 1) * second {
             self.preroll.drain(..second);
             self.second += 1;
         }
+        measure(&mut self.meter, part, &mut Vec::new(), shared);
+        let high: Vec<[f32; 2]> = part.iter().map(|&f| self.high_pass.next(f)).collect();
         let mut heard = Vec::new();
-        measure(&mut self.meter, part, &mut heard, shared);
+        self.above.push(&high, &mut heard);
         for level in heard {
-            let above = 20.0 * level.rms.max(1e-9).log10() >= levels::SILENCE_DB;
-            self.loud = if above { self.loud + 1 } else { 0 };
+            self.heard.push_back(db(level.rms));
+            if self.heard.len() > PRE_ROLL_SECONDS * LEVELS_PER_SECOND as usize {
+                self.heard.pop_front();
+            }
+            self.floor_db = quantile(self.heard.iter().copied(), 0.1);
+            // The median of the last five levels: a pop's or a click's level is not the record's.
+            let level = quantile(self.heard.iter().rev().take(5).copied(), 0.5);
+            self.loud = match level >= self.floor_db + START_ABOVE_DB {
+                true => self.loud + 1,
+                false => 0,
+            };
         }
-        let music = shared.music.lock().unwrap();
-        let started =
-            self.loud >= LEVELS_PER_SECOND / 2 || music.last().is_some_and(|&p| p >= MUSIC);
-        started.then_some(self.second)
+        if self.loud >= START_LEVELS {
+            let why = format!(
+                "start: {START_ABOVE_DB} dB above the surface noise ({:.1} dBFS over {HIGH_PASS_HZ} Hz) for 2 s",
+                self.floor_db
+            );
+            return Some((self.second, why));
+        }
+        let heard_music = levels::music_heard(&shared.music.lock().unwrap());
+        heard_music.then(|| {
+            let why = format!(
+                "start: music by the classifier at {} for 2 s",
+                levels::SURE_MUSIC
+            );
+            (self.second, why)
+        })
+    }
+}
+
+/// Two first-order high-pass filters in a row, on each channel.
+struct HighPass {
+    a: f32,
+    input: [[f32; 2]; 2],
+    output: [[f32; 2]; 2],
+}
+
+impl HighPass {
+    fn new(rate: u32, hz: f32) -> Self {
+        let rc = 1.0 / (std::f32::consts::TAU * hz);
+        Self {
+            a: rc / (rc + 1.0 / rate as f32),
+            input: [[0.0; 2]; 2],
+            output: [[0.0; 2]; 2],
+        }
+    }
+
+    fn next(&mut self, mut frame: [f32; 2]) -> [f32; 2] {
+        for (input, output) in self.input.iter_mut().zip(&mut self.output) {
+            for c in 0..2 {
+                output[c] = self.a * (output[c] + frame[c] - input[c]);
+                input[c] = frame[c];
+                frame[c] = output[c];
+            }
+        }
+        frame
+    }
+}
+
+/// What a recording heard and decided in a second since its input opened: kept beside its take, it tells why the
+/// recording started or stopped when it did.
+#[derive(Clone, Debug, Default, PartialEq, Serialize)]
+pub struct Second {
+    /// Seconds since the input opened.
+    pub time: u32,
+    /// The input's RMS over the second.
+    pub level_db: f32,
+    /// While armed, the surface noise over `HIGH_PASS_HZ` the level must rise `START_ABOVE_DB` above.
+    pub floor_db: Option<f32>,
+    /// The host's classifier's probability of music around the second, when it gave one.
+    pub music: Option<f32>,
+    pub armed: bool,
+    /// What was decided in the second, and why.
+    pub decision: Option<String>,
+}
+
+/// A recording's `Second`s, as its input comes.
+struct Log {
+    rate: u32,
+    frames: u32,
+    squares: f64,
+    second: Second,
+    seconds: Vec<Second>,
+}
+
+impl Log {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            frames: 0,
+            squares: 0.0,
+            second: Second::default(),
+            seconds: Vec::new(),
+        }
+    }
+
+    /// Hears `part` of the input, with the surface noise while armed.
+    fn hear(&mut self, part: &[[f32; 2]], floor_db: Option<f32>) {
+        self.squares += part
+            .iter()
+            .map(|[l, r]| f64::from(l * l + r * r))
+            .sum::<f64>();
+        self.frames += part.len() as u32;
+        self.second.floor_db = floor_db;
+        self.second.armed = floor_db.is_some();
+        if self.frames >= self.rate {
+            self.next();
+        }
+    }
+
+    fn next(&mut self) {
+        let rms = (self.squares / (2 * self.frames.max(1)) as f64).sqrt();
+        self.second.level_db = db(rms as f32);
+        let time = self.second.time + 1;
+        let second = std::mem::replace(
+            &mut self.second,
+            Second {
+                time,
+                ..Second::default()
+            },
+        );
+        self.seconds.push(second);
+        (self.frames, self.squares) = (0, 0.0);
+    }
+
+    fn decide(&mut self, decision: String) {
+        self.second.decision = Some(decision);
+    }
+
+    /// The seconds heard, the last maybe in part, with `music`, the classifier's probability in each.
+    fn finish(&mut self, music: &[f32]) -> Vec<Second> {
+        if self.frames > 0 || self.second.decision.is_some() {
+            self.next();
+        }
+        let mut seconds = std::mem::take(&mut self.seconds);
+        for second in &mut seconds {
+            second.music = music.get(second.time as usize).copied();
+        }
+        seconds
     }
 }
 
@@ -1538,7 +1707,7 @@ impl Recorded {
         part: &[[f32; 2]],
         shared: &Shared,
         stop_after_silence: u32,
-    ) -> Result<Option<StopReason>> {
+    ) -> Result<Option<(StopReason, String)>> {
         let from = self.levels.len();
         let peaks = measure(&mut self.meter, part, &mut self.levels, shared);
         self.take.write(part, &self.levels[from..])?;
@@ -1554,8 +1723,8 @@ impl Recorded {
             .max();
         let music = shared.music.lock().unwrap();
         let music = &music[self.head.min(music.len())..];
-        let locked = (from + 1..=self.levels.len())
-            .any(|n| self.groove.push(&self.levels[..n], music).is_some());
+        let groove =
+            (from + 1..=self.levels.len()).find_map(|n| self.groove.push(&self.levels[..n], music));
         if self.levels.len() >= self.sent + RESPLIT_SECONDS * LEVELS_PER_SECOND as usize {
             self.sent = self.levels.len();
             // Its receiver ends only on a failure, which the take's end returns.
@@ -1565,10 +1734,16 @@ impl Recorded {
                 music: music.to_vec(),
             });
         }
-        let reason = match locked {
-            true => Some(StopReason::LockedGroove),
-            false => ended(music, stop_after_silence, silent, self.levels.len())
-                .then_some(StopReason::Silence),
+        let reason = match groove {
+            Some(start) => Some((
+                StopReason::LockedGroove,
+                format!(
+                    "stop: locked groove since {:.1} s into the take",
+                    start as f32 / LEVELS_PER_SECOND as f32
+                ),
+            )),
+            None => ended(music, stop_after_silence, silent, self.levels.len())
+                .map(|why| (StopReason::Silence, why)),
         };
         Ok(reason.filter(|_| stop_after_silence > 0))
     }
@@ -1619,12 +1794,14 @@ fn live_tracks(
     Ok(analyses)
 }
 
-/// Whether a recording's music ended `seconds` ago, as of its `levels`th level: by the classifier's probabilities
-/// of `music` while they keep up, else by its levels, `silent` in a row.
-fn ended(music: &[f32], seconds: u32, silent: Option<u32>, levels: usize) -> bool {
+/// Why a recording's music ended `seconds` ago, as of its `levels`th level, if it did: by the classifier's
+/// probabilities of `music` while they keep up, else by its levels, `silent` in a row.
+fn ended(music: &[f32], seconds: u32, silent: Option<u32>, levels: usize) -> Option<String> {
     let elapsed = levels / LEVELS_PER_SECOND as usize;
     if music.is_empty() || music.len() + MUSIC_LAG_SECONDS < elapsed {
-        return silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND);
+        return (silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND))
+            .then(|| format!("stop: below {} dBFS for {seconds} s", levels::SILENCE_DB));
     }
     levels::music_ended(&music[..music.len().min(elapsed)], seconds as usize)
+        .then(|| format!("stop: no music by the classifier for {seconds} s"))
 }

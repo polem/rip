@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Playback, Store, TakeWriter};
-use rip_core::{Album, Colour, Export, Level, Ripper, Side, SnapMode, Sound, Track};
+use rip_core::{Album, Colour, Export, Level, Ripper, Second, Side, SnapMode, Sound, Track};
 use rtrb::{Consumer, Producer};
 
 const RATE: u32 = 1000;
@@ -94,6 +94,10 @@ impl Store for Memory {
     }
 
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        unreachable!()
+    }
+
+    fn save_log(&self, _: &str, _: &str, _: &[Second]) -> Result<()> {
         unreachable!()
     }
 }

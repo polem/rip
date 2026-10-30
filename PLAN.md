@@ -48,9 +48,13 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   probability of music per second, kept with the side: it ends the recording on 20 s without music in place of
   the −50 dBFS rule, which a lead-out's crackle can defeat, and vetoes gaps of 3 s or more still heard as music.
   Android keeps the level rules; YAMNet on TFLite would be its equivalent.
-- **Auto-start**: an armed recording opens the input and writes nothing; the last 10 s stay in memory. When the level
-  stays above −50 dBFS for half a second, or the classifier hears music, the take starts with them at its head: with
-  the end-of-side rules, a side records hands-free.
+- **Auto-start**: an armed recording opens the input and writes nothing; the last 10 s stay in memory. When its level
+  above 150 Hz (no hum, thump nor rumble) stays 12 dB over the surface noise heard for two seconds, a pop ignored, or
+  the classifier gives music 0.6 or more for two (an idle input's hum gets 0.5), the take starts with them at its
+  head: with the end-of-side rules, a side records hands-free. The classifier ends a side on silence only after it
+  was that sure of its music: a beat-only intro stays below 0.44.
+- **Diagnostics**: each recording keeps `side-x.log.json` beside its take, a line a second since the input opened:
+  level, surface noise while armed, probability of music, state, and what was decided and why.
 - **Sound**: declick, rumble high-pass (~20 Hz), DC removal, peak normalisation to −1 dBFS, then a "colour"
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.

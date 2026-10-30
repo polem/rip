@@ -8,6 +8,7 @@ use rtrb::{Consumer, Producer};
 use crate::album::{Album, Export, Format};
 use crate::levels::Level;
 use crate::release::{Candidate, Criteria, Release, Source};
+use crate::ripper::Second;
 
 pub struct Input {
     pub id: String,
@@ -77,6 +78,8 @@ pub trait Store: Send + Sync {
     fn export(&self, album: &str, export: &Export) -> Result<()>;
     /// Keeps a JPEG, a cover or a photo, as `file` in the album's folder.
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()>;
+    /// Keeps what the recording of the take `file` heard and decided each second, beside it.
+    fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()>;
 }
 
 /// Encodes tracks into files of a lossless format, untagged: the store tags them after.
