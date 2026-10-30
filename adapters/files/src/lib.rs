@@ -10,11 +10,15 @@ use flacenc::component::BitRepr;
 use flacenc::error::{SourceError, Verify};
 use flacenc::source::{Fill, Source};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
+use metaflac::block::PictureType;
 use rip_core::ports::{Store, TakeWriter};
 use rip_core::{Album, Export, Level};
 
 const BITS: u16 = 24;
 const FULL_SCALE: f32 = ((1 << (BITS - 1)) - 1) as f32;
+/// Frames handed at a time by `read`.
+const CHUNK_FRAMES: usize = 4096;
+const COVER: &str = "cover.jpg";
 
 pub struct Files {
     library: PathBuf,
@@ -115,6 +119,30 @@ impl Store for Files {
             .into())
     }
 
+    fn read(
+        &self,
+        album: &str,
+        file: &str,
+        start: u64,
+        frames: u64,
+        chunk: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<()> {
+        let mut reader = WavReader::open(self.folder(album)?.join(file))?;
+        reader.seek(u32::try_from(start)?)?;
+        let mut samples = reader.samples::<i32>().take(2 * usize::try_from(frames)?);
+        let mut buffer = Vec::with_capacity(2 * CHUNK_FRAMES);
+        loop {
+            buffer.clear();
+            for sample in samples.by_ref().take(2 * CHUNK_FRAMES) {
+                buffer.push(sample? as f32 / FULL_SCALE);
+            }
+            if buffer.is_empty() {
+                return Ok(());
+            }
+            chunk(buffer.as_chunks::<2>().0);
+        }
+    }
+
     fn remove_take(&self, album: &str, file: &str) -> Result<()> {
         let path = self.folder(album)?.join(file);
         for file in [levels_path(&path), path] {
@@ -155,6 +183,10 @@ impl Store for Files {
         for (key, value) in &export.tags {
             tag.set_vorbis(key.as_str(), vec![value.as_str()]);
         }
+        if let Some(cover) = &export.cover {
+            let jpeg = fs::read(self.folder(album)?.join(cover))?;
+            tag.add_picture("image/jpeg", PictureType::CoverFront, jpeg);
+        }
         let mut flac = Vec::new();
         tag.write_to(&mut flac)?;
         flac.extend(metaflac::Tag::skip_metadata(&mut Cursor::new(
@@ -163,6 +195,13 @@ impl Store for Files {
         let folder = self.music.join(&export.folder);
         fs::create_dir_all(&folder)?;
         Ok(fs::write(folder.join(&export.name), flac)?)
+    }
+
+    fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String> {
+        let folder = self.folder(album)?;
+        fs::create_dir_all(&folder)?;
+        fs::write(folder.join(COVER), jpeg)?;
+        Ok(COVER.to_string())
     }
 }
 

@@ -2,6 +2,7 @@
 
 pub mod album;
 pub mod levels;
+pub mod photo;
 pub mod ports;
 pub mod release;
 pub mod ripper;

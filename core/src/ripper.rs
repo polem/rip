@@ -1,4 +1,4 @@
-//! The use cases: albums, recording a side, editing its tracks, exporting them.
+//! The use cases: albums, recording a side, identifying its release, editing its tracks, exporting them.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -11,7 +11,10 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Side, side_name};
 use crate::levels::{self, Meter};
-use crate::ports::{Capture, Glitches, Input, Store, TakeWriter};
+use crate::ports::{
+    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Store, TakeWriter,
+};
+use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
 use crate::split;
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
@@ -23,10 +26,15 @@ const SIDES: usize = 26;
 const FLOOR_DB: f32 = -90.0;
 /// How fast a held peak falls back.
 const DECAY_DB_PER_SECOND: f32 = 30.0;
+/// How much of a track its fingerprint hears.
+const FINGERPRINT_SECONDS: u64 = 120;
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
     store: Arc<dyn Store>,
+    /// Searched in this order, their candidates interleaved.
+    catalogs: Vec<Arc<dyn Catalog>>,
+    fingerprints: Option<Arc<dyn Fingerprints>>,
     recording: Mutex<Option<Recording>>,
 }
 
@@ -64,7 +72,12 @@ struct Shared {
 
 impl Ripper {
     /// Makes whole again the sides left by an app killed while recording them.
-    pub fn new(capture: Arc<dyn Capture>, store: Arc<dyn Store>) -> Result<Self> {
+    pub fn new(
+        capture: Arc<dyn Capture>,
+        store: Arc<dyn Store>,
+        catalogs: Vec<Arc<dyn Catalog>>,
+        fingerprints: Option<Arc<dyn Fingerprints>>,
+    ) -> Result<Self> {
         for mut album in store.albums()? {
             let mut recovered = false;
             for side in album.sides.iter_mut().filter(|s| s.frames == 0) {
@@ -86,6 +99,8 @@ impl Ripper {
         Ok(Self {
             capture,
             store,
+            catalogs,
+            fingerprints,
             recording: Mutex::new(None),
         })
     }
@@ -291,6 +306,112 @@ impl Ripper {
             .collect())
     }
 
+    /// Every catalogue's candidates, interleaved: one failing hides the others' only when all fail.
+    pub fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let searches: Vec<_> = (self.catalogs.iter())
+                .map(|c| scope.spawn(move || c.search(criteria)))
+                .collect();
+            searches.into_iter().map(|s| s.join().unwrap()).collect()
+        });
+        let (found, failed): (Vec<_>, Vec<_>) = results.into_iter().partition(Result::is_ok);
+        if found.is_empty()
+            && let Some(failed) = failed.into_iter().next()
+        {
+            return failed;
+        }
+        let mut found: Vec<_> = found.into_iter().flatten().map(Vec::into_iter).collect();
+        let mut candidates = Vec::new();
+        loop {
+            let before = candidates.len();
+            for candidates_of in &mut found {
+                candidates.extend(candidates_of.next());
+            }
+            if candidates.len() == before {
+                return Ok(candidates);
+            }
+        }
+    }
+
+    /// The releases holding the track, found by its sound.
+    pub fn identify_by_sound(
+        &self,
+        album: &str,
+        side: usize,
+        track: usize,
+    ) -> Result<Vec<Candidate>> {
+        let fingerprints = self
+            .fingerprints
+            .as_ref()
+            .context("no fingerprint service")?;
+        let album = self.store.album(album)?;
+        let side = album.sides.get(side).context("no such side")?;
+        let track = side.tracks.get(track).context("no such track")?;
+        let length = track.end - track.start;
+        let frames = length.min(FINGERPRINT_SECONDS * u64::from(side.rate));
+        let mut mono = Vec::with_capacity(usize::try_from(frames)?);
+        self.store
+            .read(&album.id, &side.file, track.start, frames, &mut |chunk| {
+                mono.extend(chunk.iter().map(|[l, r]| (l + r) / 2.0));
+            })?;
+        fingerprints.releases(
+            &resample(&mono, side.rate, FINGERPRINT_RATE),
+            u32::try_from(length / u64::from(side.rate))?,
+        )
+    }
+
+    /// Names the album and its tracks after a catalogue's release: a side whose track count differs from the
+    /// release's is split anew.
+    pub fn apply_release(&self, album: &str, source: Source, id: &str) -> Result<Album> {
+        let catalog = (self.catalogs.iter())
+            .find(|c| c.source() == source)
+            .with_context(|| format!("no {source:?} catalogue"))?;
+        let release = catalog.release(id)?;
+        let mut album = self.store.album(album)?;
+        album.artist = release.artist;
+        album.title = release.title;
+        album.year = release.year;
+        album.label = release.label;
+        album.catalogue_number = release.catalogue_number;
+        album.barcode = release.barcode;
+        album.country = release.country;
+        album.discs = release.discs;
+        (album.discogs_id, album.musicbrainz_id) = match source {
+            Source::Discogs => (Some(id.to_string()), release.musicbrainz_id),
+            Source::MusicBrainz => (release.discogs_id, Some(id.to_string())),
+        };
+        let by_side = tracks_by_side(&release.tracks, &album.sides);
+        for (side, tracks) in album.sides.iter_mut().zip(by_side) {
+            if side.frames == 0 || tracks.is_empty() {
+                continue;
+            }
+            if side.tracks.len() != tracks.len() {
+                let levels = self.store.levels(&album.id, &side.file)?;
+                side.tracks = split::tracks(
+                    &levels,
+                    levels::window(side.rate),
+                    side.frames,
+                    Some(tracks.len()),
+                );
+            }
+            for (track, named) in side.tracks.iter_mut().zip(tracks) {
+                track.title = named.title.clone();
+                track.artist = named.artist.clone();
+                track.musicbrainz_recording = named.musicbrainz_recording.clone();
+            }
+        }
+        // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
+        if let Some(cover) = release.cover.and_then(|url| {
+            (catalog.image(&url))
+                .and_then(|jpeg| self.store.save_cover(&album.id, &jpeg))
+                .ok()
+        }) {
+            album.cover = Some(cover);
+        }
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
     fn ensure_not_recording(&self, album: &str) -> Result<()> {
         let recording = self.recording.lock().unwrap();
         ensure!(
@@ -312,6 +433,71 @@ impl Ripper {
         self.store.save(&album)?;
         Ok(album)
     }
+}
+
+/// The release's tracks of each side: by the letter of their position (`AA` being the flip side), else, when
+/// none has one, dealt to the recorded sides in order as many as each holds now, the last taking the rest.
+fn tracks_by_side<'a>(tracks: &'a [ReleaseTrack], sides: &[Side]) -> Vec<Vec<&'a ReleaseTrack>> {
+    let mut by_side = vec![Vec::new(); sides.len()];
+    if tracks.iter().any(|t| side_letter(&t.position).is_some()) {
+        for track in tracks {
+            let side = side_letter(&track.position)
+                .and_then(|letter| (0..sides.len()).find(|&s| side_name(s) == letter));
+            if let Some(side) = side {
+                by_side[side].push(track);
+            }
+        }
+    } else {
+        let recorded: Vec<usize> = (0..sides.len()).filter(|&s| sides[s].frames > 0).collect();
+        let mut tracks = tracks.iter();
+        for (n, &side) in recorded.iter().enumerate() {
+            let count = match n + 1 == recorded.len() {
+                true => usize::MAX,
+                false => sides[side].tracks.len(),
+            };
+            by_side[side].extend(tracks.by_ref().take(count));
+        }
+    }
+    by_side
+}
+
+fn side_letter(position: &str) -> Option<String> {
+    let letters = (position.chars())
+        .take_while(char::is_ascii_alphabetic)
+        .collect::<String>()
+        .to_uppercase();
+    match letters.as_str() {
+        "" => None,
+        "AA" => Some("B".to_string()),
+        letters => Some(letters[..1].to_string()),
+    }
+}
+
+/// `samples` at `to` Hz, through a Hann-windowed sinc low-pass below the slower rate's Nyquist frequency.
+fn resample(samples: &[f32], from: u32, to: u32) -> Vec<i16> {
+    use std::f64::consts::PI;
+    let step = f64::from(from) / f64::from(to);
+    // Twice the cutoff, in cycles per input sample: a tenth below Nyquist leaves the window room to fall.
+    let band = 0.9 / step.max(1.0);
+    let half = 8.0 / band;
+    let len = samples.len() as u64 * u64::from(to) / u64::from(from);
+    (0..len)
+        .map(|n| {
+            let center = n as f64 * step;
+            let first = (center - half).ceil().max(0.0) as usize;
+            let last = ((center + half) as usize).min(samples.len() - 1);
+            let sum: f64 = (first..=last)
+                .map(|k| {
+                    let d = k as f64 - center;
+                    let x = PI * band * d;
+                    let sinc = if x == 0.0 { 1.0 } else { x.sin() / x };
+                    let window = 0.5 + 0.5 * (PI * d / half).cos();
+                    f64::from(samples[k]) * band * sinc * window
+                })
+                .sum();
+            (sum.clamp(-1.0, 1.0) * f64::from(i16::MAX)).round() as i16
+        })
+        .collect()
 }
 
 /// Writes the take as the callback captures it, until stopped or failing, then saves its side.

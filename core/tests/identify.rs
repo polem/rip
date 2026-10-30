@@ -1,0 +1,345 @@
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use anyhow::{Result, bail};
+use rip_core::ports::{Capture, Catalog, Fingerprints, Glitches, Input, Opened, Store, TakeWriter};
+use rip_core::{
+    Album, Candidate, Criteria, Export, Level, Release, ReleaseTrack, Ripper, Side, Source, Track,
+};
+use rtrb::Producer;
+
+struct NoCapture;
+
+impl Capture for NoCapture {
+    fn inputs(&self) -> Result<Vec<Input>> {
+        unreachable!()
+    }
+
+    fn open(&self, _: Option<&str>, _: Producer<[f32; 2]>, _: Arc<Glitches>) -> Result<Opened> {
+        unreachable!()
+    }
+}
+
+/// Albums in memory; every take plays `frame` throughout.
+#[derive(Default)]
+struct Memory {
+    albums: Mutex<HashMap<String, Album>>,
+    levels: HashMap<String, Vec<Level>>,
+    frame: [f32; 2],
+}
+
+impl Store for Memory {
+    fn albums(&self) -> Result<Vec<Album>> {
+        Ok(self.albums.lock().unwrap().values().cloned().collect())
+    }
+
+    fn album(&self, id: &str) -> Result<Album> {
+        Ok(self.albums.lock().unwrap()[id].clone())
+    }
+
+    fn save(&self, album: &Album) -> Result<()> {
+        (self.albums.lock().unwrap()).insert(album.id.clone(), album.clone());
+        Ok(())
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+
+    fn record(&self, _: &str, _: &str, _: u32) -> Result<Box<dyn TakeWriter>> {
+        unreachable!()
+    }
+
+    fn levels(&self, _: &str, file: &str) -> Result<Vec<Level>> {
+        Ok(self.levels[file].clone())
+    }
+
+    fn take_frames(&self, _: &str, _: &str) -> Result<u64> {
+        unreachable!()
+    }
+
+    fn read(
+        &self,
+        _: &str,
+        _: &str,
+        _: u64,
+        frames: u64,
+        chunk: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<()> {
+        chunk(&vec![self.frame; frames as usize]);
+        Ok(())
+    }
+
+    fn remove_take(&self, _: &str, _: &str) -> Result<()> {
+        unreachable!()
+    }
+
+    fn export(&self, _: &str, _: &Export) -> Result<()> {
+        unreachable!()
+    }
+
+    fn save_cover(&self, _: &str, _: &[u8]) -> Result<String> {
+        Ok("cover.jpg".to_string())
+    }
+}
+
+/// A catalogue holding one release; `None` fails.
+struct Shelf {
+    source: Source,
+    candidates: Option<Vec<Candidate>>,
+    release: Release,
+    image: Option<Vec<u8>>,
+}
+
+impl Catalog for Shelf {
+    fn source(&self) -> Source {
+        self.source
+    }
+
+    fn search(&self, _: &Criteria) -> Result<Vec<Candidate>> {
+        match &self.candidates {
+            Some(candidates) => Ok(candidates.clone()),
+            None => bail!("offline"),
+        }
+    }
+
+    fn release(&self, _: &str) -> Result<Release> {
+        Ok(self.release.clone())
+    }
+
+    fn image(&self, _: &str) -> Result<Vec<u8>> {
+        match &self.image {
+            Some(image) => Ok(image.clone()),
+            None => bail!("offline"),
+        }
+    }
+}
+
+/// Remembers what it heard: its length and the track's seconds.
+#[derive(Default)]
+struct Ear(Mutex<Option<(Vec<i16>, u32)>>);
+
+impl Fingerprints for Ear {
+    fn releases(&self, mono: &[i16], seconds: u32) -> Result<Vec<Candidate>> {
+        *self.0.lock().unwrap() = Some((mono.to_vec(), seconds));
+        Ok(Vec::new())
+    }
+}
+
+fn candidate(id: &str) -> Candidate {
+    Candidate {
+        source: Source::Discogs,
+        id: id.to_string(),
+        artist: String::new(),
+        title: String::new(),
+        year: String::new(),
+        label: String::new(),
+        catalogue_number: String::new(),
+        country: String::new(),
+        format: String::new(),
+        thumbnail: None,
+    }
+}
+
+fn shelf(candidates: Option<&[&str]>) -> Arc<dyn Catalog> {
+    Arc::new(Shelf {
+        source: Source::Discogs,
+        candidates: candidates.map(|ids| ids.iter().map(|id| candidate(id)).collect()),
+        release: Release::default(),
+        image: None,
+    })
+}
+
+fn ripper(
+    store: Memory,
+    catalogs: Vec<Arc<dyn Catalog>>,
+    fingerprints: Option<Arc<dyn Fingerprints>>,
+) -> Ripper {
+    Ripper::new(Arc::new(NoCapture), Arc::new(store), catalogs, fingerprints).unwrap()
+}
+
+/// A side at 20 levels a second, from its stretches of `(seconds, dBFS)`.
+fn levels(stretches: &[(usize, f32)]) -> Vec<Level> {
+    stretches
+        .iter()
+        .flat_map(|&(seconds, db)| {
+            let rms = 10f32.powf(db / 20.0);
+            std::iter::repeat_n(Level { rms, peak: rms }, seconds * 20)
+        })
+        .collect()
+}
+
+fn release_track(position: &str, title: &str) -> ReleaseTrack {
+    ReleaseTrack {
+        position: position.to_string(),
+        title: title.to_string(),
+        ..ReleaseTrack::default()
+    }
+}
+
+/// Album `1` of sides A, B… at 8 kHz from their stretches of `(seconds, dBFS)`, each recorded as one track.
+fn recorded(sides: &[&[(usize, f32)]]) -> Memory {
+    let mut album = Album {
+        id: "1".to_string(),
+        ..Album::default()
+    };
+    let mut takes = HashMap::new();
+    for (i, stretches) in sides.iter().enumerate() {
+        let file = format!("side-{}.wav", rip_core::album::side_name(i).to_lowercase());
+        let frames = stretches.iter().map(|(s, _)| *s as u64 * 8000).sum();
+        album.sides.push(Side {
+            file: file.clone(),
+            rate: 8000,
+            frames,
+            tracks: vec![Track {
+                start: 0,
+                end: frames,
+                ..Track::default()
+            }],
+        });
+        takes.insert(file, levels(stretches));
+    }
+    Memory {
+        albums: Mutex::new(HashMap::from([("1".to_string(), album)])),
+        levels: takes,
+        ..Memory::default()
+    }
+}
+
+fn discogs(release: Release, image: Option<Vec<u8>>) -> Arc<dyn Catalog> {
+    Arc::new(Shelf {
+        source: Source::Discogs,
+        candidates: Some(Vec::new()),
+        release,
+        image,
+    })
+}
+
+#[test]
+fn a_release_splits_and_names_the_sides_it_was_applied_to() {
+    let release = Release {
+        artist: "Artist".to_string(),
+        title: "Record".to_string(),
+        musicbrainz_id: Some("mb-1".to_string()),
+        cover: Some("https://img/1.jpg".to_string()),
+        tracks: vec![
+            release_track("A1", "First"),
+            release_track("A2", "Second"),
+            release_track("B", "Third"),
+        ],
+        ..Release::default()
+    };
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)], &[(90, -15.0)]]);
+    let ripper = ripper(store, vec![discogs(release, Some(vec![0xFF, 0xD8]))], None);
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    assert_eq!(album.sides[0].tracks[1].start, 61 * 8000 + 4000);
+    let names: Vec<_> = album.exports().into_iter().map(|e| e.name).collect();
+    assert_eq!(
+        names,
+        ["A1 - First.flac", "A2 - Second.flac", "B - Third.flac"]
+    );
+    assert_eq!(album.discogs_id.as_deref(), Some("123"));
+    assert_eq!(album.musicbrainz_id.as_deref(), Some("mb-1"));
+    assert_eq!(album.cover.as_deref(), Some("cover.jpg"));
+}
+
+#[test]
+fn positions_without_side_letters_are_dealt_to_the_sides_as_they_are_split() {
+    let release = Release {
+        tracks: vec![
+            release_track("1", "First"),
+            release_track("2", "Second"),
+            release_track("3", "Third"),
+        ],
+        ..Release::default()
+    };
+    let store = recorded(&[&[(90, -15.0)], &[(40, -15.0), (3, -60.0), (47, -15.0)]]);
+    let ripper = ripper(store, vec![discogs(release, None)], None);
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    let names: Vec<_> = album.exports().into_iter().map(|e| e.name).collect();
+    assert_eq!(
+        names,
+        ["A - First.flac", "B1 - Second.flac", "B2 - Third.flac"]
+    );
+}
+
+#[test]
+fn a_cover_that_fails_to_download_leaves_the_album_named_without_one() {
+    let release = Release {
+        title: "Record".to_string(),
+        cover: Some("https://img/1.jpg".to_string()),
+        ..Release::default()
+    };
+    let ripper = ripper(
+        recorded(&[&[(90, -15.0)]]),
+        vec![discogs(release, None)],
+        None,
+    );
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    assert_eq!(album.title, "Record");
+    assert_eq!(album.cover, None);
+}
+
+#[test]
+fn a_search_interleaves_the_catalogues_answering_and_skips_a_failing_one() {
+    let ripper = ripper(
+        Memory::default(),
+        vec![
+            shelf(Some(&["d1", "d2"])),
+            shelf(None),
+            shelf(Some(&["m1"])),
+        ],
+        None,
+    );
+
+    let found = ripper.search(&Criteria::default()).unwrap();
+
+    let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["d1", "m1", "d2"]);
+}
+
+#[test]
+fn a_search_fails_when_every_catalogue_does() {
+    let ripper = ripper(Memory::default(), vec![shelf(None), shelf(None)], None);
+
+    let found = ripper.search(&Criteria::default());
+
+    assert!(found.is_err());
+}
+
+#[test]
+fn a_track_is_heard_in_mono_at_the_fingerprint_rate() {
+    let album = Album {
+        id: "1".to_string(),
+        sides: vec![Side {
+            file: "side-a.wav".to_string(),
+            rate: 48_000,
+            frames: 240_000,
+            tracks: vec![Track {
+                start: 48_000,
+                end: 192_000,
+                ..Track::default()
+            }],
+        }],
+        ..Album::default()
+    };
+    let store = Memory {
+        albums: Mutex::new(HashMap::from([("1".to_string(), album)])),
+        frame: [0.6, 0.2],
+        ..Memory::default()
+    };
+    let ear = Arc::new(Ear::default());
+    let ripper = ripper(store, Vec::new(), Some(ear.clone()));
+
+    ripper.identify_by_sound("1", 0, 0).unwrap();
+
+    let (mono, seconds) = ear.0.lock().unwrap().take().unwrap();
+    assert_eq!((mono.len(), seconds), (33_075, 3));
+    assert!((i32::from(mono[16_000]) - 13_107).abs() < 100);
+}

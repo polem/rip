@@ -54,6 +54,8 @@ pub struct Export {
     pub name: String,
     /// Vorbis comments.
     pub tags: Vec<(String, String)>,
+    /// The front cover's file in the album's folder.
+    pub cover: Option<String>,
 }
 
 /// A track encoded into the music folder.
@@ -100,7 +102,8 @@ impl Side {
 }
 
 impl Album {
-    /// Every track of every side, numbered across the record, as `Artist/Album (Year)/A1 - Title.flac`.
+    /// Every track of every side, numbered across the record, as `Artist/Album (Year)/A1 - Title.flac`: a side's
+    /// only track is `A`, without a number.
     pub fn exports(&self) -> Vec<Export> {
         let artist = or(&self.artist, "Unknown Artist");
         let album = or(&self.title, "Unknown Album");
@@ -109,27 +112,56 @@ impl Album {
             "" => format!("{}/{}", file_name(artist), file_name(album)),
             year => format!("{}/{} ({year})", file_name(artist), file_name(album)),
         };
-        let total: usize = self.sides.iter().map(|s| s.tracks.len()).sum();
+        let total = (self.sides.iter().map(|s| s.tracks.len()))
+            .sum::<usize>()
+            .to_string();
+        let discs = if self.discs > 1 {
+            self.discs.to_string()
+        } else {
+            String::new()
+        };
+        let id = |id: &Option<String>| id.clone().unwrap_or_default();
         (self.sides.iter().enumerate())
             .flat_map(|(s, side)| {
-                (side.tracks.iter().enumerate())
-                    .map(move |(t, track)| (side, format!("{}{}", side_name(s), t + 1), track))
+                (side.tracks.iter().enumerate()).map(move |(t, track)| {
+                    let position = match side.tracks.len() {
+                        1 => side_name(s),
+                        _ => format!("{}{}", side_name(s), t + 1),
+                    };
+                    (s, side, position, track)
+                })
             })
             .enumerate()
-            .map(|(i, (side, position, track))| {
+            .map(|(i, (s, side, position, track))| {
                 let number = i + 1;
                 let title = match track.title.trim() {
                     "" => format!("Track {number}"),
                     title => title.to_string(),
                 };
+                let disc = match discs.as_str() {
+                    "" => String::new(),
+                    _ => (s / 2 + 1).to_string(),
+                };
                 let tags = [
-                    ("ARTIST", artist),
+                    ("ARTIST", or(&track.artist, artist)),
                     ("ALBUMARTIST", artist),
                     ("ALBUM", album),
-                    ("TITLE", title.as_str()),
+                    ("TITLE", &title),
                     ("TRACKNUMBER", &number.to_string()),
-                    ("TRACKTOTAL", &total.to_string()),
+                    ("TRACKTOTAL", &total),
+                    ("DISCNUMBER", &disc),
+                    ("DISCTOTAL", &discs),
                     ("DATE", year),
+                    ("LABEL", self.label.trim()),
+                    ("CATALOGNUMBER", self.catalogue_number.trim()),
+                    ("BARCODE", self.barcode.trim()),
+                    ("RELEASECOUNTRY", self.country.trim()),
+                    ("MEDIA", "Vinyl"),
+                    ("MUSICBRAINZ_ALBUMID", &id(&self.musicbrainz_id)),
+                    ("MUSICBRAINZ_TRACKID", &id(&track.musicbrainz_recording)),
+                    ("DISCOGS_RELEASE_ID", &id(&self.discogs_id)),
+                    // No standard tag holds it: Picard keeps it only in its hidden `_musicbrainz_tracknumber`.
+                    ("VINYLTRACK", &position),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())
@@ -142,6 +174,7 @@ impl Album {
                     folder: folder.clone(),
                     name: format!("{position} - {}.flac", file_name(&title)),
                     tags,
+                    cover: self.cover.clone(),
                 }
             })
             .collect()
