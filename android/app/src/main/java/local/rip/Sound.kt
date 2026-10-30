@@ -27,6 +27,15 @@ import uniffi.rip_ffi.sideName
 @Composable
 fun SoundControls(sound: Sound, set: (Sound) -> Unit) {
     Toggle("Declick", sound.declick) { set(sound.copy(declick = it)) }
+    Toggle("Decrackle", sound.decrackle) { set(sound.copy(decrackle = it)) }
+    var sensitivity by remember(sound.decrackleSensitivity) { mutableFloatStateOf(sound.decrackleSensitivity) }
+    Text("Decrackle sensitivity")
+    Slider(
+        sensitivity,
+        { sensitivity = it },
+        enabled = sound.decrackle,
+        onValueChangeFinished = { set(sound.copy(decrackleSensitivity = sensitivity)) },
+    )
     Toggle("Remove rumble", sound.rumble) { set(sound.copy(rumble = it)) }
     Toggle("Normalise", sound.normalise) { set(sound.copy(normalise = it)) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

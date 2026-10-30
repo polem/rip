@@ -127,6 +127,8 @@ pub struct SubmissionStatus {
 #[uniffi::remote(Record)]
 pub struct Sound {
     pub declick: bool,
+    pub decrackle: bool,
+    pub decrackle_sensitivity: f32,
     pub rumble: bool,
     pub normalise: bool,
     pub colour: Colour,

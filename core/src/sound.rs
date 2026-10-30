@@ -1,11 +1,11 @@
-//! The processing chain from a take to a track: DC and rumble removal, declick, de-essing, colour, then the
+//! The processing chain from a take to a track: DC and rumble removal, declick, decrackle, de-essing, colour, then the
 //! normalising gain, the same for preview and export.
 
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
-use declick::Declicker;
+use declick::{CLICKS, Declicker, crackle};
 use deess::Deesser;
 
 mod declick;
@@ -27,6 +27,10 @@ pub struct Sound {
     /// off, take this one's default.
     #[serde(rename = "learned_declick")]
     pub declick: bool,
+    /// Crackle too low for the declicker, after it.
+    pub decrackle: bool,
+    /// 0 to 1: more of the quietest crackle found, and more of the music's transients taken for it.
+    pub decrackle_sensitivity: f32,
     /// Also removes the DC offset.
     pub rumble: bool,
     /// Peak to −1 dBFS over the whole track.
@@ -43,6 +47,8 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             declick: true,
+            decrackle: true,
+            decrackle_sensitivity: 0.5,
             rumble: true,
             normalise: true,
             colour: Colour::Neutral,
@@ -67,6 +73,7 @@ pub struct Processor {
     dc: Option<[OnePole; 2]>,
     rumble: Vec<[Biquad; 2]>,
     declicker: Option<Declicker>,
+    decrackler: Option<Declicker>,
     deesser: Option<Deesser>,
     shelves: Vec<[Biquad; 2]>,
     saturation: f64,
@@ -108,7 +115,9 @@ impl Processor {
                 .rumble
                 .then(|| [OnePole::new(rate), OnePole::new(rate)]),
             rumble,
-            declicker: sound.declick.then(|| Declicker::new(rate)),
+            declicker: sound.declick.then(|| Declicker::new(rate, &CLICKS)),
+            decrackler: (sound.decrackle)
+                .then(|| Declicker::new(rate, &crackle(sound.decrackle_sensitivity))),
             deesser: sound
                 .deess
                 .then(|| Deesser::new(rate, sound.deess_intensity)),
@@ -128,31 +137,37 @@ impl Processor {
         self.declicker.as_ref().map_or(0, |d| d.clicks)
     }
 
-    /// Appends to `out` the processed frames of `frames`, the declicker's and de-esser's lookahead later.
+    /// Appends to `out` the processed frames of `frames`, the declickers' and de-esser's lookahead later.
     pub fn process(&mut self, frames: &[[f32; 2]], out: &mut Vec<[f32; 2]>) {
         let from = out.len();
         out.extend(frames.iter().map(|&frame| self.filter(frame)));
-        if let Some(declicker) = &mut self.declicker {
-            let filtered = out.split_off(from);
-            declicker.push(&filtered, out);
-        }
-        if let Some(deesser) = &mut self.deesser {
-            let declicked = out.split_off(from);
-            deesser.push(&declicked, out);
-        }
-        self.colour_and_gain(from, out);
+        self.stages(from, out, false);
     }
 
     /// Appends the frames still held for lookahead, once the track's last ones went through `process`.
     pub fn finish(&mut self, out: &mut Vec<[f32; 2]>) {
         let from = out.len();
-        if let Some(declicker) = &mut self.declicker {
-            declicker.finish(out);
+        self.stages(from, out, true);
+    }
+
+    /// Runs `out[from..]` through the stages after the filters, each one's lookahead let out on `finish`.
+    fn stages(&mut self, from: usize, out: &mut Vec<[f32; 2]>, finish: bool) {
+        for declicker in [&mut self.declicker, &mut self.decrackler]
+            .into_iter()
+            .flatten()
+        {
+            let input = out.split_off(from);
+            declicker.push(&input, out);
+            if finish {
+                declicker.finish(out);
+            }
         }
         if let Some(deesser) = &mut self.deesser {
-            let declicked = out.split_off(from);
-            deesser.push(&declicked, out);
-            deesser.finish(out);
+            let input = out.split_off(from);
+            deesser.push(&input, out);
+            if finish {
+                deesser.finish(out);
+            }
         }
         self.colour_and_gain(from, out);
     }

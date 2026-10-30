@@ -1,4 +1,4 @@
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::ops::Range;
 
 use rip_core::sound::{Processor, normalising_gain};
@@ -8,6 +8,8 @@ const RATE: u32 = 44_100;
 
 const NOTHING: Sound = Sound {
     declick: false,
+    decrackle: false,
+    decrackle_sensitivity: 0.0,
     rumble: false,
     normalise: false,
     colour: Colour::Neutral,
@@ -499,4 +501,127 @@ fn declicked_and_de_essed_music_comes_out_as_long_and_the_same_whatever_the_bloc
     assert_eq!(whole.len(), clicked.len());
     assert_eq!(in_blocks_of(1), whole);
     assert_eq!(in_blocks_of(1000), whole);
+}
+
+const DECRACKLE: Sound = Sound {
+    decrackle: true,
+    decrackle_sensitivity: 0.5,
+    ..NOTHING
+};
+
+fn decrackle_at_96_khz_in_blocks_of(block: usize, frames: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut processor = Processor::new(96_000, &DECRACKLE);
+    let mut out = Vec::new();
+    for block in frames.chunks(block) {
+        processor.process(block, &mut out);
+    }
+    processor.finish(&mut out);
+    out
+}
+
+/// An A major chord at 96 kHz, as long as `house`.
+fn chord() -> Vec<[f32; 2]> {
+    (0..32 * 11_520)
+        .map(|i| {
+            let t = i as f32 / 96_000.0;
+            let x: f32 = [220.0, 277.2, 329.6]
+                .iter()
+                .map(|hz| 0.15 * (TAU * hz * t).sin())
+                .sum();
+            [x, 0.9 * x]
+        })
+        .collect()
+}
+
+/// Thirty-one half-sine impulses of 20 to 60 µs at 96 kHz, alternately up and down, about 15 dB above the chord's
+/// highs, each late in one of `house`'s sixteenths, where its hat has faded.
+fn add_crackle(frames: &mut [[f32; 2]]) -> Vec<Range<usize>> {
+    (1..=31)
+        .map(|k| {
+            let (start, width) = (k * 11_520 - 1_500, 2 + k % 5);
+            let sign = if k % 2 == 0 { 1.0 } else { -1.0 };
+            for (i, frame) in frames[start..start + width].iter_mut().enumerate() {
+                let x = sign * 0.04 * (PI * (i + 1) as f32 / (width + 1) as f32).sin();
+                frame[0] += x;
+                frame[1] += 0.75 * x;
+            }
+            start..start + width
+        })
+        .collect()
+}
+
+fn error_db(out: &[[f32; 2]], clean: &[[f32; 2]], at: &[Range<usize>]) -> f32 {
+    let error: f32 = (at.iter().flat_map(|a| a.start - 50..a.end + 50))
+        .map(|i| (out[i][0] - clean[i][0]).powi(2) + (out[i][1] - clean[i][1]).powi(2))
+        .sum();
+    10.0 * error.log10()
+}
+
+#[test]
+fn crackle_over_a_chord_is_reduced_by_at_least_10_db() {
+    let music = chord();
+    let mut crackled = music.clone();
+    let at = add_crackle(&mut crackled);
+
+    let out = decrackle_at_96_khz_in_blocks_of(4096, &crackled);
+
+    let reduction = error_db(&out, &music, &at) - error_db(&crackled, &music, &at);
+    assert!(reduction <= -10.0, "reduced by {reduction} dB");
+}
+
+/// `house` with a snare on the second and fourth beats: spiky noise and a 180 Hz body.
+fn house_with_snares() -> Vec<[f32; 2]> {
+    let beat = (96_000.0 * 60.0 / 125.0) as usize;
+    let mut state = 0x6a09_e667_u32;
+    let mut music = house(0.7);
+    for (i, frame) in music.iter_mut().enumerate() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let noise = state as f32 / u32::MAX as f32 - 0.5;
+        let t = ((i + beat) % (2 * beat)) as f32 / 96_000.0;
+        let snare =
+            8.0 * noise.powi(3) * (-t / 0.05).exp() + (TAU * 180.0 * t).sin() * (-t / 0.1).exp();
+        frame[0] += 0.3 * snare;
+        frame[1] += 0.25 * snare;
+    }
+    music
+}
+
+#[test]
+fn spiky_hi_hats_and_snares_over_kick_and_bass_are_left_within_minus_60_db() {
+    let music = house_with_snares();
+
+    let out = decrackle_at_96_khz_in_blocks_of(4096, &music);
+
+    let residual: Vec<f32> = (out.iter().zip(&music)).map(|(o, m)| o[0] - m[0]).collect();
+    let db = rms_db(&residual) - rms_db(&left(&music));
+    assert!(db < -60.0, "residual {db} dB");
+}
+
+#[test]
+fn decrackle_off_is_a_bit_identical_passthrough_whatever_its_sensitivity() {
+    let mut crackled = house(0.5);
+    add_crackle(&mut crackled);
+    let off = Sound {
+        decrackle: false,
+        decrackle_sensitivity: 1.0,
+        ..NOTHING
+    };
+
+    let out = process_at_96_khz(&off, &crackled, 1.0).0;
+
+    assert_eq!(out, crackled);
+}
+
+#[test]
+fn the_decrackler_answers_the_same_whatever_the_blocks() {
+    let mut crackled = house(0.5);
+    add_crackle(&mut crackled);
+
+    let whole = decrackle_at_96_khz_in_blocks_of(4096, &crackled);
+
+    assert_eq!(whole.len(), crackled.len());
+    assert_eq!(decrackle_at_96_khz_in_blocks_of(1, &crackled), whole);
+    assert_eq!(decrackle_at_96_khz_in_blocks_of(1000, &crackled), whole);
 }

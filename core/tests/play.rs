@@ -11,6 +11,8 @@ const RATE: u32 = 1000;
 
 const NORMALISED: Sound = Sound {
     declick: false,
+    decrackle: false,
+    decrackle_sensitivity: 0.0,
     rumble: false,
     normalise: true,
     colour: Colour::Neutral,

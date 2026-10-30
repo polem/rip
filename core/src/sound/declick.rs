@@ -1,5 +1,6 @@
 //! Clicks found by a small convolutional network trained on records with clicks added (`tools/declick/train.py`),
-//! and filled by linear prediction from both sides.
+//! and filled by linear prediction from both sides. The same, trained on crackle (`tools/decrackle/train.py`),
+//! finds the crackle left after it.
 
 use std::f64::consts::TAU;
 
@@ -11,7 +12,6 @@ const WIDE: usize = 255;
 const NARROW: usize = 31;
 const FLOOR: f32 = 1e-5;
 const DILATIONS: [usize; 5] = [1, 2, 4, 8, 16];
-const CHANNELS: usize = 8;
 /// Samples a logit reads, centred on the one it answers.
 const RECEPTIVE: usize = WIDE + 7 + 4 * (1 + 2 + 4 + 8 + 16);
 const LEFT: usize = RECEPTIVE / 2;
@@ -56,9 +56,8 @@ struct Detector {
 }
 
 impl Detector {
-    fn new() -> Self {
-        let mut weights = (include_bytes!("declick.bin").chunks_exact(4))
-            .map(|b| f32::from_le_bytes(b.try_into().unwrap()));
+    fn new(weights: &[u8], channels: usize) -> Self {
+        let mut weights = (weights.as_chunks().0.iter()).map(|b| f32::from_le_bytes(*b));
         let mut layer = |inputs: usize, outputs: usize, kernel: usize, dilation: usize| Conv {
             weights: weights.by_ref().take(outputs * inputs * kernel).collect(),
             biases: weights.by_ref().take(outputs).collect(),
@@ -66,9 +65,9 @@ impl Detector {
             kernel,
             dilation,
         };
-        let mut layers = vec![layer(2, CHANNELS, 7, 1)];
-        layers.extend(DILATIONS.map(|d| layer(CHANNELS, CHANNELS, 5, d)));
-        layers.push(layer(CHANNELS, 1, 1, 1));
+        let mut layers = vec![layer(2, channels, 7, 1)];
+        layers.extend(DILATIONS.map(|d| layer(channels, channels, 5, d)));
+        layers.push(layer(channels, 1, 1, 1));
         assert!(
             weights.next().is_none(),
             "the detector's weights fit its shape"
@@ -122,17 +121,59 @@ enum Span {
     },
 }
 
+/// A detector and what it repairs.
+pub(super) struct Model {
+    pub(super) weights: &'static [u8],
+    pub(super) channels: usize,
+    /// The logit a flag needs.
+    pub(super) threshold: f32,
+    /// The longest click flagged: its repair has `MARGIN` more on each side.
+    pub(super) seconds: f64,
+    /// Flags this close are one click: repaired apart, the first's fill would be predicted from the second.
+    pub(super) hold: usize,
+    /// Crackle: fills are predicted from the take as it was, never from earlier fills, and kept even when louder
+    /// than it, since crackle sits on the music rather than above it.
+    pub(super) crackle: bool,
+}
+
+pub(super) const CLICKS: Model = Model {
+    weights: include_bytes!("declick.bin"),
+    channels: 8,
+    threshold: 0.0,
+    seconds: 0.002,
+    hold: 8,
+    crackle: false,
+};
+
+/// Crackle under the clicks: impulses up to 0.5 ms repaired, `sensitivity` from 0 to 1 lowering the logit they need
+/// from 6 to 1.
+pub(super) fn crackle(sensitivity: f32) -> Model {
+    Model {
+        weights: include_bytes!("decrackle.bin"),
+        channels: 16,
+        threshold: 6.0 - 5.0 * sensitivity.clamp(0.0, 1.0),
+        seconds: 0.0005 - (2 * MARGIN + 1) as f64 / 48_000.0,
+        hold: 2,
+        crackle: true,
+    }
+}
+
 /// Frames are decimated by pair averages to the detector's rate, and detected from the take as it was: repairs are
 /// never judged.
 pub(super) struct Declicker {
     /// Frames per detected sample.
     factor: usize,
-    /// Longest click, in detected samples: 2 ms.
+    /// Longest click, in detected samples.
     gap: usize,
+    threshold: f32,
+    hold: usize,
+    crackle: bool,
     /// Frames fitting the predictor: 10 ms.
     context: usize,
     /// Filtered frames from the absolute frame `start`, as if the track had always been at its first one.
     frames: Vec<[f32; 2]>,
+    /// The same frames unrepaired.
+    take: Vec<[f32; 2]>,
     start: usize,
     emitted: usize,
     end: Option<usize>,
@@ -146,19 +187,21 @@ pub(super) struct Declicker {
 }
 
 /// A detected click is widened by this many detected samples on each side.
-const MARGIN: usize = 2;
-/// Flags this close are one click: repaired apart, the first's fill would be predicted from the second.
-const HOLD: usize = 8;
+pub(super) const MARGIN: usize = 2;
 
 impl Declicker {
-    pub(super) fn new(rate: f64) -> Self {
+    pub(super) fn new(rate: f64, model: &Model) -> Self {
         let factor = (rate / 48_000.0).round().max(1.0) as usize;
         let context = ((rate / 100.0) as usize).max(ORDER);
         Self {
             factor,
-            gap: (rate / 500.0) as usize / factor,
+            gap: (model.seconds * rate) as usize / factor,
+            threshold: model.threshold,
+            hold: model.hold,
+            crackle: model.crackle,
             context,
             frames: Vec::new(),
+            take: Vec::new(),
             start: 0,
             emitted: 0,
             end: None,
@@ -166,7 +209,7 @@ impl Declicker {
             first: 0,
             detected: 0,
             spans: [Span::Quiet; 2],
-            detector: Detector::new(),
+            detector: Detector::new(model.weights, model.channels),
             clicks: 0,
         }
     }
@@ -178,10 +221,12 @@ impl Declicker {
         if self.frames.is_empty() && self.emitted == 0 {
             let padding = LEFT.max(self.context.div_ceil(self.factor)) + MARGIN;
             self.frames = vec![first; padding * self.factor];
+            self.take.clone_from(&self.frames);
             self.emitted = self.frames.len();
             self.detected = padding;
         }
         self.frames.extend(frames);
+        self.take.extend(frames);
         let have = (self.start + self.frames.len()) / self.factor;
         for j in self.first + self.samples.len()..have {
             let group = &self.frames[j * self.factor - self.start..][..self.factor];
@@ -199,7 +244,7 @@ impl Declicker {
             });
             for (c, logits) in logits.iter().enumerate() {
                 for (i, &logit) in logits.iter().enumerate() {
-                    self.decide(c, self.detected + i, logit > 0.0);
+                    self.decide(c, self.detected + i, logit > self.threshold);
                 }
             }
             self.detected += LOGITS;
@@ -221,6 +266,7 @@ impl Declicker {
         let keep = self.emitted - self.context;
         if keep > self.start + 4 * self.context {
             self.frames.drain(..keep - self.start);
+            self.take.drain(..keep - self.start);
             self.start = keep;
         }
         let keep = self.detected - LEFT;
@@ -238,7 +284,7 @@ impl Declicker {
         }
     }
 
-    /// A click goes on through dips up to `HOLD` long: a plateau's middle looks quieter than its edges.
+    /// A click goes on through dips up to `hold` long: a plateau's middle looks quieter than its edges.
     fn decide(&mut self, c: usize, i: usize, click: bool) {
         self.spans[c] = match (self.spans[c], click) {
             (Span::Quiet, true) => Span::Click { start: i, last: i },
@@ -248,7 +294,7 @@ impl Declicker {
                 Span::Long { start, last: i }
             }
             (Span::Click { start, .. }, true) => Span::Click { start, last: i },
-            (Span::Click { start, last }, false) if i - last > HOLD => {
+            (Span::Click { start, last }, false) if i - last > self.hold => {
                 let from = (start - MARGIN) * self.factor;
                 let to = (last + MARGIN + 1) * self.factor - 1;
                 if self.repair(c, from, to) {
@@ -256,20 +302,25 @@ impl Declicker {
                 }
                 Span::Quiet
             }
-            (Span::Long { last, .. }, false) if i - last > HOLD => Span::Quiet,
+            (Span::Long { last, .. }, false) if i - last > self.hold => Span::Quiet,
             (span, _) => span,
         };
     }
 
     /// Fills absolute frames `from..=to` by predicting forward from before them and backward from after,
-    /// cross-faded, unless the fill would be louder than the click: a worse guess than the click itself.
+    /// cross-faded, unless the fill would be louder than a click: a worse guess than the click itself.
     fn repair(&mut self, c: usize, from: usize, to: usize) -> bool {
         let (from, to) = (from - self.start, to - self.start);
-        let a = self.fit(c, from);
+        let source = if self.crackle {
+            &self.take
+        } else {
+            &self.frames
+        };
+        let a = fit(&source[from - self.context..from], c);
         let mut forward = Vec::with_capacity(to + 1 - from);
         for i in from..=to {
             let past = |k: usize| match i - k {
-                j if j < from => self.frames[j][c],
+                j if j < from => source[j][c],
                 j => forward[j - from],
             };
             forward.push((1..=ORDER).map(|k| a[k - 1] * past(k)).sum::<f32>());
@@ -277,7 +328,7 @@ impl Declicker {
         let mut backward = vec![0.0; to + 1 - from];
         for i in (from..=to).rev() {
             let future = |k: usize| match i + k {
-                j if j > to => self.frames[j][c],
+                j if j > to => source[j][c],
                 j => backward[j - from],
             };
             backward[i - from] = (1..=ORDER).map(|k| a[k - 1] * future(k)).sum::<f32>();
@@ -291,7 +342,8 @@ impl Declicker {
             .collect();
         let peak =
             |samples: &mut dyn Iterator<Item = f32>| samples.fold(0f32, |p, x| p.max(x.abs()));
-        if peak(&mut fill.iter().copied()) > peak(&mut self.frames[from..=to].iter().map(|f| f[c]))
+        if !self.crackle
+            && peak(&mut fill.iter().copied()) > peak(&mut source[from..=to].iter().map(|f| f[c]))
         {
             return false;
         }
@@ -300,38 +352,37 @@ impl Declicker {
         }
         true
     }
+}
 
-    /// The predictor of the `context` frames before `at`, by Levinson-Durbin on their autocorrelation.
-    fn fit(&self, c: usize, at: usize) -> [f32; ORDER] {
-        let frames = &self.frames[at - self.context..at];
-        // A Hann window: the edges of a plain one blur the predictor of tonal music.
-        let x: Vec<f64> = (frames.iter().enumerate())
-            .map(|(i, f)| {
-                f64::from(f[c])
-                    * (TAU * (i as f64 + 0.5) / frames.len() as f64)
-                        .cos()
-                        .mul_add(-0.5, 0.5)
-            })
-            .collect();
-        let mut r: Vec<f64> = (0..=ORDER)
-            .map(|lag| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum())
-            .collect();
-        if r[0] == 0.0 {
-            return [0.0; ORDER];
-        }
-        let mut a = [0.0f64; ORDER];
-        // A little white noise keeps the recursion stable on pure tones.
-        r[0] *= 1.0 + 1e-9;
-        let mut error = r[0];
-        for i in 0..ORDER {
-            let k = (r[i + 1] - (0..i).map(|j| a[j] * r[i - j]).sum::<f64>()) / error;
-            let previous = a;
-            a[i] = k;
-            for j in 0..i {
-                a[j] = previous[j] - k * previous[i - 1 - j];
-            }
-            error *= 1.0 - k * k;
-        }
-        a.map(|a| a as f32)
+/// The predictor of channel `c` of `frames`, by Levinson-Durbin on their autocorrelation.
+fn fit(frames: &[[f32; 2]], c: usize) -> [f32; ORDER] {
+    // A Hann window: the edges of a plain one blur the predictor of tonal music.
+    let x: Vec<f64> = (frames.iter().enumerate())
+        .map(|(i, f)| {
+            f64::from(f[c])
+                * (TAU * (i as f64 + 0.5) / frames.len() as f64)
+                    .cos()
+                    .mul_add(-0.5, 0.5)
+        })
+        .collect();
+    let mut r: Vec<f64> = (0..=ORDER)
+        .map(|lag| x.iter().zip(&x[lag..]).map(|(a, b)| a * b).sum())
+        .collect();
+    if r[0] == 0.0 {
+        return [0.0; ORDER];
     }
+    let mut a = [0.0f64; ORDER];
+    // A little white noise keeps the recursion stable on pure tones.
+    r[0] *= 1.0 + 1e-9;
+    let mut error = r[0];
+    for i in 0..ORDER {
+        let k = (r[i + 1] - (0..i).map(|j| a[j] * r[i - j]).sum::<f64>()) / error;
+        let previous = a;
+        a[i] = k;
+        for j in 0..i {
+            a[j] = previous[j] - k * previous[i - 1 - j];
+        }
+        error *= 1.0 - k * k;
+    }
+    a.map(|a| a as f32)
 }

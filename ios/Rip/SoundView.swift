@@ -7,6 +7,9 @@ struct SoundControls: View {
 
     var body: some View {
         Toggle("Declick", isOn: bind(\.declick))
+        Toggle("Decrackle", isOn: bind(\.decrackle))
+        LabeledContent("Decrackle sensitivity") { Slider(value: bind(\.decrackleSensitivity), in: 0...1) }
+            .disabled(!sound.decrackle)
         Toggle("Remove rumble", isOn: bind(\.rumble))
         Toggle("Normalise", isOn: bind(\.normalise))
         Picker("Colour", selection: bind(\.colour)) {
