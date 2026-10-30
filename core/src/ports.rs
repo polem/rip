@@ -7,6 +7,7 @@ use rtrb::Producer;
 
 use crate::album::{Album, Export};
 use crate::levels::Level;
+use crate::release::{Candidate, Criteria, Release};
 
 pub struct Input {
     pub id: String,
@@ -54,6 +55,22 @@ pub trait Store: Send + Sync {
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
     fn export(&self, album: &str, export: &Export) -> Result<()>;
 }
+
+/// A catalogue of releases: Discogs, MusicBrainz.
+pub trait Catalog: Send + Sync {
+    fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>>;
+    fn release(&self, id: &str) -> Result<Release>;
+    fn image(&self, url: &str) -> Result<Vec<u8>>;
+}
+
+/// Releases holding a recording, found by its sound: AcoustID.
+pub trait Fingerprints: Send + Sync {
+    /// `mono` is up to the first two minutes of a track at `FINGERPRINT_RATE`; `seconds` the whole track's length.
+    fn releases(&self, mono: &[i16], seconds: u32) -> Result<Vec<Candidate>>;
+}
+
+/// What fingerprints are taken at: Chromaprint's own rate, so the adapter resamples nothing.
+pub const FINGERPRINT_RATE: u32 = 11_025;
 
 pub trait TakeWriter: Send {
     fn write(&mut self, frames: &[[f32; 2]], levels: &[Level]) -> Result<()>;

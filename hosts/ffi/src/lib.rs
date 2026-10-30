@@ -18,6 +18,14 @@ pub struct Album {
     pub artist: String,
     pub title: String,
     pub year: String,
+    pub label: String,
+    pub catalogue_number: String,
+    pub barcode: String,
+    pub country: String,
+    pub discs: u32,
+    pub discogs_id: Option<String>,
+    pub musicbrainz_id: Option<String>,
+    pub cover: Option<String>,
     pub sides: Vec<Side>,
 }
 
@@ -34,6 +42,8 @@ pub struct Track {
     pub start: u64,
     pub end: u64,
     pub title: String,
+    pub artist: String,
+    pub musicbrainz_recording: Option<String>,
 }
 
 #[uniffi::remote(Record)]

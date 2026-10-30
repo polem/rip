@@ -24,7 +24,7 @@ pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) 
         } else {
             end as u64 * window
         },
-        title: String::new(),
+        ..Track::default()
     };
     let db = median5(
         &levels

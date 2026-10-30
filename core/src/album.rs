@@ -2,11 +2,22 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Album {
     pub id: String,
     pub artist: String,
     pub title: String,
     pub year: String,
+    pub label: String,
+    pub catalogue_number: String,
+    pub barcode: String,
+    pub country: String,
+    /// Discs in the set, `DISCTOTAL`: sides A and B are disc 1, C and D disc 2.
+    pub discs: u32,
+    pub discogs_id: Option<String>,
+    pub musicbrainz_id: Option<String>,
+    /// The cover's file in the album's folder.
+    pub cover: Option<String>,
     pub sides: Vec<Side>,
 }
 
@@ -21,11 +32,15 @@ pub struct Side {
 }
 
 /// A track's frames in its side's take.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct Track {
     pub start: u64,
     pub end: u64,
     pub title: String,
+    /// Empty when it is the album's.
+    pub artist: String,
+    pub musicbrainz_recording: Option<String>,
 }
 
 /// A track to encode from a take into the music folder.
@@ -66,7 +81,7 @@ impl Side {
             Track {
                 start: frame,
                 end,
-                title: String::new(),
+                ..Track::default()
             },
         );
         Ok(())
