@@ -27,6 +27,7 @@ import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -38,6 +39,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -59,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.rip_ffi.Playhead
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.sideName
@@ -285,9 +288,44 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
     var overview by remember(id, index) { mutableStateOf(emptyList<Float>()) }
     LaunchedEffect(id, index) { overview = library.background { it.overview(id, index.toUInt(), 600u) } ?: emptyList() }
     var count by remember(side.tracks.size) { mutableIntStateOf(side.tracks.size) }
+    var playhead by remember { mutableStateOf<Playhead?>(null) }
+    var processed by remember { mutableStateOf(true) }
+    val playing = playhead?.playing == true
+    fun play(from: ULong) {
+        library.run { library.ripper.play(id, index.toUInt(), from, processed) }
+        playhead = library.ripper.position()
+    }
+    LaunchedEffect(playing) {
+        while (playing) {
+            delay(50)
+            playhead = library.ripper.position()
+        }
+    }
+    DisposableEffect(id, index) { onDispose { library.run { library.ripper.stopPlayback() } } }
     Page("Side ${sideName(index.toUInt())}") {
-        Waveform(overview, side) { frame -> library.change { it.splitAt(id, index.toUInt(), frame) } }
-        Text("Tap the waveform to cut a track there.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Waveform(
+            overview,
+            side,
+            playhead,
+            play = { cut -> play(cut - minOf(cut, 3uL * side.rate)) },
+        ) { frame -> library.change { it.splitAt(id, index.toUInt(), frame) } }
+        Text("Tap the waveform to cut a track there, a cut to play from just before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Button({
+                if (playing) {
+                    library.run { library.ripper.pause() }
+                    playhead = library.ripper.position()
+                } else {
+                    play(playhead?.frame?.takeIf { it < side.frames } ?: 0uL)
+                }
+            }) { Text(if (playing) "Pause" else "Play") }
+            listOf(false to "Raw", true to "Processed").forEach { (mode, label) ->
+                FilterChip(processed == mode, {
+                    processed = mode
+                    playhead?.takeIf { it.playing }?.let { play(it.frame) }
+                }, { Text(label) })
+            }
+        }
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             TextButton({ count = max(1, count - 1) }) { Text("−") }
             Text("$count tracks")
@@ -317,11 +355,17 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
 }
 
 @Composable
-private fun Waveform(overview: List<Float>, side: Side, split: (ULong) -> Unit) {
+private fun Waveform(overview: List<Float>, side: Side, playhead: Playhead?, play: (ULong) -> Unit, split: (ULong) -> Unit) {
     val bars = MaterialTheme.colorScheme.primary
+    val head = MaterialTheme.colorScheme.onSurface
+    val frames = max(side.frames.toDouble(), 1.0)
     Canvas(
         Modifier.fillMaxWidth().height(120.dp).pointerInput(side) {
-            detectTapGestures { offset -> split((offset.x / size.width * side.frames.toDouble()).toULong()) }
+            val reach = 12.dp.toPx()
+            detectTapGestures { offset ->
+                val cut = side.tracks.map { it.start }.firstOrNull { kotlin.math.abs(it.toDouble() / frames * size.width - offset.x) < reach }
+                if (cut != null) play(cut) else split((offset.x / size.width * side.frames.toDouble()).toULong())
+            }
         },
     ) {
         val step = size.width / max(overview.size, 1)
@@ -330,8 +374,10 @@ private fun Waveform(overview: List<Float>, side: Side, split: (ULong) -> Unit) 
             drawRect(bars, Offset(i * step, (size.height - height) / 2), Size(max(step, 1f), height))
         }
         side.tracks.forEach {
-            val x = (it.start.toDouble() / max(side.frames.toDouble(), 1.0) * size.width).toFloat()
-            drawRect(Color.Red, Offset(x, 0f), Size(3f, size.height))
+            drawRect(Color.Red, Offset((it.start.toDouble() / frames * size.width).toFloat(), 0f), Size(3f, size.height))
+        }
+        playhead?.let {
+            drawRect(head, Offset((it.frame.toDouble() / frames * size.width).toFloat(), 0f), Size(4f, size.height))
         }
     }
 }

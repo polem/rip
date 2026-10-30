@@ -3,7 +3,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
 use anyhow::Result;
-use rtrb::Producer;
+use rtrb::{Consumer, Producer};
 
 use crate::album::{Album, Export};
 use crate::levels::Level;
@@ -25,7 +25,7 @@ pub struct Glitches {
 
 pub struct Opened {
     pub rate: u32,
-    /// Closes the input when dropped.
+    /// Closes the stream when dropped.
     pub stream: Box<dyn Any + Send>,
 }
 
@@ -39,6 +39,14 @@ pub trait Capture: Send + Sync {
         frames: Producer<[f32; 2]>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened>;
+}
+
+/// The system's audio output.
+pub trait Playback: Send + Sync {
+    /// Opens the default output at `rate` when it plays it, else at its own: its callback pulls `frames`, silence
+    /// when they run out, and counts those pulled in `played`.
+    fn open(&self, rate: u32, frames: Consumer<[f32; 2]>, played: Arc<AtomicU64>)
+    -> Result<Opened>;
 }
 
 /// Albums, their sides' takes, and the tracks exported from them.

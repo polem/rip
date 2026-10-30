@@ -1,4 +1,6 @@
-//! `Capture` on the system's audio inputs, through cpal.
+//! `Capture` on the system's audio inputs and `Playback` on its output, through cpal.
+
+mod output;
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -33,7 +35,6 @@ impl Capture for Cpal {
             .collect())
     }
 
-    /// Opens the stream on a thread of its own; dropping the handle closes it.
     fn open(
         &self,
         input: Option<&str>,
@@ -41,31 +42,35 @@ impl Capture for Cpal {
         glitches: Arc<Glitches>,
     ) -> Result<Opened> {
         let input = input.map(str::to_string);
-        let (stop, stopped) = mpsc::channel::<()>();
-        let (started, result) = mpsc::channel();
-        // cpal streams are not `Send` on every host: they live and die on this thread.
-        let thread =
-            std::thread::spawn(
-                move || match open_stream(input.as_deref(), frames, glitches) {
-                    Ok((stream, rate)) => {
-                        let _ = started.send(Ok(rate));
-                        let _ = stopped.recv();
-                        drop(stream);
-                    }
-                    Err(e) => {
-                        let _ = started.send(Err(e));
-                    }
-                },
-            );
-        let rate = result.recv()??;
-        Ok(Opened {
-            rate,
-            stream: Box::new(Stream {
-                stop: Some(stop),
-                thread: Some(thread),
-            }),
-        })
+        on_own_thread(move || open_stream(input.as_deref(), frames, glitches))
     }
+}
+
+/// Opens a stream on a thread of its own; dropping the handle closes it.
+fn on_own_thread(
+    open: impl FnOnce() -> Result<(cpal::Stream, u32)> + Send + 'static,
+) -> Result<Opened> {
+    let (stop, stopped) = mpsc::channel::<()>();
+    let (started, result) = mpsc::channel();
+    // cpal streams are not `Send` on every host: they live and die on this thread.
+    let thread = std::thread::spawn(move || match open() {
+        Ok((stream, rate)) => {
+            let _ = started.send(Ok(rate));
+            let _ = stopped.recv();
+            drop(stream);
+        }
+        Err(e) => {
+            let _ = started.send(Err(e));
+        }
+    });
+    let rate = result.recv()??;
+    Ok(Opened {
+        rate,
+        stream: Box::new(Stream {
+            stop: Some(stop),
+            thread: Some(thread),
+        }),
+    })
 }
 
 /// Dropping it closes the stream, and returns once it is.

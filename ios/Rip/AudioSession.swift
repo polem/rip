@@ -40,6 +40,16 @@ struct MicrophoneDenied: LocalizedError {
         #endif
     }
 
+    /// Readies the system to play a take at its own rate: cpal opens the output at the session's.
+    static func preparePlayback(rate: UInt32) throws {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playback)
+        try session.setPreferredSampleRate(Double(rate))
+        try session.setActive(true)
+        #endif
+    }
+
     static func end() {
         #if os(iOS)
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)

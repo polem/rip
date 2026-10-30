@@ -11,7 +11,9 @@ use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use rip_core::ports::{Catalog, Fingerprints, Input};
 use rip_core::speed::SpeedCheck;
-use rip_core::{Album, Candidate, Colour, Criteria, Exported, Side, Sound, Source, Status, Track};
+use rip_core::{
+    Album, Candidate, Colour, Criteria, Exported, Playhead, Side, Sound, Source, Status, Track,
+};
 use store_files::Files;
 
 uniffi::setup_scaffolding!();
@@ -97,6 +99,13 @@ pub struct Status {
     pub right_db: f32,
     pub dropped: u64,
     pub errors: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct Playhead {
+    pub frame: u64,
+    pub playing: bool,
+    pub processed: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -202,7 +211,8 @@ impl Ripper {
             Arc::new(Files::new(library, music)),
             catalogs,
             fingerprints,
-        )?;
+        )?
+        .with_playback(Arc::new(Cpal));
         Ok(Arc::new(Self { ripper, discogs }))
     }
 
@@ -264,6 +274,22 @@ impl Ripper {
         Ok(self
             .ripper
             .overview(&album, side as usize, buckets as usize)?)
+    }
+
+    pub fn play(&self, album: String, side: u32, from: u64, processed: bool) -> Result<()> {
+        Ok(self.ripper.play(&album, side as usize, from, processed)?)
+    }
+
+    pub fn pause(&self) -> Result<()> {
+        Ok(self.ripper.pause()?)
+    }
+
+    pub fn stop_playback(&self) -> Result<()> {
+        Ok(self.ripper.stop_playback()?)
+    }
+
+    pub fn position(&self) -> Option<Playhead> {
+        self.ripper.position()
     }
 
     pub fn resplit(&self, album: String, side: u32, count: Option<u32>) -> Result<Album> {

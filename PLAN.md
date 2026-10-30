@@ -15,6 +15,7 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 
 - `core` — albums, sides, tracks, silence splitting, the recording use case; ports `Capture` and `Store`.
 - `adapters/capture-cpal` — `Capture` on the system's inputs, at the device's own rate (≤ 96 kHz), never resampled.
+  `Playback` on its output, at the take's rate when the device plays it, else converted linearly for listening.
 - `adapters/files` — `Store`: `album.json`, 24-bit WAV takes flushed every second, their levels, FLAC export.
 - `hosts/ffi` — the ripper through UniFFI.
 - `ios`, `android` — thin apps.

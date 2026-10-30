@@ -1,4 +1,5 @@
-//! The use cases: albums, recording a side, identifying its release, editing its tracks, exporting them.
+//! The use cases: albums, recording a side, playing it, identifying its release, editing its tracks, exporting
+//! them.
 
 use std::any::Any;
 use std::collections::HashMap;
@@ -13,14 +14,17 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Side, side_name};
 use crate::levels::{self, Meter};
+use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
-    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Store, TakeWriter,
+    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
 use crate::{speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
 const BUFFER_FRAMES: usize = 4 * 96_000;
+/// Frames buffered between the take's reader and the output: half a second at 192 kHz.
+const PLAY_BUFFER_FRAMES: usize = 96_000;
 const FLUSH_EVERY: Duration = Duration::from_secs(1);
 /// A to Z.
 const SIDES: usize = 26;
@@ -37,7 +41,10 @@ pub struct Ripper {
     /// Searched in this order, their candidates interleaved.
     catalogs: Vec<Arc<dyn Catalog>>,
     fingerprints: Option<Arc<dyn Fingerprints>>,
+    playback: Option<Arc<dyn Playback>>,
     recording: Mutex<Option<Recording>>,
+    playing: Mutex<Option<Playing>>,
+    gains: Arc<Gains>,
 }
 
 /// What a recording screen shows, polled a few times a second.
@@ -103,8 +110,18 @@ impl Ripper {
             store,
             catalogs,
             fingerprints,
+            playback: None,
             recording: Mutex::new(None),
+            playing: Mutex::new(None),
+            gains: Arc::default(),
         })
+    }
+
+    pub fn with_playback(self, playback: Arc<dyn Playback>) -> Self {
+        Self {
+            playback: Some(playback),
+            ..self
+        }
     }
 
     pub fn inputs(&self) -> Result<Vec<Input>> {
@@ -162,6 +179,7 @@ impl Ripper {
     /// Records a new side of `album` from `input`, the system's default when `None`.
     pub fn start(&self, album: &str, input: Option<&str>) -> Result<()> {
         let mut recording = self.recording.lock().unwrap();
+        self.stop_playback()?;
         if let Some(ended) = recording.take_if(|r| r.writer.is_finished()) {
             // Ended by a failure no `stop` came for: its side is saved already.
             let _ = ended.writer.join();
@@ -246,6 +264,54 @@ impl Ripper {
         r.writer
             .join()
             .map_err(|_| anyhow!("the take's writer panicked"))?
+    }
+
+    /// Plays side `side` from frame `from`, through its tracks' sound when `processed`: switching between raw and
+    /// processed is playing again from the playhead.
+    pub fn play(&self, album: &str, side: usize, from: u64, processed: bool) -> Result<()> {
+        let playback = self.playback.as_ref().context("no audio output")?;
+        let recording = self.recording.lock().unwrap();
+        ensure!(
+            recording.as_ref().is_none_or(|r| r.writer.is_finished()),
+            "a side is being recorded"
+        );
+        self.stop_playback()?;
+        let album = self.store.album(album)?;
+        let rate = album.sides.get(side).context("no such side")?.rate;
+        let (producer, consumer) = RingBuffer::new(PLAY_BUFFER_FRAMES);
+        let played = Arc::default();
+        let opened = playback.open(rate, consumer, Arc::clone(&played))?;
+        let feed = Feed {
+            store: Arc::clone(&self.store),
+            album,
+            side,
+            from,
+            processed,
+            gains: Arc::clone(&self.gains),
+        };
+        *self.playing.lock().unwrap() =
+            Some(feed.start(producer, played, opened.stream, opened.rate));
+        Ok(())
+    }
+
+    /// Stops playing, the playhead left where it was.
+    pub fn pause(&self) -> Result<()> {
+        match self.playing.lock().unwrap().as_mut() {
+            Some(playing) => playing.pause(),
+            None => Ok(()),
+        }
+    }
+
+    pub fn stop_playback(&self) -> Result<()> {
+        match self.playing.lock().unwrap().take() {
+            Some(mut playing) => playing.pause(),
+            None => Ok(()),
+        }
+    }
+
+    /// `None` when stopped.
+    pub fn position(&self) -> Option<Playhead> {
+        self.playing.lock().unwrap().as_ref().map(Playing::playhead)
     }
 
     pub fn delete_side(&self, album: &str, side: usize) -> Result<Album> {
