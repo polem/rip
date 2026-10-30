@@ -105,6 +105,8 @@ impl Ripper {
         Ok(Arc::new(Self(rip_core::Ripper::new(
             Arc::new(Cpal),
             Arc::new(Files::new(library, music)),
+            Vec::new(),
+            None,
         )?)))
     }
 

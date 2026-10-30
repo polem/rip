@@ -52,8 +52,19 @@ pub trait Store: Send + Sync {
     fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>>;
     /// How many frames of the take are readable.
     fn take_frames(&self, album: &str, file: &str) -> Result<u64>;
+    /// Hands `frames` of the take from frame `start` to `chunk`, a few at a time.
+    fn read(
+        &self,
+        album: &str,
+        file: &str,
+        start: u64,
+        frames: u64,
+        chunk: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<()>;
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
     fn export(&self, album: &str, export: &Export) -> Result<()>;
+    /// Keeps the album's cover, a JPEG: returns its file in the album's folder.
+    fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String>;
 }
 
 /// A catalogue of releases: Discogs, MusicBrainz.

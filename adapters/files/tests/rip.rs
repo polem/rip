@@ -60,6 +60,8 @@ fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
     let ripper = Ripper::new(
         Arc::new(Turntable),
         Arc::new(Files::new(library.path(), music.path())),
+        Vec::new(),
+        None,
     )
     .unwrap();
     let id = ripper.create_album().unwrap().id;
@@ -112,6 +114,8 @@ fn a_side_left_by_a_killed_app_is_found_again() {
     let killed = Ripper::new(
         Arc::new(Turntable),
         Arc::new(Files::new(library.path(), music.path())),
+        Vec::new(),
+        None,
     )
     .unwrap();
     let album = killed.create_album().unwrap();
@@ -126,6 +130,8 @@ fn a_side_left_by_a_killed_app_is_found_again() {
     let ripper = Ripper::new(
         Arc::new(Turntable),
         Arc::new(Files::new(library.path(), music.path())),
+        Vec::new(),
+        None,
     )
     .unwrap();
     let albums = ripper.albums().unwrap();
