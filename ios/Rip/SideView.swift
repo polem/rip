@@ -127,8 +127,11 @@ struct SideView: View {
                 Button("Split at silences", systemImage: "waveform.path") {
                     library.change { try $0.resplit(album: id, side: UInt32(index), count: nil) }
                 }
+                Button("Trim silences", systemImage: "arrow.right.and.line.vertical.and.arrow.left") {
+                    library.change { try $0.tighten(album: id, side: UInt32(index)) }
+                }
             } footer: {
-                Text("Splitting again loses the titles.")
+                Text("Splitting again loses the titles; trimming keeps them.")
             }
         }
     }

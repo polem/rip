@@ -146,7 +146,8 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
                             OutlinedButton({ library.change { it.resplit(id, index.toUInt(), count.toUInt()) } }) { Text("Split") }
                             OutlinedButton({ library.change { it.resplit(id, index.toUInt(), null) } }) { Text("At silences") }
                         }
-                        Text("Splitting again loses the titles.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        OutlinedButton({ library.change { it.tighten(id, index.toUInt()) } }) { Text("Trim silences") }
+                        Text("Splitting again loses the titles; trimming keeps them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }

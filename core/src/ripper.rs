@@ -533,6 +533,15 @@ impl Ripper {
         })
     }
 
+    /// Leaves the silence at each track's edges out of it, its cuts and titles kept.
+    pub fn tighten(&self, album: &str, side: usize) -> Result<Album> {
+        self.edit(album, side, |store, id, side| {
+            let levels = store.levels(id, &side.file)?;
+            split::tighten(&levels, levels::window(side.rate), &mut side.tracks);
+            Ok(())
+        })
+    }
+
     pub fn split_at(&self, album: &str, side: usize, frame: u64) -> Result<Album> {
         self.edit(album, side, |_, _, side| side.split_at(frame))
     }
@@ -717,8 +726,8 @@ impl Ripper {
         Ok(before)
     }
 
-    /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ; with a
-    /// `previous` tracklist, only the sides untitled or titled after it.
+    /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ, by the
+    /// tracks' lengths when it gives them all; with a `previous` tracklist, only the sides untitled or titled after it.
     fn name_tracks(
         &self,
         album: &mut Album,
@@ -737,12 +746,11 @@ impl Ripper {
             }
             if side.tracks.len() != tracks.len() {
                 let levels = self.store.levels(&album.id, &side.file)?;
-                side.tracks = split::tracks(
-                    &levels,
-                    levels::window(side.rate),
-                    side.frames,
-                    Some(tracks.len()),
-                );
+                let window = levels::window(side.rate);
+                side.tracks = match tracks.iter().map(|t| t.seconds).collect::<Option<Vec<_>>>() {
+                    Some(seconds) => split::timed_tracks(&levels, window, side.frames, &seconds),
+                    None => split::tracks(&levels, window, side.frames, Some(tracks.len())),
+                };
             }
             for (track, named) in side.tracks.iter_mut().zip(tracks) {
                 track.title = named.title.clone();

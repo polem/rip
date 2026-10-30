@@ -11,9 +11,9 @@ struct SleevePhotos: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var reading = 0
-    @State private var readingSleeve = false
 
     var body: some View {
+        let readingSleeve = library.readingSleeve.contains(id)
         let title = reading > 0 ? "Reading…" : readingSleeve ? "Reading the sleeve…" : "Read photos of the sleeve"
         PhotosPicker(selection: $picked, matching: .images) {
             Label(title, systemImage: "text.viewfinder")
@@ -55,20 +55,9 @@ struct SleevePhotos: View {
         }
     }
 
-    /// With the on-device language model when there is one, else with the core's heuristics.
     private func readSleeve() {
-        readingSleeve = true
-        Task { [id] in
-            do {
-                let photos = library.album(id)?.photos ?? []
-                let reading = try await Task.detached { try await modelReading(photos) }.value
-                await library.changeDetached { ripper in
-                    try reading.map { try ripper.applyReading(album: id, reading: $0) } ?? ripper.applyPhotos(album: id, photos: [])
-                }
-            } catch {
-                library.error = "\(error)"
-            }
-            readingSleeve = false
+        Task {
+            await library.readSleeve(id)
             read()
         }
     }

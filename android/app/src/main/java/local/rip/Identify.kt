@@ -110,8 +110,8 @@ fun AlbumDetails(library: Library, album: Album) {
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
     DetailField(library, album, Field.BARCODE, "Barcode")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0) {
-            Text(if (reading > 0) "Reading…" else "Read photos")
+        OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0 && album.id !in library.readingSleeve) {
+            Text(if (reading > 0) "Reading…" else if (album.id in library.readingSleeve) "Reading the sleeve…" else "Read photos")
         }
         OutlinedButton({
             val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")

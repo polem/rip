@@ -1,5 +1,6 @@
 use rip_core::Level;
-use rip_core::split::tracks;
+use rip_core::album::Track;
+use rip_core::split::{tighten, timed_tracks, tracks};
 
 /// A side at 20 levels a second, from its stretches of `(seconds, dBFS)`.
 fn side(stretches: &[(usize, f32)]) -> Vec<Level> {
@@ -34,6 +35,13 @@ fn gaps_between_songs_split_a_side_and_their_silence_is_trimmed_like_its_grooves
     let bounds = bounds_in_seconds(&levels, None);
 
     assert_eq!(bounds, vec![(3.5, 64.5), (66.5, 157.5), (158.5, 204.5)]);
+}
+
+fn timed_bounds_in_seconds(levels: &[Level], seconds: &[u32]) -> Vec<(f32, f32)> {
+    timed_tracks(levels, 1, levels.len() as u64, seconds)
+        .iter()
+        .map(|t| (t.start as f32 / 20.0, t.end as f32 / 20.0))
+        .collect()
 }
 
 #[test]
@@ -71,4 +79,95 @@ fn a_side_without_silence_is_one_track() {
     let bounds = bounds_in_seconds(&levels, None);
 
     assert_eq!(bounds, vec![(0.0, 300.0)]);
+}
+
+#[test]
+fn track_lengths_cut_at_the_gap_where_they_end_rather_than_the_longest() {
+    let levels = side(&[
+        (5, -60.0),
+        (100, -15.0),
+        (2, -60.0),
+        (30, -15.0),
+        (4, -60.0),
+        (70, -15.0),
+        (5, -60.0),
+    ]);
+
+    let bounds = timed_bounds_in_seconds(&levels, &[101, 105]);
+
+    assert_eq!(bounds, vec![(4.5, 105.5), (106.5, 211.5)]);
+}
+
+#[test]
+fn track_lengths_cut_blended_songs_at_their_quiet_dip() {
+    let levels = side(&[
+        (10, -60.0),
+        (120, -15.0),
+        (3, -40.0),
+        (100, -15.0),
+        (10, -60.0),
+    ]);
+
+    let bounds = timed_bounds_in_seconds(&levels, &[121, 102]);
+
+    assert_eq!(bounds, vec![(9.5, 131.0), (131.0, 233.5)]);
+}
+
+#[test]
+fn track_lengths_still_match_a_side_played_two_percent_fast() {
+    let levels = side(&[
+        (10, -60.0),
+        (292, -15.0),
+        (2, -60.0),
+        (292, -15.0),
+        (2, -60.0),
+        (292, -15.0),
+        (2, -60.0),
+        (13, -15.0),
+        (3, -60.0),
+        (277, -15.0),
+        (10, -60.0),
+    ]);
+
+    let bounds = timed_bounds_in_seconds(&levels, &[300, 300, 300, 300]);
+
+    assert_eq!(
+        bounds,
+        vec![
+            (9.5, 302.5),
+            (303.5, 596.5),
+            (597.5, 890.5),
+            (891.5, 1185.5)
+        ]
+    );
+}
+
+#[test]
+fn tightening_leaves_out_the_silence_at_tracks_edges_and_keeps_their_cuts_and_titles() {
+    let levels = side(&[(4, -60.0), (60, -15.0), (4, -60.0), (100, -15.0)]);
+    let track = |start: u64, end: u64, title: &str| Track {
+        start: start * 20,
+        end: end * 20,
+        title: title.to_string(),
+        ..Track::default()
+    };
+    let mut tracks = vec![
+        track(0, 66, "First"),
+        track(66, 116, "Second"),
+        track(116, 168, "Third"),
+    ];
+
+    tighten(&levels, 1, &mut tracks);
+
+    let tightened: Vec<_> = (tracks.iter())
+        .map(|t| (t.start as f32 / 20.0, t.end as f32 / 20.0, t.title.as_str()))
+        .collect();
+    assert_eq!(
+        tightened,
+        vec![
+            (3.5, 64.5, "First"),
+            (67.5, 116.0, "Second"),
+            (116.0, 168.0, "Third")
+        ]
+    );
 }
