@@ -57,6 +57,27 @@ impl Meter {
     }
 }
 
+/// How far a cut snaps to silence, in levels.
+const SNAP_LEVELS: usize = 3 * LEVELS_PER_SECOND as usize;
+
+/// The middle of the quietest level within three seconds of `frame`, the nearest among those within a decibel of
+/// it: a cut dropped in a gap stays put rather than jumping to its faintest crackle.
+pub fn quietest(levels: &[Level], window: u64, frame: u64) -> u64 {
+    let Some(last) = levels.len().checked_sub(1) else {
+        return frame;
+    };
+    let at = ((frame / window) as usize).min(last);
+    let around = at.saturating_sub(SNAP_LEVELS)..=(at + SNAP_LEVELS).min(last);
+    let quietest = levels[around.clone()]
+        .iter()
+        .map(|l| l.rms)
+        .fold(f32::MAX, f32::min);
+    let near = (around.filter(|&i| levels[i].rms <= quietest * 1.122))
+        .min_by_key(|&i| i.abs_diff(at))
+        .unwrap();
+    near as u64 * window + window / 2
+}
+
 /// The loudest peak in each of `buckets` slices of a side, to draw it.
 pub fn overview(levels: &[Level], buckets: usize) -> Vec<f32> {
     if levels.is_empty() || buckets == 0 {

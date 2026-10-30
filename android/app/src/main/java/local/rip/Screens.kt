@@ -11,7 +11,6 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -26,7 +25,6 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -35,14 +33,12 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
-import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
@@ -52,22 +48,17 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
-import uniffi.rip_ffi.Playhead
-import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
@@ -387,114 +378,5 @@ private fun Meter(name: String, db: Float) {
             drawRect(color, size = Size(size.width * ((db + 60) / 60).coerceIn(0f, 1f), size.height))
         }
         Text(if (db <= -90) "−∞" else "%.0f".format(db), Modifier.width(40.dp).padding(start = 8.dp))
-    }
-}
-
-@Composable
-private fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit) {
-    val album = library.album(id) ?: return
-    val side = album.sides.getOrNull(index) ?: return
-    var overview by remember(id, index) { mutableStateOf(emptyList<Float>()) }
-    LaunchedEffect(id, index) { overview = library.background { it.overview(id, index.toUInt(), 600u) } ?: emptyList() }
-    var count by remember(side.tracks.size) { mutableIntStateOf(side.tracks.size) }
-    var playhead by remember { mutableStateOf<Playhead?>(null) }
-    var processed by remember { mutableStateOf(true) }
-    var soundOf by remember { mutableStateOf<Int?>(null) }
-    val playing = playhead?.playing == true
-    fun play(from: ULong) {
-        library.run { library.ripper.play(id, index.toUInt(), from, processed) }
-        playhead = library.ripper.position()
-    }
-    LaunchedEffect(playing) {
-        while (playing) {
-            delay(50)
-            playhead = library.ripper.position()
-        }
-    }
-    DisposableEffect(id, index) { onDispose { library.run { library.ripper.stopPlayback() } } }
-    Page("Side ${sideName(index.toUInt())}") {
-        Waveform(
-            overview,
-            side,
-            playhead,
-            play = { cut -> play(cut - minOf(cut, 3uL * side.rate)) },
-        ) { frame -> library.change { it.splitAt(id, index.toUInt(), frame) } }
-        Text("Tap the waveform to cut a track there, a cut to play from just before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button({
-                if (playing) {
-                    library.run { library.ripper.pause() }
-                    playhead = library.ripper.position()
-                } else {
-                    play(playhead?.frame?.takeIf { it < side.frames } ?: 0uL)
-                }
-            }) { Text(if (playing) "Pause" else "Play") }
-            listOf(false to "Raw", true to "Processed").forEach { (mode, label) ->
-                FilterChip(processed == mode, {
-                    processed = mode
-                    playhead?.takeIf { it.playing }?.let { play(it.frame) }
-                }, { Text(label) })
-            }
-        }
-        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            TextButton({ count = max(1, count - 1) }) { Text("−") }
-            Text("$count tracks")
-            TextButton({ count += 1 }) { Text("+") }
-            OutlinedButton({ library.change { it.resplit(id, index.toUInt(), count.toUInt()) } }) { Text("Split") }
-            OutlinedButton({ library.change { it.resplit(id, index.toUInt(), null) } }) { Text("At silences") }
-        }
-        LazyColumn {
-            itemsIndexed(side.tracks) { number, track ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text("${sideName(index.toUInt())}${number + 1}", Modifier.width(36.dp))
-                    Column(Modifier.weight(1f)) {
-                        OutlinedTextField(
-                            track.title,
-                            { title -> library.change { it.setTrackTitle(id, index.toUInt(), number.toUInt(), title) } },
-                            Modifier.fillMaxWidth(),
-                            label = { Text("Title") },
-                        )
-                        listOfNotNull(track.bpm?.let { "${Math.round(it)} BPM" }, track.key).takeIf { it.isNotEmpty() }?.let {
-                            Text(it.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
-                        }
-                    }
-                    Text(duration(track.end - track.start, side.rate), Modifier.padding(horizontal = 8.dp))
-                    TextButton({ soundOf = number }) { Text(if (track.sound == null) "Sound" else "Sound •") }
-                    TextButton({ identify(number) }) { Text("Identify") }
-                    if (number + 1 < side.tracks.size) {
-                        TextButton({ library.change { it.mergeWithNext(id, index.toUInt(), number.toUInt()) } }) { Text("Join") }
-                    }
-                }
-            }
-        }
-    }
-    soundOf?.let { TrackSoundDialog(library, id, index, it) { soundOf = null } }
-}
-
-@Composable
-private fun Waveform(overview: List<Float>, side: Side, playhead: Playhead?, play: (ULong) -> Unit, split: (ULong) -> Unit) {
-    val bars = MaterialTheme.colorScheme.primary
-    val head = MaterialTheme.colorScheme.onSurface
-    val frames = max(side.frames.toDouble(), 1.0)
-    Canvas(
-        Modifier.fillMaxWidth().height(120.dp).pointerInput(side) {
-            val reach = 12.dp.toPx()
-            detectTapGestures { offset ->
-                val cut = side.tracks.map { it.start }.firstOrNull { kotlin.math.abs(it.toDouble() / frames * size.width - offset.x) < reach }
-                if (cut != null) play(cut) else split((offset.x / size.width * side.frames.toDouble()).toULong())
-            }
-        },
-    ) {
-        val step = size.width / max(overview.size, 1)
-        overview.forEachIndexed { i, peak ->
-            val height = peak * size.height
-            drawRect(bars, Offset(i * step, (size.height - height) / 2), Size(max(step, 1f), height))
-        }
-        side.tracks.forEach {
-            drawRect(Color.Red, Offset((it.start.toDouble() / frames * size.width).toFloat(), 0f), Size(3f, size.height))
-        }
-        playhead?.let {
-            drawRect(head, Offset((it.frame.toDouble() / frames * size.width).toFloat(), 0f), Size(4f, size.height))
-        }
     }
 }

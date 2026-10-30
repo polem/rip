@@ -376,10 +376,18 @@ impl Ripper {
         Ok(self.ripper.delete_side(&album, side as usize)?)
     }
 
-    pub fn overview(&self, album: String, side: u32, buckets: u32) -> Result<Vec<f32>> {
+    /// Frames `from..to` of the side, drawn in `buckets`: a level per 50 ms at most.
+    pub fn overview(
+        &self,
+        album: String,
+        side: u32,
+        from: u64,
+        to: u64,
+        buckets: u32,
+    ) -> Result<Vec<f32>> {
         Ok(self
             .ripper
-            .overview(&album, side as usize, buckets as usize)?)
+            .overview(&album, side as usize, from, to, buckets as usize)?)
     }
 
     pub fn play(&self, album: String, side: u32, from: u64, processed: bool) -> Result<()> {
@@ -423,6 +431,38 @@ impl Ripper {
         Ok(self
             .ripper
             .merge_with_next(&album, side as usize, track as usize)?)
+    }
+
+    /// Moves the cut between track `cut` and the next to `frame`, each kept at least a second long.
+    pub fn move_cut(&self, album: String, side: u32, cut: u32, frame: u64) -> Result<Album> {
+        Ok(self
+            .ripper
+            .move_cut(&album, side as usize, cut as usize, frame)?)
+    }
+
+    /// The quietest point within three seconds of `frame`.
+    pub fn snap(&self, album: String, side: u32, frame: u64) -> Result<u64> {
+        Ok(self.ripper.snap(&album, side as usize, frame)?)
+    }
+
+    /// Moves a track's start or end, never past its neighbours.
+    pub fn trim(
+        &self,
+        album: String,
+        side: u32,
+        track: u32,
+        start: Option<u64>,
+        end: Option<u64>,
+    ) -> Result<Album> {
+        Ok(self
+            .ripper
+            .trim(&album, side as usize, track as usize, start, end)?)
+    }
+
+    pub fn remove_track(&self, album: String, side: u32, track: u32) -> Result<Album> {
+        Ok(self
+            .ripper
+            .remove_track(&album, side as usize, track as usize)?)
     }
 
     /// Blocks until every track is encoded: call it off the main thread.
