@@ -54,14 +54,24 @@ fn analyse(frames: &[[f32; 2]]) -> Analysis {
 
 #[test]
 fn finds_the_tempo_of_a_124_bpm_kick_pattern() {
-    let bpm = analyse(&four_on_the_floor(124.0, 60.0)).bpm.unwrap();
+    let bpm = analyse(&four_on_the_floor(124.0, 60.0)).grid.unwrap().bpm;
 
     assert!((bpm - 124.0).abs() <= 0.05, "{bpm}");
 }
 
 #[test]
+fn the_first_bar_of_a_124_bpm_kick_pattern_starts_on_its_first_kick() {
+    let mut frames = vec![[0.0; 2]; (0.7 * f64::from(RATE)) as usize];
+    frames.extend(four_on_the_floor(124.0, 30.0));
+
+    let grid = analyse(&frames).grid.unwrap();
+
+    assert!((grid.downbeat_seconds - 0.7).abs() <= 0.01, "{grid:?}");
+}
+
+#[test]
 fn finds_a_slower_tempo_without_doubling_it() {
-    let bpm = analyse(&four_on_the_floor(100.0, 60.0)).bpm.unwrap();
+    let bpm = analyse(&four_on_the_floor(100.0, 60.0)).grid.unwrap().bpm;
 
     assert!((bpm - 100.0).abs() <= 0.05, "{bpm}");
 }
@@ -73,7 +83,7 @@ fn silence_has_no_tempo_key_nor_tuning() {
     assert_eq!(
         analysis,
         Analysis {
-            bpm: None,
+            grid: None,
             key: None,
             tuning_cents: None
         }

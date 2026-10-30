@@ -1,5 +1,5 @@
 use rip_core::levels::quietest;
-use rip_core::{Album, Level, Side, Track};
+use rip_core::{Album, BeatGrid, Level, Side, Track};
 
 /// A side at 10 frames a second of tracks between `bounds`, in seconds, titled by their place.
 fn side(bounds: &[(u64, u64)]) -> Side {
@@ -79,6 +79,29 @@ fn a_side_keeps_its_last_track() {
     let mut side = side(&[(0, 60)]);
 
     assert!(side.remove_track(0).is_err());
+}
+
+#[test]
+fn a_handle_snaps_5_ms_before_the_nearest_beat_of_the_track_it_is_in() {
+    let track = |start: u64, end: u64, bpm: f64, downbeat: u64| Track {
+        start,
+        end,
+        grid: Some(BeatGrid { bpm, downbeat }),
+        ..Track::default()
+    };
+    let side = Side {
+        file: "side-a.wav".to_string(),
+        rate: 1000,
+        frames: 60_000,
+        tracks: vec![
+            track(0, 30_000, 120.0, 250),
+            track(30_000, 60_000, 100.0, 30_100),
+        ],
+        speed: None,
+    };
+
+    assert_eq!(side.beat_near(1180), 1245);
+    assert_eq!(side.beat_near(30_440), 30_695);
 }
 
 #[test]

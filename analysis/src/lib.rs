@@ -1,16 +1,17 @@
-//! A track's tempo, key and tuning, from its frames pushed as they are read.
+//! A track's tempo and beat grid, key and tuning, from its frames pushed as they are read.
 
 mod key;
 mod tempo;
 
 pub use key::Key;
+pub use tempo::Grid;
 
 use key::Pitch;
 use tempo::Onsets;
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Analysis {
-    pub bpm: Option<f64>,
+    pub grid: Option<Grid>,
     pub key: Option<Key>,
     /// How far the notes sit from A440's equal-tempered grid, −50 to +50: sharp when positive.
     pub tuning_cents: Option<f32>,
@@ -40,7 +41,7 @@ impl Analyser {
 
     pub fn finish(self) -> Analysis {
         Analysis {
-            bpm: self.onsets.tempo(),
+            grid: self.onsets.grid(),
             key: self.pitch.key(),
             tuning_cents: self.pitch.tuning_cents(),
         }

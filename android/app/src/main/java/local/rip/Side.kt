@@ -56,10 +56,14 @@ import androidx.compose.ui.text.drawText
 import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import kotlin.math.abs
+import kotlin.math.ceil
+import kotlin.math.floor
 import kotlin.math.max
+import kotlin.math.min
 import kotlinx.coroutines.delay
 import uniffi.rip_ffi.Playhead
 import uniffi.rip_ffi.Side
+import uniffi.rip_ffi.SnapMode
 import uniffi.rip_ffi.Track
 import uniffi.rip_ffi.sideName
 
@@ -179,8 +183,11 @@ private sealed interface Edge {
 /// The overview of frames `from until to`.
 private class Peaks(val from: Double = 0.0, val to: Double = 0.0, val values: List<Float> = emptyList())
 
-/// A side's waveform, zoomed and scrolled, with its tracks shaded between their cuts and lead-in and lead-out
-/// handles: drag one to move it, tap elsewhere to move the playhead, hold a track to join or remove it.
+private val snapNames = mapOf(SnapMode.SILENCE to "Silence", SnapMode.BEAT to "Beat", SnapMode.OFF to "No snap")
+
+/// A side's waveform, zoomed and scrolled, with its tracks shaded between their cuts, their beats and bars, and
+/// lead-in and lead-out handles: drag one to move it, tap elsewhere to move the playhead, hold a track to join or
+/// remove it.
 @Composable
 private fun CutEditor(
     library: Library,
@@ -202,7 +209,9 @@ private fun CutEditor(
     var dragged by remember { mutableStateOf<Pair<Edge, ULong>?>(null) }
     var menu by remember { mutableStateOf<Int?>(null) }
     val preferences = LocalContext.current.getSharedPreferences("editor", Context.MODE_PRIVATE)
-    var snapping by remember { mutableStateOf(preferences.getBoolean("snap", true)) }
+    var snap by remember { mutableStateOf(SnapMode.valueOf(preferences.getString("snapMode", null) ?: SnapMode.SILENCE.name)) }
+    var snapMenu by remember { mutableStateOf(false) }
+    val analysed = side.tracks.any { it.grid != null }
     val haptic = LocalHapticFeedback.current
     val head by rememberUpdatedState(moveHead)
     val edges = edges(side.tracks).map { if (it.first == dragged?.first) dragged!! else it }
@@ -236,7 +245,7 @@ private fun CutEditor(
         }
     }
     fun release(edge: Edge, frame: ULong) {
-        val snapped = if (snapping) library.run { library.ripper.snap(id, index.toUInt(), frame) } else null
+        val snapped = if (snap != SnapMode.OFF) library.run { library.ripper.snap(id, index.toUInt(), frame, snap) } else null
         if (snapped != null) haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         move(edge, snapped ?: frame)
         dragged = null
@@ -277,7 +286,7 @@ private fun CutEditor(
                         },
                     )
                 }
-                .pointerInput(side, snapping) {
+                .pointerInput(side, snap) {
                     awaitEachGesture {
                         val down = awaitFirstDown(requireUnconsumed = false)
                         val edge = edgeNear(down.position.x, size.width, 22.dp.toPx())
@@ -331,6 +340,22 @@ private fun CutEditor(
                     drawRect(if (heard) accent else muted, Offset(bar, (size.height - height) / 2 + 20f), Size(max(x(frame + step) - bar, 1f), height))
                 }
             }
+            val span = frames / scale
+            side.tracks.forEach { track ->
+                val grid = track.grid ?: return@forEach
+                val period = side.rate.toDouble() * 60 / grid.bpm
+                val pixels = period / span * size.width
+                if (4 * pixels < 6.dp.toPx()) return@forEach
+                val downbeat = grid.downbeat.toDouble()
+                val first = ceil((max(track.start.toDouble(), start) - downbeat) / period).toLong()
+                val last = floor((min(track.end.toDouble(), start + span) - downbeat) / period).toLong()
+                for (n in first..last) {
+                    val bar = n % 4 == 0L
+                    if (!bar && pixels < 6.dp.toPx()) continue
+                    val thickness = if (bar) 2f else 1f
+                    drawRect(line.copy(alpha = if (bar) 0.6f else 0.25f), Offset(x(downbeat + n * period) - thickness / 2, 0f), Size(thickness, size.height))
+                }
+            }
             edges.forEach { (edge, frame) ->
                 val at = x(frame.toDouble())
                 val color = if (edge == selected) Color.Red else Color(0xFFFF9800)
@@ -361,10 +386,29 @@ private fun CutEditor(
         Text(cutTime(playhead ?: 0uL, side.rate), Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
         TextButton({ zoomBy(0.5) }, enabled = scale > 1) { Text("−") }
         TextButton({ zoomBy(2.0) }) { Text("+") }
-        FilterChip(snapping, {
-            snapping = !snapping
-            preferences.edit().putBoolean("snap", snapping).apply()
-        }, { Text("Snap") })
+        Box {
+            FilterChip(snap != SnapMode.OFF, { snapMenu = true }, { Text(snapNames.getValue(snap)) })
+            DropdownMenu(snapMenu, { snapMenu = false }) {
+                SnapMode.entries.forEach { mode ->
+                    DropdownMenuItem(
+                        { Text(if (mode == snap) "✓ ${snapNames.getValue(mode)}" else snapNames.getValue(mode)) },
+                        {
+                            snap = mode
+                            preferences.edit().putString("snapMode", mode.name).apply()
+                            snapMenu = false
+                        },
+                        enabled = mode != SnapMode.BEAT || analysed,
+                    )
+                }
+                if (!analysed) {
+                    Text(
+                        "Analyse to use the beat grid",
+                        Modifier.padding(horizontal = 16.dp, vertical = 8.dp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
         TextButton(
             { playhead?.let { frame -> library.change { it.splitAt(id, index.toUInt(), frame) } } },
             enabled = playhead?.let { frame -> side.tracks.any { it.start < frame && frame < it.end } } == true,
