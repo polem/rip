@@ -196,8 +196,10 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
 
     fun start() {
         busy = true
+        RecordingService.start(context)
         scope.launch {
             recording = library.background { it.start(id, input) } != null
+            if (!recording) RecordingService.stop(context)
             busy = false
         }
     }
@@ -207,6 +209,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         busy = true
         scope.launch {
             library.changeInBackground { it.stop() }
+            RecordingService.stop(context)
             done()
         }
     }

@@ -60,8 +60,6 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 
 ## Open risks
 
-- Android 9+ cuts the microphone of a backgrounded app: step 1 keeps the screen on; a foreground service of type
-  `microphone` is needed for locked-screen recording.
 - cpal's AAudio backend sets no input preset: Android's default (`VOICE_RECOGNITION`) may process the signal on
   some devices.
 - Underground releases often lack durations on Discogs: speed checks then rest on tuning and tempo alone.

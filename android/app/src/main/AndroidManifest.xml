@@ -2,6 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <application android:name=".RipApp" android:label="Rip" android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- singleTask: Discogs' sign-in, in a Custom Tab, comes back to this activity rather than a new one. -->
         <activity
@@ -21,6 +23,7 @@
                 <data android:scheme="rip" android:host="discogs" />
             </intent-filter>
         </activity>
+        <service android:name=".RecordingService" android:exported="false" android:foregroundServiceType="microphone" />
         <provider
             android:name="androidx.core.content.FileProvider"
             android:authorities="local.rip.photos"

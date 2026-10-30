@@ -2,7 +2,6 @@ package local.rip
 
 import android.content.Intent
 import android.os.Bundle
-import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.material3.MaterialTheme
@@ -13,8 +12,6 @@ import androidx.compose.foundation.isSystemInDarkTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Android cuts a backgrounded app's microphone: a side is recorded with the screen on.
-        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val library = (application as RipApp).library
         intent.data?.let(library::finishDiscogs)
         setContent {
