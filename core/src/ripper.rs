@@ -4,6 +4,7 @@
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -50,6 +51,8 @@ const DETAILED: usize = 3;
 const ANALYSIS_RATE: u32 = 16_000;
 /// How much sound waits for the host's classifier at most.
 const ANALYSIS_SECONDS: usize = 10;
+/// How often, in seconds of a recording, its tracks are found anew.
+const RESPLIT_SECONDS: usize = 5;
 /// What an armed recording keeps of what it heard before the record started.
 const PRE_ROLL_SECONDS: usize = 10;
 /// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
@@ -99,6 +102,9 @@ pub struct Status {
     pub quiet: bool,
     /// Why the recording ended by itself: its side is saved, `stop` returns it.
     pub stop_reason: Option<StopReason>,
+    /// The tracks recorded so far, found anew every few seconds and named after the album's tracklist: the last
+    /// is still playing, and a cut stays provisional until the side is stopped. Each is analysed once over.
+    pub tracks: Vec<Track>,
 }
 
 /// What ended a recording by itself.
@@ -131,6 +137,12 @@ struct Shared {
     stop_reason: OnceLock<StopReason>,
     /// Waiting for the record to start.
     armed: AtomicBool,
+    /// Frames of the take readable from the store.
+    flushed: AtomicU64,
+    /// The take is written: its tracks are found whole, no longer as it goes.
+    written: AtomicBool,
+    /// The tracks recorded so far, as last found.
+    live: Mutex<Vec<Track>>,
     glitches: Arc<Glitches>,
     /// What the host's classifier has yet to take.
     analysis: Mutex<Analysis>,
@@ -523,10 +535,14 @@ impl Ripper {
         shared.analysis.lock().unwrap().rate = opened.rate / factor;
         let state = match self.auto_start.load(Ordering::Relaxed) {
             true => State::Armed(Armed::new(opened.rate)),
-            false => {
-                let take = begin(self.store.as_ref(), album, &file, opened.rate)?;
-                State::Recording(Recorded::new(take, opened.rate, 0))
-            }
+            false => State::Recording(Recorded::begin(
+                &self.store,
+                album,
+                &file,
+                opened.rate,
+                0,
+                &shared,
+            )?),
         };
         shared
             .armed
@@ -581,6 +597,7 @@ impl Ripper {
             recording: !r.writer.is_finished(),
             stop_reason: r.shared.stop_reason.get().copied(),
             armed: r.shared.armed.load(Ordering::Acquire),
+            tracks: r.shared.live.lock().unwrap().clone(),
             rate: r.rate,
             frames,
             left_db,
@@ -832,15 +849,13 @@ impl Ripper {
                 .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
                 .map(|(side, track)| {
                     let analysis = scope.spawn(|| {
-                        let mut analyser = Analyser::new(side.rate);
-                        self.store.read(
+                        analysis_of(
+                            self.store.as_ref(),
                             &analysed.id,
                             &side.file,
-                            track.start,
-                            track.end - track.start,
-                            &mut |frames| analyser.push(frames),
-                        )?;
-                        anyhow::Ok(analyser.finish())
+                            side.rate,
+                            track,
+                        )
                     });
                     ((side.file.as_str(), track.start, track.end), analysis)
                 })
@@ -855,13 +870,7 @@ impl Ripper {
             for track in &mut side.tracks {
                 if let Some(analysis) = analyses.get(&(side.file.as_str(), track.start, track.end))
                 {
-                    track.bpm = analysis.grid.map(|g| g.bpm);
-                    track.grid = analysis.grid.map(|g| BeatGrid {
-                        bpm: g.bpm,
-                        downbeat: track.start + (g.downbeat_seconds * f64::from(side.rate)) as u64,
-                    });
-                    track.key = analysis.key.map(|k| k.name());
-                    track.tuning_cents = analysis.tuning_cents;
+                    analysed_as(track, analysis, side.rate);
                 }
             }
             side.speed = speed::check(side);
@@ -940,6 +949,7 @@ impl Ripper {
             Source::MusicBrainz => (release.discogs_id, Some(id.to_string())),
         };
         self.name_tracks(&mut album, &release.tracks, None)?;
+        album.tracklist = release.tracks;
         // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
         if release.cover.is_some_and(|url| {
             (catalog.image(&url))
@@ -995,14 +1005,7 @@ impl Ripper {
                     ),
                 };
             }
-            for (track, named) in side.tracks.iter_mut().zip(tracks) {
-                track.title = named.title.clone();
-                track.artist = named.artist.clone();
-                track.musicbrainz_recording = named.musicbrainz_recording.clone();
-                track.release_seconds = named.seconds;
-                track.remixer.clone_from(&named.remixer);
-                track.producer.clone_from(&named.producer);
-            }
+            name(&mut side.tracks, &tracks);
         }
         Ok(())
     }
@@ -1131,6 +1134,87 @@ fn tracks_by_side<'a>(tracks: &'a [ReleaseTrack], sides: &[Side]) -> Vec<Vec<&'a
     by_side
 }
 
+/// The tracklist the album's tracks are named after: its release's once one was applied, else its photos'.
+fn tracklist(album: &Album) -> &[ReleaseTrack] {
+    match album.discogs_id.is_some() || album.musicbrainz_id.is_some() {
+        true => &album.tracklist,
+        false => &album.reading.tracks,
+    }
+}
+
+/// The tracklist's tracks of side `side`, being recorded, as `tracks_by_side` deals them once it has sound.
+fn tracks_of_recording(album: &Album, side: usize) -> Vec<ReleaseTrack> {
+    let mut sides = album.sides.clone();
+    sides[side].frames = 1;
+    let mut by_side = tracks_by_side(tracklist(album), &sides);
+    by_side.swap_remove(side).into_iter().cloned().collect()
+}
+
+/// The tracks of a side, recorded so far or whole, split after its tracklist's `named` and named after them by
+/// position: by their lengths when it gives them all, else at its silences into as many at most.
+fn side_tracks(
+    levels: &[Level],
+    window: u64,
+    frames: u64,
+    music: &[f32],
+    named: &[ReleaseTrack],
+) -> Vec<Track> {
+    let seconds = named.iter().map(|t| t.seconds).collect::<Option<Vec<_>>>();
+    let mut tracks = match seconds.filter(|s| !s.is_empty()) {
+        Some(seconds) => split::timed_tracks(levels, window, frames, &seconds, music),
+        None => {
+            let tracks = split::tracks(levels, window, frames, None, music);
+            match tracks.len() > named.len() && !named.is_empty() {
+                true => split::tracks(levels, window, frames, Some(named.len()), music),
+                false => tracks,
+            }
+        }
+    };
+    name(&mut tracks, &named.iter().collect::<Vec<_>>());
+    tracks
+}
+
+/// Names tracks after a tracklist's, by position.
+fn name(tracks: &mut [Track], named: &[&ReleaseTrack]) {
+    for (track, named) in tracks.iter_mut().zip(named) {
+        track.title = named.title.clone();
+        track.artist = named.artist.clone();
+        track.musicbrainz_recording = named.musicbrainz_recording.clone();
+        track.release_seconds = named.seconds;
+        track.remixer.clone_from(&named.remixer);
+        track.producer.clone_from(&named.producer);
+    }
+}
+
+/// The tempo, key and tuning of `track` of the take `file` of `album`, at `rate`.
+fn analysis_of(
+    store: &dyn Store,
+    album: &str,
+    file: &str,
+    rate: u32,
+    track: &Track,
+) -> Result<rip_analysis::Analysis> {
+    let mut analyser = Analyser::new(rate);
+    store.read(
+        album,
+        file,
+        track.start,
+        track.end - track.start,
+        &mut |frames| analyser.push(frames),
+    )?;
+    Ok(analyser.finish())
+}
+
+fn analysed_as(track: &mut Track, analysis: &rip_analysis::Analysis, rate: u32) {
+    track.bpm = analysis.grid.map(|g| g.bpm);
+    track.grid = analysis.grid.map(|g| BeatGrid {
+        bpm: g.bpm,
+        downbeat: track.start + (g.downbeat_seconds * f64::from(rate)) as u64,
+    });
+    track.key = analysis.key.map(|k| k.name());
+    track.tuning_cents = analysis.tuning_cents;
+}
+
 fn side_letter(position: &str) -> Option<String> {
     let letters = (position.chars())
         .take_while(char::is_ascii_alphabetic)
@@ -1217,9 +1301,14 @@ impl Writer {
                                     continue;
                                 };
                                 let preroll = std::mem::take(&mut armed.preroll);
-                                let take =
-                                    begin(self.store.as_ref(), &self.album, &self.file, self.rate)?;
-                                let mut recorded = Recorded::new(take, self.rate, head);
+                                let mut recorded = Recorded::begin(
+                                    &self.store,
+                                    &self.album,
+                                    &self.file,
+                                    self.rate,
+                                    head,
+                                    &self.shared,
+                                )?;
                                 self.shared.armed.store(false, Ordering::Release);
                                 let (a, b) = preroll.as_slices();
                                 let reason = (a.chunks(window).chain(b.chunks(window)))
@@ -1249,6 +1338,7 @@ impl Writer {
                 if flushed.elapsed() >= FLUSH_EVERY {
                     if let State::Recording(recorded) = &mut self.state {
                         recorded.take.flush()?;
+                        (self.shared.flushed).store(recorded.taken, Ordering::Release);
                     }
                     flushed = Instant::now();
                 }
@@ -1263,44 +1353,53 @@ impl Writer {
             written?;
             return self.store.album(&self.album);
         };
-        let finished = recorded.take.finish();
+        let Recorded {
+            take,
+            levels,
+            taken,
+            head,
+            live,
+            analyses,
+            ..
+        } = recorded;
+        // Stopping waits for the analysis under way, not for those of tracks whose bounds moved since.
+        self.shared.written.store(true, Ordering::Release);
+        drop(live);
+        let finished = take.finish();
+        let analysed = (analyses.join())
+            .map_err(|_| anyhow!("the live analysis panicked"))
+            .and_then(|analysed| analysed);
         let mut album = self.store.album(&self.album)?;
-        let side = (album.sides.iter_mut())
-            .find(|s| s.file == self.file)
+        let index = (album.sides.iter())
+            .position(|s| s.file == self.file)
             .context("the side was deleted")?;
-        side.frames = recorded.taken;
+        let named = tracks_of_recording(&album, index);
+        let side = &mut album.sides[index];
+        side.frames = taken;
         let mut music = std::mem::take(&mut *self.shared.music.lock().unwrap());
-        side.music = music.split_off(recorded.head.min(music.len()));
-        side.tracks = split::tracks(
-            &recorded.levels,
+        side.music = music.split_off(head.min(music.len()));
+        side.tracks = side_tracks(
+            &levels,
             levels::window(self.rate),
-            side.frames,
-            None,
+            taken,
             &side.music,
+            &named,
         );
+        if let Ok(analyses) = &analysed {
+            for track in &mut side.tracks {
+                if let Some(analysis) = analyses.get(&(track.start, track.end)) {
+                    analysed_as(track, analysis, self.rate);
+                }
+            }
+        }
+        side.speed = speed::check(side);
         self.store.save(&album)?;
         written
             .and(finished)
             .context("the side is kept up to the failure")?;
+        analysed.context("the side is saved, its tracks not analysed")?;
         Ok(album)
     }
-}
-
-/// Makes the take of `album`'s new side `file`, which is kept in the album from the start: should the app be killed,
-/// the take is found again.
-fn begin(store: &dyn Store, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>> {
-    let take = store.record(album, file, rate)?;
-    let mut record = store.album(album)?;
-    record.sides.push(Side {
-        file: file.to_string(),
-        rate,
-        frames: 0,
-        tracks: Vec::new(),
-        speed: None,
-        music: Vec::new(),
-    });
-    store.save(&record)?;
-    Ok(take)
 }
 
 /// Turns `part` into levels, and hands each channel's peak to the meters.
@@ -1362,7 +1461,7 @@ impl Armed {
     }
 }
 
-/// A take as it is written, and what its levels tell of its end.
+/// A take as it is written, what its levels tell of its end, and its tracks so far.
 struct Recorded {
     take: Box<dyn TakeWriter>,
     meter: Meter,
@@ -1372,11 +1471,52 @@ struct Recorded {
     taken: u64,
     /// The input's second the take starts on: the classifier's probabilities count from the input's opening.
     head: usize,
+    /// Levels as of the last snapshot sent to `live`.
+    sent: usize,
+    live: Sender<Snapshot>,
+    analyses: JoinHandle<Result<Analyses>>,
+}
+
+/// The analyses of the tracks of a take, by their bounds.
+type Analyses = HashMap<(u64, u64), rip_analysis::Analysis>;
+
+/// A take's levels and the classifier's probabilities of music, `frames` into it.
+struct Snapshot {
+    levels: Vec<Level>,
+    frames: u64,
+    music: Vec<f32>,
 }
 
 impl Recorded {
-    fn new(take: Box<dyn TakeWriter>, rate: u32, head: usize) -> Self {
-        Self {
+    /// Makes the take of `album`'s new side `file`, kept in the album from the start: should the app be killed, the
+    /// take is found again.
+    fn begin(
+        store: &Arc<dyn Store>,
+        album: &str,
+        file: &str,
+        rate: u32,
+        head: usize,
+        shared: &Arc<Shared>,
+    ) -> Result<Self> {
+        let take = store.record(album, file, rate)?;
+        let mut record = store.album(album)?;
+        record.sides.push(Side {
+            file: file.to_string(),
+            rate,
+            frames: 0,
+            tracks: Vec::new(),
+            speed: None,
+            music: Vec::new(),
+        });
+        store.save(&record)?;
+        let (live, snapshots) = mpsc::channel();
+        let (store, album, file, shared) = (
+            Arc::clone(store),
+            album.to_string(),
+            file.to_string(),
+            Arc::clone(shared),
+        );
+        Ok(Self {
             take,
             meter: Meter::new(rate),
             levels: Vec::new(),
@@ -1384,7 +1524,12 @@ impl Recorded {
             groove: LockedGroove::default(),
             taken: 0,
             head,
-        }
+            sent: 0,
+            live,
+            analyses: std::thread::spawn(move || {
+                live_tracks(store.as_ref(), &album, &file, rate, &shared, snapshots)
+            }),
+        })
     }
 
     /// Writes `part`, a level's frames at most: why the recording ends right after it, when it does.
@@ -1411,6 +1556,15 @@ impl Recorded {
         let music = &music[self.head.min(music.len())..];
         let locked = (from + 1..=self.levels.len())
             .any(|n| self.groove.push(&self.levels[..n], music).is_some());
+        if self.levels.len() >= self.sent + RESPLIT_SECONDS * LEVELS_PER_SECOND as usize {
+            self.sent = self.levels.len();
+            // Its receiver ends only on a failure, which the take's end returns.
+            let _ = self.live.send(Snapshot {
+                levels: self.levels.clone(),
+                frames: self.taken,
+                music: music.to_vec(),
+            });
+        }
         let reason = match locked {
             true => Some(StopReason::LockedGroove),
             false => ended(music, stop_after_silence, silent, self.levels.len())
@@ -1418,6 +1572,51 @@ impl Recorded {
         };
         Ok(reason.filter(|_| stop_after_silence > 0))
     }
+}
+
+/// Finds and names the tracks of the take `file` of `album` as its snapshots come, the latest only, into
+/// `shared.live`, and analyses each once it is over and flushed: those analyses once the snapshots end.
+fn live_tracks(
+    store: &dyn Store,
+    album: &str,
+    file: &str,
+    rate: u32,
+    shared: &Shared,
+    snapshots: Receiver<Snapshot>,
+) -> Result<Analyses> {
+    let mut analyses = Analyses::new();
+    while let Ok(snapshot) = snapshots.recv() {
+        let snapshot = snapshots.try_iter().last().unwrap_or(snapshot);
+        // Read anew each time: the record may be identified while it is recorded.
+        let record = store.album(album)?;
+        let side = (record.sides.iter())
+            .position(|s| s.file == file)
+            .context("the side was deleted")?;
+        let window = levels::window(rate);
+        let named = tracks_of_recording(&record, side);
+        let mut tracks = side_tracks(
+            &snapshot.levels,
+            window,
+            snapshot.frames,
+            &snapshot.music,
+            &named,
+        );
+        *shared.live.lock().unwrap() = tracks.clone();
+        let flushed = shared.flushed.load(Ordering::Acquire);
+        let over = tracks.len().saturating_sub(1);
+        for (n, track) in tracks.iter_mut().enumerate() {
+            let bounds = (track.start, track.end);
+            let ended = shared.written.load(Ordering::Acquire);
+            if n < over && track.end <= flushed && !ended && !analyses.contains_key(&bounds) {
+                analyses.insert(bounds, analysis_of(store, album, file, rate, track)?);
+            }
+            if let Some(analysis) = analyses.get(&bounds) {
+                analysed_as(track, analysis, rate);
+            }
+        }
+        *shared.live.lock().unwrap() = tracks;
+    }
+    Ok(analyses)
 }
 
 /// Whether a recording's music ended `seconds` ago, as of its `levels`th level: by the classifier's probabilities

@@ -15,6 +15,10 @@ struct RecordView: View {
     /// The session plays as it records: on iOS, listening can be switched only then.
     @State private var sessionPlays = false
     @State private var classifier: MusicClassifier?
+    /// The side being recorded, and its peaks as of `drawn` frames.
+    @State private var side: UInt32 = 0
+    @State private var peaks: [Float] = []
+    @State private var drawn: UInt64 = 0
 
     var body: some View {
         @Bindable var library = library
@@ -66,6 +70,14 @@ struct RecordView: View {
                         Label("Very low level: is the input set to Phono?", systemImage: "speaker.slash")
                             .foregroundStyle(.orange)
                     }
+                    if !peaks.isEmpty {
+                        Section {
+                            waveform(status.tracks)
+                            ForEach(status.tracks.indices, id: \.self) { trackRow(status, $0) }
+                        } footer: {
+                            Text("Cuts and names may still change until the side is stopped.")
+                        }
+                    }
                 }
                 Button(recording ? "Stop" : "Record", systemImage: recording ? "stop.fill" : "record.circle") {
                     recording ? stop() : start()
@@ -95,6 +107,10 @@ struct RecordView: View {
                 let status = library.ripper.status()
                 self.status = status
                 classifier?.feed()
+                if !status.armed, status.frames >= drawn + UInt64(status.rate) {
+                    peaks = (try? library.ripper.overview(album: id, side: side, from: 0, to: status.frames, buckets: 300)) ?? peaks
+                    drawn = status.frames
+                }
                 if !status.recording {
                     stopReason = status.stopReason
                     stop()
@@ -145,6 +161,32 @@ struct RecordView: View {
         }
     }
 
+    private func waveform(_ tracks: [Track]) -> some View {
+        Canvas { context, size in
+            let (mid, step) = (size.height / 2, size.width / CGFloat(peaks.count))
+            var heard = Path()
+            for (i, peak) in peaks.enumerated() {
+                let height = max(CGFloat(peak) * size.height, 1)
+                heard.addRect(CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height))
+            }
+            context.fill(heard, with: .color(.accentColor))
+            for track in tracks.dropFirst() where track.start < drawn {
+                let x = size.width * CGFloat(track.start) / CGFloat(drawn)
+                context.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.orange))
+            }
+        }
+        .frame(height: 80)
+    }
+
+    private func trackRow(_ status: Status, _ index: Int) -> some View {
+        let track = status.tracks[index]
+        let analysed = [track.bpm.map { String(format: "%.0f BPM", $0) }, track.key].compactMap { $0 }
+        let playing = index == status.tracks.count - 1 && status.recording
+        return LabeledContent(track.title.isEmpty ? "Track \(index + 1)" : track.title) {
+            Text(playing ? "Playing…" : analysed.joined(separator: " · "))
+        }
+    }
+
     private func start() {
         busy = true
         Task { [id, pair, ripper = library.ripper, listen = library.listen, rate = library.sampleRate] in
@@ -152,6 +194,7 @@ struct RecordView: View {
             do {
                 let device = try await AudioSession.prepare(input, listen: listen, rate: rate)
                 sessionPlays = listen
+                (side, peaks, drawn) = (UInt32(library.album(id)?.sides.count ?? 0), [], 0)
                 try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
                 classifier = MusicClassifier(ripper: ripper)
                 recording = true

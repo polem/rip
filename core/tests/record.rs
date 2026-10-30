@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
-use rip_core::{Album, Export, Level, Ripper, Status, StopReason};
+use rip_core::{Album, Export, Level, Reading, ReleaseTrack, Ripper, Status, StopReason, Track};
 use rtrb::Producer;
 
 const RATE: u32 = 1000;
@@ -110,8 +110,16 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn read(&self, _: &str, _: &str, _: u64, _: u64, _: &mut dyn FnMut(&[[f32; 2]])) -> Result<()> {
-        unreachable!()
+    fn read(
+        &self,
+        _: &str,
+        _: &str,
+        start: u64,
+        frames: u64,
+        chunk: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<()> {
+        chunk(&self.take.lock().unwrap()[start as usize..(start + frames) as usize]);
+        Ok(())
     }
 
     fn remove_take(&self, _: &str, _: &str) -> Result<()> {
@@ -299,4 +307,70 @@ fn an_armed_recording_starts_at_the_needle_drop_with_the_ten_seconds_before() {
 
 fn stereo_of(frames: &[[f32; 6]]) -> Vec<[f32; 2]> {
     frames.iter().map(|f| stereo(f, 0)).collect()
+}
+
+/// Records `frames` into `album` until `shown` tracks are shown live: those, and the album once stopped.
+fn record_live(frames: Vec<[f32; 6]>, album: Album, shown: usize) -> (Vec<Track>, Album) {
+    let store = Arc::new(Memory {
+        album: Mutex::new(album),
+        ..Memory::default()
+    });
+    let interface = Interface {
+        frames,
+        playing: Arc::new(AtomicBool::new(true)),
+    };
+    let ripper = Ripper::new(Arc::new(interface), store, Vec::new(), None).unwrap();
+    ripper.start("1", None, 0).unwrap();
+    let live = loop {
+        let tracks = ripper.status().tracks;
+        if tracks.len() == shown {
+            break tracks;
+        }
+        std::thread::yield_now();
+    };
+    (live, ripper.stop().unwrap())
+}
+
+/// Three songs between a lead-in and a locked groove, which ends the recording.
+fn three_songs() -> Vec<[f32; 6]> {
+    [
+        groove(2.0),
+        held(40.0, 0.5),
+        groove(3.0),
+        held(50.0, 0.5),
+        groove(4.0),
+        held(45.0, 0.5),
+        groove(30.0),
+    ]
+    .concat()
+}
+
+#[test]
+fn the_tracks_found_while_recording_are_cut_where_the_whole_side_is() {
+    let (live, album) = record_live(three_songs(), Album::default(), 3);
+
+    let tracks = &album.sides[0].tracks;
+    assert_eq!(live[..2], tracks[..2]);
+    assert_eq!(live[2].start, tracks[2].start);
+}
+
+#[test]
+fn the_tracks_found_while_recording_are_named_after_the_sleeve_by_position() {
+    let named = |position: &str, title: &str| ReleaseTrack {
+        position: position.to_string(),
+        title: title.to_string(),
+        ..ReleaseTrack::default()
+    };
+    let album = Album {
+        reading: Reading {
+            tracks: vec![named("A1", "One"), named("A2", "Two"), named("A3", "Three")],
+            ..Reading::default()
+        },
+        ..Album::default()
+    };
+
+    let (live, _) = record_live(three_songs(), album, 3);
+
+    let titles: Vec<_> = live.iter().map(|t| t.title.as_str()).collect();
+    assert_eq!(titles, ["One", "Two", "Three"]);
 }

@@ -53,7 +53,8 @@ pub fn tracks(
 }
 
 /// The tracks of a side as `tracks` finds them, cut near where the lengths in `seconds` put each one's end: at the
-/// nearest gap, else, for songs blended into each other, at the quietest moment around it.
+/// nearest gap, else, for songs blended into each other, at the quietest moment around it. A side recorded so far is
+/// cut only where it was recorded around.
 pub fn timed_tracks(
     levels: &[Level],
     window: u64,
@@ -74,6 +75,10 @@ pub fn timed_tracks(
         for &length in &seconds[..seconds.len().saturating_sub(1)] {
             elapsed += length;
             let at = first + (elapsed as f32 * per_second * stretch) as usize;
+            // Not recorded yet around where it falls: the track holds the rest.
+            if at + reach >= db.len() {
+                break;
+            }
             let after = cuts.last().map_or(first, |c| c.end) + 1;
             let around = at.saturating_sub(reach).max(after)..(at + reach).min(last) + 1;
             let gap = (gaps.iter())

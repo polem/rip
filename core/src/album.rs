@@ -2,6 +2,7 @@ use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 use crate::photo::{Photo, Reading};
+use crate::release::ReleaseTrack;
 use crate::sound::Sound;
 use crate::speed::SpeedCheck;
 
@@ -39,6 +40,8 @@ pub struct Album {
     pub reading: Reading,
     /// The lines etched in the run-out grooves, as photographed.
     pub runout: Vec<String>,
+    /// The tracks of the release applied last.
+    pub tracklist: Vec<ReleaseTrack>,
 }
 
 /// An album's details the user types, photos and releases fill.

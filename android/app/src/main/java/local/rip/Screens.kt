@@ -49,6 +49,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -277,6 +278,10 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     var recording by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<Status?>(null) }
+    // The side being recorded, and its peaks as of `drawn` frames.
+    var side by remember { mutableIntStateOf(0) }
+    var peaks by remember { mutableStateOf(emptyList<Float>()) }
+    var drawn by remember { mutableStateOf(0uL) }
     // Leaving while stopping would drop the album the stop returns.
     BackHandler(recording || busy) {}
 
@@ -288,6 +293,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
 
     fun start() {
         busy = true
+        side = library.album(id)?.sides?.size ?: 0
+        peaks = emptyList()
+        drawn = 0uL
         RecordingService.start(context)
         scope.launch {
             recording = library.background {
@@ -327,6 +335,10 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         while (recording) {
             val s = library.ripper.status()
             status = s
+            if (!s.armed && s.frames >= drawn + s.rate) {
+                library.background { it.overview(id, side.toUInt(), 0uL, s.frames, 300u) }?.let { peaks = it }
+                drawn = s.frames
+            }
             if (!s.recording) stop(s.stopReason)
             delay(50)
         }
@@ -381,6 +393,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                 Text("${it.dropped} frames lost, ${it.errors} errors: this take has gaps", color = Color.Red)
             }
             if (it.quiet) Text("Very low level: is the input set to Phono?", color = Color.Red)
+            if (peaks.isNotEmpty()) LiveTracks(it, peaks, drawn)
         }
         Spacer(Modifier.height(16.dp))
         Button(enabled = !busy, onClick = {
@@ -395,6 +408,31 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             }
         }) { Text(if (recording) "Stop" else "Record") }
     }
+}
+
+/** The side recorded so far, drawn from `peaks` as of `drawn` frames, with its tracks' cuts, names and analyses. */
+@Composable
+private fun LiveTracks(status: Status, peaks: List<Float>, drawn: ULong) {
+    val accent = MaterialTheme.colorScheme.primary
+    Canvas(Modifier.fillMaxWidth().height(80.dp).padding(vertical = 8.dp)) {
+        val step = size.width / peaks.size
+        peaks.forEachIndexed { i, peak ->
+            val height = maxOf(peak * size.height, 1f)
+            drawRect(accent, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
+        }
+        status.tracks.drop(1).filter { it.start < drawn }.forEach {
+            drawRect(Color(0xFFFF9800), Offset(size.width * it.start.toFloat() / drawn.toFloat() - 2f, 0f), Size(4f, size.height))
+        }
+    }
+    status.tracks.forEachIndexed { i, track ->
+        val playing = i == status.tracks.lastIndex && status.recording
+        val analysed = listOfNotNull(track.bpm?.let { "%.0f BPM".format(it) }, track.key).joinToString(" · ")
+        Row {
+            Text(track.title.ifEmpty { "Track ${i + 1}" }, Modifier.weight(1f))
+            Text(if (playing) "Playing…" else analysed, color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+    Text("Cuts and names may still change until the side is stopped.", color = MaterialTheme.colorScheme.onSurfaceVariant)
 }
 
 @Composable

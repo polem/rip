@@ -48,6 +48,7 @@ pub struct Album {
     pub photos: Vec<Photo>,
     pub reading: Reading,
     pub runout: Vec<String>,
+    pub tracklist: Vec<ReleaseTrack>,
 }
 
 #[uniffi::remote(Record)]
@@ -206,6 +207,7 @@ pub struct Status {
     pub errors: u64,
     pub quiet: bool,
     pub stop_reason: Option<StopReason>,
+    pub tracks: Vec<Track>,
 }
 
 #[uniffi::remote(Enum)]

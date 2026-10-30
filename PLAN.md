@@ -37,6 +37,10 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 - **Contributions**, each confirmed by the user: fingerprints submitted to AcoustID for identified recordings; a
   release missing from MusicBrainz seeded into its release editor (Discogs data, measured durations, positions).
 - **Splitting** driven by the release's tracklist when known (track count per side), silences otherwise.
+- **While recording**, the side is split anew every 5 s of it, after the tracklist the album has by then (the
+  release's, else the photos'), and its tracks named by position; each track over is analysed in the background,
+  read back from the take as it is flushed. Stopping splits the whole take the same way and keeps the analyses of the
+  tracks whose bounds did not move.
   Releases have any number of sides (A, B, C, D…).
 - **End of a side**: a locked groove (the same crackle every turn, 1.8 s at 33, 1.33 s at 45, quiet in between)
   is found from the levels on every platform: after four turns it stops the recording and is lead-out, never part
