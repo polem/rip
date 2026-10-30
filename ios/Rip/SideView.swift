@@ -55,7 +55,12 @@ struct SideView: View {
                 ForEach(Array(side.tracks.enumerated()), id: \.offset) { number, track in
                     HStack {
                         Text("\(sideName(index: UInt32(index)))\(number + 1)").monospacedDigit().foregroundStyle(.secondary)
-                        TextField("Title", text: title(album, number))
+                        VStack(alignment: .leading) {
+                            TextField("Title", text: title(album, number))
+                            if let analysis = analysis(track) {
+                                Text(analysis).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                         Button("Sound", systemImage: track.sound == nil ? "slider.horizontal.3" : "slider.horizontal.below.square.filled.and.square") {
                             soundOf = number
                         }
@@ -106,6 +111,11 @@ struct SideView: View {
         Binding(get: { album.sides[index].tracks[number].title }, set: { value in
             library.change { try $0.setTrackTitle(id: id, side: UInt32(index), track: UInt32(number), title: value) }
         })
+    }
+
+    private func analysis(_ track: Track) -> String? {
+        let parts = [track.bpm.map { "\(Int($0.rounded())) BPM" }, track.key].compactMap { $0 }
+        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func play(_ side: Side, from frame: UInt64) {

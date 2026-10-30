@@ -381,6 +381,12 @@ pub fn criteria(texts: Vec<String>, barcodes: Vec<String>) -> Criteria {
     rip_core::photo::criteria(&texts, &barcodes)
 }
 
+/// Whether the side's speed is off enough to tell the user.
+#[uniffi::export]
+pub fn speed_warns(check: SpeedCheck) -> bool {
+    check.warns()
+}
+
 /// A, B, C… for side `index`.
 #[uniffi::export]
 pub fn side_name(index: u32) -> String {

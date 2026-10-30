@@ -6,6 +6,7 @@ struct AlbumView: View {
     @State private var recording = false
     @State private var exporting = false
     @State private var exported: [Exported]?
+    @State private var analysing = false
 
     var body: some View {
         if let album = library.album(id) {
@@ -43,8 +44,13 @@ struct AlbumView: View {
                     NavigationLink {
                         SideView(id: id, index: index)
                     } label: {
-                        LabeledContent("Side \(sideName(index: UInt32(index)))",
-                                       value: "\(side.tracks.count) tracks · \(duration(frames: side.frames, rate: side.rate))")
+                        VStack(alignment: .leading) {
+                            LabeledContent("Side \(sideName(index: UInt32(index)))",
+                                           value: "\(side.tracks.count) tracks · \(duration(frames: side.frames, rate: side.rate))")
+                            if let warning = speedWarning(side, index: index) {
+                                Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                            }
+                        }
                     }
                 }
                 .onDelete { offsets in
@@ -60,6 +66,18 @@ struct AlbumView: View {
                 }
             }
             Section {
+                HStack {
+                    Button(analysing ? "Analysing…" : "Analyse", systemImage: "metronome") { analyse() }
+                        .disabled(analysing || album.sides.isEmpty)
+                    if analysing {
+                        Spacer()
+                        ProgressView()
+                    }
+                }
+            } footer: {
+                Text("Measures each track's tempo and key, and checks each side's speed.")
+            }
+            Section {
                 Button(exporting ? "Exporting…" : "Export FLAC", systemImage: "square.and.arrow.down") { export() }
                     .disabled(exporting || album.sides.isEmpty)
             } footer: {
@@ -71,6 +89,14 @@ struct AlbumView: View {
         .alert("Exported", isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
         } message: {
             Text("\(exported?.count ?? 0) tracks")
+        }
+    }
+
+    private func analyse() {
+        analysing = true
+        Task { [id] in
+            await library.changeDetached { try $0.analyse(album: id) }
+            analysing = false
         }
     }
 

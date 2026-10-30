@@ -143,6 +143,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
+    var analysing by remember { mutableStateOf(false) }
     Page(album.title.ifEmpty { "Untitled" }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             library.cover(album)?.let { cover ->
@@ -160,6 +161,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                     Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
                     TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }) { Text("Delete") }
                 }
+                speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 HorizontalDivider()
             }
             Spacer(Modifier.height(16.dp))
@@ -177,6 +179,19 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                 ) { Text(if (exporting) "Exporting…" else "Export FLAC") }
             }
             if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            Spacer(Modifier.height(16.dp))
+            OutlinedButton(
+                {
+                    analysing = true
+                    scope.launch {
+                        library.changeInBackground { it.analyse(id) }
+                        analysing = false
+                    }
+                },
+                enabled = !analysing && album.sides.isNotEmpty(),
+            ) { Text(if (analysing) "Analysing…" else "Analyse") }
+            Text("Measures each track's tempo and key, and checks each side's speed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (analysing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
             Spacer(Modifier.height(16.dp))
             Text("Sound", style = MaterialTheme.typography.titleMedium)
             SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
@@ -341,12 +356,17 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
             itemsIndexed(side.tracks) { number, track ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     Text("${sideName(index.toUInt())}${number + 1}", Modifier.width(36.dp))
-                    OutlinedTextField(
-                        track.title,
-                        { title -> library.change { it.setTrackTitle(id, index.toUInt(), number.toUInt(), title) } },
-                        Modifier.weight(1f),
-                        label = { Text("Title") },
-                    )
+                    Column(Modifier.weight(1f)) {
+                        OutlinedTextField(
+                            track.title,
+                            { title -> library.change { it.setTrackTitle(id, index.toUInt(), number.toUInt(), title) } },
+                            Modifier.fillMaxWidth(),
+                            label = { Text("Title") },
+                        )
+                        listOfNotNull(track.bpm?.let { "${Math.round(it)} BPM" }, track.key).takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                     Text(duration(track.end - track.start, side.rate), Modifier.padding(horizontal = 8.dp))
                     TextButton({ soundOf = number }) { Text(if (track.sound == null) "Sound" else "Sound •") }
                     TextButton({ identify(number) }) { Text("Identify") }
