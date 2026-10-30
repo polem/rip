@@ -19,6 +19,8 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.itemsIndexed
@@ -139,38 +141,40 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
     Page(album.title.ifEmpty { "Untitled" }) {
-        library.cover(album)?.let { cover ->
-            // Applying another release rewrites the same file.
-            Picture(album.discogsId ?: album.musicbrainzId, Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
-        }
-        OutlinedTextField(album.artist, { a -> library.change { it.setDetails(id, a, album.title, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Artist") })
-        OutlinedTextField(album.title, { t -> library.change { it.setDetails(id, album.artist, t, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Title") })
-        OutlinedTextField(album.year, { y -> library.change { it.setDetails(id, album.artist, album.title, y) } }, Modifier.fillMaxWidth(), label = { Text("Year") })
-        OutlinedButton(identify) { Text("Identify") }
-        Spacer(Modifier.height(16.dp))
-        album.sides.forEachIndexed { index, side ->
-            Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
-                TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }) { Text("Delete") }
+        Column(Modifier.verticalScroll(rememberScrollState())) {
+            library.cover(album)?.let { cover ->
+                // Applying another release rewrites the same file.
+                Picture(album.discogsId ?: album.musicbrainzId, Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
             }
-            HorizontalDivider()
+            OutlinedTextField(album.artist, { a -> library.change { it.setDetails(id, a, album.title, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Artist") })
+            OutlinedTextField(album.title, { t -> library.change { it.setDetails(id, album.artist, t, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Title") })
+            OutlinedTextField(album.year, { y -> library.change { it.setDetails(id, album.artist, album.title, y) } }, Modifier.fillMaxWidth(), label = { Text("Year") })
+            OutlinedButton(identify) { Text("Identify") }
+            Spacer(Modifier.height(16.dp))
+            album.sides.forEachIndexed { index, side ->
+                Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+                    Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
+                    TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }) { Text("Delete") }
+                }
+                HorizontalDivider()
+            }
+            Spacer(Modifier.height(16.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+                OutlinedButton(
+                    {
+                        exporting = true
+                        scope.launch {
+                            exported = withContext(Dispatchers.IO) { library.run { library.export(id) } }
+                            exporting = false
+                        }
+                    },
+                    enabled = !exporting && album.sides.isNotEmpty(),
+                ) { Text(if (exporting) "Exporting…" else "Export FLAC") }
+            }
+            if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
         }
-        Spacer(Modifier.height(16.dp))
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
-            OutlinedButton(
-                {
-                    exporting = true
-                    scope.launch {
-                        exported = withContext(Dispatchers.IO) { library.run { library.export(id) } }
-                        exporting = false
-                    }
-                },
-                enabled = !exporting && album.sides.isNotEmpty(),
-            ) { Text(if (exporting) "Exporting…" else "Export FLAC") }
-        }
-        if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
     }
     exported?.let {
         AlertDialog(
