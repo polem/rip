@@ -304,6 +304,8 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         scope.launch {
             library.changeInBackground { it.stop() }
             RecordingService.stop(context)
+            // The new side is then named and cut after the sleeve's tracklist.
+            if (library.album(id)?.photos?.any { it.lines.isNotEmpty() } == true) library.readSleeve(id)
             if (onSilence) library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
             done()
         }

@@ -53,6 +53,9 @@ class Library(private val context: Context) {
     /** The folder the user chose for exports, else MediaStore's Music/Rip. */
     var exports by mutableStateOf(settings.getString(EXPORTS, null)?.let(Uri::parse))
         private set
+    /** The albums whose photos are being read again. */
+    var readingSleeve by mutableStateOf(emptySet<String>())
+        private set
     /** What to tell the user once a screen closed by itself. */
     var notice by mutableStateOf<String?>(null)
 
@@ -165,6 +168,15 @@ class Library(private val context: Context) {
     fun delete(album: Album) = run {
         ripper.deleteAlbum(album.id)
         albums = albums.filter { it.id != album.id }
+    }
+
+    /** Reads all the album's photos again, past the screen that asked for it. */
+    fun readSleeve(id: String) {
+        readingSleeve += id
+        MainScope().launch {
+            changeInBackground { it.applyPhotos(id, emptyList()) }
+            readingSleeve -= id
+        }
     }
 
     /** Runs a ripper call that returns the album it changed; on a failure, the albums are read again. */

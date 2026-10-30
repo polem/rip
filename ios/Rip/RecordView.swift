@@ -153,6 +153,10 @@ struct RecordView: View {
         Task {
             await library.changeDetached { try $0.stop() }
             AudioSession.end()
+            // The new side is then named and cut after the sleeve's tracklist.
+            if library.album(id)?.photos.contains(where: { !$0.lines.isEmpty }) == true {
+                Task { [library] in await library.readSleeve(id) }
+            }
             dismiss()
         }
     }

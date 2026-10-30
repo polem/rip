@@ -37,6 +37,8 @@ import Observation
             ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
         }
     }
+    /// The albums whose photos are being read again.
+    private(set) var readingSleeve: Set<String> = []
     var error: String?
     /// What to tell the user once a screen closed by itself.
     var notice: String?
@@ -158,6 +160,22 @@ import Observation
             try ripper.deleteAlbum(id: album.id)
             albums.removeAll { $0.id == album.id }
         }
+    }
+
+    /// Reads all the album's photos again, with the on-device language model when there is one, else with the core's
+    /// heuristics.
+    func readSleeve(_ id: String) async {
+        readingSleeve.insert(id)
+        do {
+            let photos = album(id)?.photos ?? []
+            let reading = try await Task.detached { try await modelReading(photos) }.value
+            await changeDetached { ripper in
+                try reading.map { try ripper.applyReading(album: id, reading: $0) } ?? ripper.applyPhotos(album: id, photos: [])
+            }
+        } catch {
+            self.error = "\(error)"
+        }
+        readingSleeve.remove(id)
     }
 
     /// Runs a ripper call that returns the album it changed; on a failure, the albums are read again.

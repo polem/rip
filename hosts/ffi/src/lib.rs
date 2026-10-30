@@ -459,6 +459,11 @@ impl Ripper {
             .resplit(&album, side as usize, count.map(|c| c as usize))?)
     }
 
+    /// Leaves the silence at each track's edges out of it, its cuts and titles kept.
+    pub fn tighten(&self, album: String, side: u32) -> Result<Album> {
+        Ok(self.ripper.tighten(&album, side as usize)?)
+    }
+
     pub fn split_at(&self, album: String, side: u32, frame: u64) -> Result<Album> {
         Ok(self.ripper.split_at(&album, side as usize, frame)?)
     }
