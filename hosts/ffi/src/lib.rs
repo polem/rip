@@ -17,7 +17,7 @@ use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStat
 use rip_core::speed::SpeedCheck;
 use rip_core::{
     Album, Analysis, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, PhotoKind,
-    Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
+    Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, StopReason, Track,
 };
 use store_files::Files;
 
@@ -204,7 +204,13 @@ pub struct Status {
     pub dropped: u64,
     pub errors: u64,
     pub quiet: bool,
-    pub stopped_on_silence: bool,
+    pub stop_reason: Option<StopReason>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum StopReason {
+    Silence,
+    LockedGroove,
 }
 
 #[uniffi::remote(Record)]

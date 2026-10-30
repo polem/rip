@@ -11,7 +11,7 @@ struct RecordView: View {
     @State private var recording = false
     @State private var busy = false
     @State private var status: Status?
-    @State private var stoppedOnSilence = false
+    @State private var stopReason: StopReason?
     /// The session plays as it records: on iOS, listening can be switched only then.
     @State private var sessionPlays = false
     @State private var classifier: MusicClassifier?
@@ -72,7 +72,11 @@ struct RecordView: View {
         .onAppear { inputs = AudioSession.inputs(library.ripper) }
         .onDisappear {
             if !recording { AudioSession.end() }
-            if stoppedOnSilence { library.notice = "Stopped after \(library.stopAfterSilence) s of silence" }
+            switch stopReason {
+            case .silence: library.notice = "Stopped after \(library.stopAfterSilence) s of silence"
+            case .lockedGroove: library.notice = "Stopped at the run-out groove"
+            case nil: break
+            }
         }
         .onChange(of: input) { choosePair() }
         .onChange(of: pair) { if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) } }
@@ -82,7 +86,7 @@ struct RecordView: View {
                 self.status = status
                 classifier?.feed()
                 if !status.recording {
-                    stoppedOnSilence = status.stoppedOnSilence
+                    stopReason = status.stopReason
                     stop()
                 }
                 try? await Task.sleep(for: .milliseconds(50))

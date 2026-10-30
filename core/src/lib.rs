@@ -21,6 +21,6 @@ pub use levels::Level;
 pub use photo::{Line, Photo, PhotoKind, Reading};
 pub use player::Playhead;
 pub use release::{Candidate, Criteria, Release, ReleaseTrack, Source};
-pub use ripper::{Analysis, Ripper, Status};
+pub use ripper::{Analysis, Ripper, Status, StopReason};
 pub use sound::{Colour, Sound};
 pub use speed::SpeedCheck;

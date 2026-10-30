@@ -61,6 +61,7 @@ import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.Status
+import uniffi.rip_ffi.StopReason
 import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
@@ -298,7 +299,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
     }
 
-    fun stop(onSilence: Boolean = false) {
+    fun stop(reason: StopReason? = null) {
         recording = false
         busy = true
         scope.launch {
@@ -306,7 +307,11 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             RecordingService.stop(context)
             // The new side is then named and cut after the sleeve's tracklist.
             if (library.album(id)?.photos?.any { it.lines.isNotEmpty() } == true) library.readSleeve(id)
-            if (onSilence) library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
+            when (reason) {
+                StopReason.SILENCE -> library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
+                StopReason.LOCKED_GROOVE -> library.notice = "Stopped at the run-out groove"
+                null -> {}
+            }
             done()
         }
     }
@@ -322,7 +327,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         while (recording) {
             val s = library.ripper.status()
             status = s
-            if (!s.recording) stop(s.stoppedOnSilence)
+            if (!s.recording) stop(s.stopReason)
             delay(50)
         }
     }

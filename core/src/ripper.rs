@@ -4,7 +4,7 @@
 use std::any::Any;
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -89,8 +89,17 @@ pub struct Status {
     pub errors: u64,
     /// The peak stayed below −40 dBFS for the last `QUIET_SECONDS`.
     pub quiet: bool,
-    /// The recording ended by itself, after its silence: its side is saved, `stop` returns it.
-    pub stopped_on_silence: bool,
+    /// Why the recording ended by itself: its side is saved, `stop` returns it.
+    pub stop_reason: Option<StopReason>,
+}
+
+/// What ended a recording by itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StopReason {
+    /// Its music was followed by the silence the user set.
+    Silence,
+    /// The needle reached the run-out groove and looped in it.
+    LockedGroove,
 }
 
 struct Recording {
@@ -111,7 +120,7 @@ struct Shared {
     peaks: [AtomicU32; 2],
     /// Frames written when the peak last reached `QUIET_PEAK`.
     loud: AtomicU64,
-    stopped_on_silence: AtomicBool,
+    stop_reason: OnceLock<StopReason>,
     glitches: Arc<Glitches>,
     /// What the host's classifier has yet to take.
     analysis: Mutex<Analysis>,
@@ -545,7 +554,7 @@ impl Ripper {
         Status {
             // Its writer ends early only on an error, which `stop` returns, or on its silence.
             recording: !r.writer.is_finished(),
-            stopped_on_silence: r.shared.stopped_on_silence.load(Ordering::Acquire),
+            stop_reason: r.shared.stop_reason.get().copied(),
             rate: r.rate,
             frames,
             left_db,
@@ -1189,13 +1198,14 @@ impl Writer {
                         let music = self.shared.music.lock().unwrap();
                         let locked = (from + 1..=levels.len())
                             .any(|n| groove.push(&levels[..n], &music).is_some());
-                        let ended =
-                            locked || ended(&music, self.stop_after_silence, silent, levels.len());
+                        let reason = match locked {
+                            true => Some(StopReason::LockedGroove),
+                            false => ended(&music, self.stop_after_silence, silent, levels.len())
+                                .then_some(StopReason::Silence),
+                        };
                         drop(music);
-                        if self.stop_after_silence > 0 && ended {
-                            self.shared
-                                .stopped_on_silence
-                                .store(true, Ordering::Release);
+                        if let Some(reason) = reason.filter(|_| self.stop_after_silence > 0) {
+                            let _ = self.shared.stop_reason.set(reason);
                             return Ok(());
                         }
                     }

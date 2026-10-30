@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
-use rip_core::{Album, Export, Level, Ripper, Status};
+use rip_core::{Album, Export, Level, Ripper, Status, StopReason};
 use rtrb::Producer;
 
 const RATE: u32 = 1000;
@@ -218,17 +218,17 @@ fn a_recording_stops_by_itself_after_twenty_seconds_of_silence_once_music_was_he
 
     let (status, _, take) = record(frames, 0);
 
-    assert!(status.stopped_on_silence);
+    assert_eq!(status.stop_reason, Some(StopReason::Silence));
     assert!((60 * RATE..61 * RATE).contains(&(take.len() as u32)));
 }
 
 #[test]
-fn a_recording_stops_by_itself_four_turns_into_its_locked_groove() {
+fn a_recording_stops_by_itself_at_the_run_out_four_turns_into_its_locked_groove() {
     let frames = [held(40.0, 0.5), groove(30.0)].concat();
 
     let (status, _, take) = record(frames, 0);
 
-    assert!(status.stopped_on_silence);
+    assert_eq!(status.stop_reason, Some(StopReason::LockedGroove));
     assert!((46 * RATE..49 * RATE).contains(&(take.len() as u32)));
 }
 
@@ -238,7 +238,7 @@ fn the_silence_before_the_needle_drops_never_stops_a_recording() {
 
     let (status, _, take) = record(frames, 0);
 
-    assert!(!status.stopped_on_silence);
+    assert_eq!(status.stop_reason, None);
     assert_eq!(take.len(), 100_300);
 }
 
@@ -258,7 +258,7 @@ fn a_classified_recording_stops_twenty_seconds_into_its_lead_out_even_when_its_c
 
     let (status, _, take) = record_classified(frames, 0, &music);
 
-    assert!(status.stopped_on_silence);
+    assert_eq!(status.stop_reason, Some(StopReason::Silence));
     assert!((58 * RATE..61 * RATE).contains(&(take.len() as u32)));
 }
 
@@ -268,6 +268,6 @@ fn a_classified_recording_keeps_on_through_a_silent_passage_heard_as_music() {
 
     let (status, _, take) = record_classified(frames, 0, &[0.9; 80]);
 
-    assert!(!status.stopped_on_silence);
+    assert_eq!(status.stop_reason, None);
     assert_eq!(take.len(), 80_000);
 }
