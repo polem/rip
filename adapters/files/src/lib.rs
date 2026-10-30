@@ -1,11 +1,13 @@
 //! `Store` on disk: `<library>/<album>/album.json` beside its sides' takes, 24-bit WAV each with its levels, and
 //! tracks exported as tagged FLAC or ALAC into the music folder.
 
+mod levels;
 mod tags;
 
 use std::fs::{self, File};
 use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
@@ -24,6 +26,8 @@ pub struct Files {
     library: PathBuf,
     music: PathBuf,
     encoder: Box<dyn Encoder>,
+    /// Held while a take's levels are measured again, so that two readers never write them at once.
+    measuring: Mutex<()>,
 }
 
 impl Files {
@@ -40,6 +44,7 @@ impl Files {
             library: library.into(),
             music: music.into(),
             encoder,
+            measuring: Mutex::new(()),
         }
     }
 
@@ -54,11 +59,6 @@ impl Files {
     fn read(json: &Path) -> Result<Album> {
         serde_json::from_slice(&fs::read(json)?).with_context(|| json.display().to_string())
     }
-}
-
-/// A take's levels beside it: `side-a.levels` for `side-a.wav`.
-fn levels_path(take: &Path) -> PathBuf {
-    take.with_extension("levels")
 }
 
 impl Store for Files {
@@ -105,22 +105,12 @@ impl Store for Files {
         };
         Ok(Box::new(Take {
             wav: WavWriter::create(&path, spec)?,
-            levels: BufWriter::new(File::create(levels_path(&path))?),
+            levels: BufWriter::new(File::create(levels::path(&path))?),
         }))
     }
 
     fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>> {
-        let bytes = fs::read(levels_path(&self.folder(album)?.join(file)))?;
-        let f32_at = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
-        Ok(bytes
-            .as_chunks::<8>()
-            .0
-            .iter()
-            .map(|b| Level {
-                rms: f32_at(&b[..4]),
-                peak: f32_at(&b[4..]),
-            })
-            .collect())
+        levels::read(self, album, file, &self.folder(album)?.join(file))
     }
 
     fn take_frames(&self, album: &str, file: &str) -> Result<u64> {
@@ -155,7 +145,7 @@ impl Store for Files {
 
     fn remove_take(&self, album: &str, file: &str) -> Result<()> {
         let path = self.folder(album)?.join(file);
-        for file in [levels_path(&path), path] {
+        for file in [levels::path(&path), levels::old_path(&path), path] {
             match fs::remove_file(file) {
                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
                 _ => {}
@@ -221,11 +211,7 @@ impl TakeWriter for Take {
         for sample in frames.as_flattened() {
             self.wav.write_sample(quantise(*sample))?;
         }
-        for level in levels {
-            self.levels.write_all(&level.rms.to_le_bytes())?;
-            self.levels.write_all(&level.peak.to_le_bytes())?;
-        }
-        Ok(())
+        Ok(levels::write(&mut self.levels, levels)?)
     }
 
     fn flush(&mut self) -> Result<()> {
