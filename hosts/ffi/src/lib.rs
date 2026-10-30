@@ -373,6 +373,10 @@ impl Ripper {
     pub fn set_discogs_token(&self, token: Option<String>, secret: Option<String>) {
         self.discogs.set_token(token.zip(secret));
     }
+
+    pub fn set_acoustid_key(&self, key: Option<String>) {
+        self.ripper.set_acoustid_key(key);
+    }
 }
 
 /// Search criteria read off the photos' recognised text, one string per photo, and their decoded barcodes.

@@ -5,6 +5,7 @@ struct SettingsView: View {
     @Environment(Library.self) private var library
     @Environment(\.webAuthenticationSession) private var session
     @State private var connecting = false
+    @State private var acoustidKey = ""
 
     var body: some View {
         Form {
@@ -20,8 +21,23 @@ struct SettingsView: View {
             } footer: {
                 Text("Searches Discogs as you: with covers, and more searches a minute.")
             }
+            Section {
+                SecureField("User API key", text: $acoustidKey).onSubmit(saveAcoustidKey)
+                Button("Save", action: saveAcoustidKey)
+                    .disabled(acoustidKey.trimmingCharacters(in: .whitespaces) == library.acoustidKey ?? "")
+            } header: {
+                Text("AcoustID")
+            } footer: {
+                Text("Submits the fingerprints of identified tracks as you. Your key is at acoustid.org/api-key.")
+            }
         }
         .navigationTitle("Settings")
+        .onAppear { acoustidKey = library.acoustidKey ?? "" }
+    }
+
+    private func saveAcoustidKey() {
+        let key = acoustidKey.trimmingCharacters(in: .whitespaces)
+        library.run { try library.setAcoustidKey(key.isEmpty ? nil : key) }
     }
 
     private func connect() async {

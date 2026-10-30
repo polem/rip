@@ -46,6 +46,7 @@ pub struct Ripper {
     recording: Mutex<Option<Recording>>,
     playing: Mutex<Option<Playing>>,
     gains: Arc<Gains>,
+    acoustid_key: Mutex<Option<String>>,
 }
 
 /// What a recording screen shows, polled a few times a second.
@@ -115,6 +116,7 @@ impl Ripper {
             recording: Mutex::new(None),
             playing: Mutex::new(None),
             gains: Arc::default(),
+            acoustid_key: Mutex::new(None),
         })
     }
 
@@ -123,6 +125,15 @@ impl Ripper {
             playback: Some(playback),
             ..self
         }
+    }
+
+    /// The user's AcoustID key, which fingerprint submissions are made with.
+    pub fn set_acoustid_key(&self, key: Option<String>) {
+        *self.acoustid_key.lock().unwrap() = key;
+    }
+
+    pub fn acoustid_key(&self) -> Option<String> {
+        self.acoustid_key.lock().unwrap().clone()
     }
 
     pub fn inputs(&self) -> Result<Vec<Input>> {

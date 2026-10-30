@@ -6,6 +6,7 @@ import Observation
     let ripper: Ripper
     private(set) var albums: [Album] = []
     private(set) var discogsConnected = false
+    private(set) var acoustidKey: String?
     var error: String?
 
     /// On a Mac, `~/Music/Rip`; on iOS, the app's Documents, which the Files app shows.
@@ -25,6 +26,8 @@ import Observation
             ripper.setDiscogsToken(token: saved[0], secret: saved[1])
             discogsConnected = true
         }
+        acoustidKey = Keychain.read("acoustid")
+        ripper.setAcoustidKey(key: acoustidKey)
         Task { albums = await detached { try $0.albums() } ?? [] }
     }
 
@@ -38,6 +41,12 @@ import Observation
         try Keychain.write("discogs", token.map { "\($0.token)\n\($0.secret)" })
         ripper.setDiscogsToken(token: token?.token, secret: token?.secret)
         discogsConnected = token != nil
+    }
+
+    func setAcoustidKey(_ key: String?) throws {
+        try Keychain.write("acoustid", key)
+        ripper.setAcoustidKey(key: key)
+        acoustidKey = key
     }
 
     func create() -> Album? {

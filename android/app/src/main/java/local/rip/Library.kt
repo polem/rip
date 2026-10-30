@@ -33,6 +33,8 @@ class Library(private val context: Context) {
         private set
     var discogsConnected by mutableStateOf(false)
         private set
+    var acoustidKey by mutableStateOf<String?>(null)
+        private set
     private var discogsAuthorization: DiscogsAuthorization? = null
 
     init {
@@ -41,6 +43,8 @@ class Library(private val context: Context) {
             ripper.setDiscogsToken(token, secret)
             discogsConnected = true
         }
+        acoustidKey = secrets.read(ACOUSTID)
+        ripper.setAcoustidKey(acoustidKey)
     }
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
@@ -70,6 +74,12 @@ class Library(private val context: Context) {
         secrets.write(DISCOGS, token?.let { "${it.token}\n${it.secret}" })
         ripper.setDiscogsToken(token?.token, token?.secret)
         discogsConnected = token != null
+    }
+
+    fun saveAcoustidKey(key: String?) {
+        secrets.write(ACOUSTID, key)
+        ripper.setAcoustidKey(key)
+        acoustidKey = key
     }
 
     fun create(): Album? = run { ripper.createAlbum().also { albums = listOf(it) + albums } }
@@ -133,6 +143,7 @@ class Library(private val context: Context) {
 }
 
 private const val DISCOGS = "discogs"
+private const val ACOUSTID = "acoustid"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())
 
