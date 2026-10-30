@@ -145,6 +145,8 @@ struct Shared {
     stop_reason: OnceLock<StopReason>,
     /// Waiting for the record to start.
     armed: AtomicBool,
+    /// Asked to start the take now.
+    begin: AtomicBool,
     /// Frames of the take readable from the store.
     flushed: AtomicU64,
     /// The take is written: its tracks are found whole, no longer as it goes.
@@ -529,6 +531,32 @@ impl Ripper {
 
     /// Records a new side of `album` from the stereo pair `pair` of `input`, the system's default when `None`.
     pub fn start(&self, album: &str, input: Option<&str>, pair: usize) -> Result<()> {
+        let auto_start = self.auto_start.load(Ordering::Relaxed);
+        self.open(album, input, pair, auto_start.then_some(true))
+    }
+
+    /// Opens the input as `start` does, armed but waiting for `begin` rather than the record: its meters run and it is
+    /// listened to.
+    pub fn listen(&self, album: &str, input: Option<&str>, pair: usize) -> Result<()> {
+        self.open(album, input, pair, Some(false))
+    }
+
+    /// Starts the take of an armed recording now, without what it heard before.
+    pub fn begin(&self) {
+        if let Some(r) = self.recording.lock().unwrap().as_ref() {
+            r.shared.begin.store(true, Ordering::Release);
+        }
+    }
+
+    /// Opens the input for a new side, `armed` to wait for the record when `Some(true)`, for `begin` when
+    /// `Some(false)`.
+    fn open(
+        &self,
+        album: &str,
+        input: Option<&str>,
+        pair: usize,
+        armed: Option<bool>,
+    ) -> Result<()> {
         let mut recording = self.recording.lock().unwrap();
         self.stop_playback()?;
         if let Some(ended) = recording.take_if(|r| r.writer.is_finished()) {
@@ -558,9 +586,9 @@ impl Ripper {
         )?;
         let factor = (opened.rate / ANALYSIS_RATE).max(1);
         shared.analysis.lock().unwrap().rate = opened.rate / factor;
-        let state = match self.auto_start.load(Ordering::Relaxed) {
-            true => State::Armed(Armed::new(opened.rate)),
-            false => State::Recording(Recorded::begin(
+        let state = match armed {
+            Some(auto) => State::Armed(Armed::new(opened.rate, auto)),
+            None => State::Recording(Recorded::begin(
                 &self.store,
                 album,
                 &file,
@@ -1428,12 +1456,19 @@ impl Writer {
                                 recorded.write(part, &self.shared, self.stop_after_silence)?
                             }
                             State::Armed(armed) => {
-                                let Some((head, why)) = armed.push(part, &self.shared) else {
+                                let begun = self.shared.begin.load(Ordering::Acquire);
+                                let started = armed.push(part, &self.shared);
+                                let Some((head, why)) = started.or_else(|| {
+                                    begun.then(|| (armed.now(), "start: by the user".to_string()))
+                                }) else {
                                     self.log.hear(part, Some(armed.floor_db));
                                     continue;
                                 };
                                 self.log.decide(why);
-                                let preroll = std::mem::take(&mut armed.preroll);
+                                let mut preroll = std::mem::take(&mut armed.preroll);
+                                if begun {
+                                    preroll.clear();
+                                }
                                 let mut recorded = Recorded::begin(
                                     &self.store,
                                     &self.album,
@@ -1578,10 +1613,12 @@ struct Armed {
     floor_db: f32,
     /// Levels `START_ABOVE_DB` above the surface noise in a row.
     loud: u32,
+    /// Whether the record starts the take, rather than `begin`.
+    auto: bool,
 }
 
 impl Armed {
-    fn new(rate: u32) -> Self {
+    fn new(rate: u32, auto: bool) -> Self {
         Self {
             rate,
             meter: Meter::new(rate),
@@ -1590,7 +1627,13 @@ impl Armed {
             heard: VecDeque::new(),
             floor_db: db(0.0),
             loud: 0,
+            auto,
         }
+    }
+
+    /// The input's second being heard.
+    fn now(&self) -> usize {
+        self.second + self.preroll.len() / self.rate as usize
     }
 
     /// Hears `part`: once the record started, the input's second its pre-roll starts on, and why it started.
@@ -1615,6 +1658,9 @@ impl Armed {
                 true => self.loud + 1,
                 false => 0,
             };
+        }
+        if !self.auto {
+            return None;
         }
         if self.loud >= START_LEVELS {
             let why = format!(

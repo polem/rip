@@ -472,6 +472,17 @@ impl Ripper {
             .start(&album, input.as_deref(), usize::from(pair))?)
     }
 
+    /// Opens the input as `start` does, listened to and metered, its take started by `begin`.
+    pub fn listen(&self, album: String, input: Option<String>, pair: u16) -> Result<()> {
+        Ok(self
+            .ripper
+            .listen(&album, input.as_deref(), usize::from(pair))?)
+    }
+
+    pub fn begin(&self) {
+        self.ripper.begin();
+    }
+
     pub fn status(&self) -> Status {
         self.ripper.status()
     }

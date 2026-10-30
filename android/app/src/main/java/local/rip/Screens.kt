@@ -283,10 +283,11 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     var peaks by remember { mutableStateOf(emptyList<Float>()) }
     var drawn by remember { mutableStateOf(0uL) }
     var readingLabel by remember { mutableStateOf(false) }
-    // Leaving while stopping would drop the album the stop returns.
-    BackHandler(recording || busy) {}
+    // The input is open only to be listened to and metered: Record starts its take.
+    var listening by remember { mutableStateOf(false) }
+    var listenOnly by remember { mutableStateOf(false) }
 
-    fun start() {
+    fun start(listen: Boolean = false) {
         busy = true
         side = library.album(id)?.sides?.size ?: 0
         peaks = emptyList()
@@ -295,8 +296,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         scope.launch {
             recording = library.background {
                 input?.let { input -> phonoInput(input.name, pair.toUShort())?.let { Traktor.setPhono(context, pair) } }
-                it.start(id, input?.id, pair.toUShort())
+                if (listen) it.listen(id, input?.id, pair.toUShort()) else it.start(id, input?.id, pair.toUShort())
             } != null
+            listening = recording && listen
             if (!recording) RecordingService.stop(context)
             busy = false
         }
@@ -319,44 +321,60 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
     }
 
-    // Waiting for the record: nothing is taken yet, and another input or pair is armed again.
+    // Armed: nothing is taken yet.
     val armed = recording && status?.armed == true
 
-    fun rearm() {
-        if (!armed || busy) return
+    // Closes the input of an armed recording, which made no side.
+    fun closeArmed(then: () -> Unit) {
         recording = false
+        listening = false
         busy = true
         scope.launch {
             library.background { it.stop() }
+            RecordingService.stop(context)
             status = null
             busy = false
-            start()
+            then()
         }
     }
+
+    // Leaving while stopping would drop the album the stop returns; leaving while armed closes the input.
+    BackHandler(recording || busy) { if (armed && !busy) closeArmed(done) }
 
     fun choose(chosen: Input?) {
         input = chosen
         pair = chosen?.let { pairChoices.getInt(it.name, 0).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
         if (chosen != null && phonoInput(chosen.name, 0u) != null) Traktor.askPermission(context)
-        rearm()
     }
 
     fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     // Recording goes on without the notification, which only shows the foreground service.
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (granted(Manifest.permission.RECORD_AUDIO)) start() else library.error = "Rip may not use the microphone: allow it in Settings."
+        if (granted(Manifest.permission.RECORD_AUDIO)) start(listenOnly) else library.error = "Rip may not use the microphone: allow it in Settings."
     }
 
-    fun record() {
+    fun record(listen: Boolean = false) {
+        listenOnly = listen
         val needed = listOfNotNull(
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
         ).filterNot(::granted)
-        if (needed.isEmpty()) start() else permissions.launch(needed.toTypedArray())
+        if (needed.isEmpty()) start(listen) else permissions.launch(needed.toTypedArray())
     }
 
-    LaunchedEffect(library.autoStart) { if (library.autoStart && !recording && !busy) record() }
+    // Opens the input as soon as the screen is: armed with Auto-start, else only listened to with Listen.
+    fun open() {
+        if (library.autoStart) record() else if (library.listen) record(listen = true)
+    }
+
+    // Opens the input again on the input, pair and settings chosen, while nothing was taken yet.
+    fun reopen() {
+        if (busy || (recording && !armed)) return
+        if (armed) closeArmed(::open) else open()
+    }
+
+    LaunchedEffect(library.autoStart, library.listen, input, pair) { reopen() }
 
     LaunchedEffect(recording) {
         while (recording) {
@@ -391,7 +409,6 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                     RadioButton(pair == i, {
                         pair = i
                         pairChoices.edit().putInt(input!!.name, i).apply()
-                        rearm()
                     }, enabled = !recording || armed)
                     Text(name)
                 }
@@ -408,14 +425,14 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Auto-start", Modifier.weight(1f))
-            Switch(library.autoStart, library::startAutomatically, enabled = !recording)
+            Switch(library.autoStart, library::startAutomatically, enabled = !recording || armed)
         }
         Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         val album = library.album(id)
-        if (status?.armed != false && album != null) {
+        if ((status?.armed != false || readingLabel) && album != null) {
             LabelPhoto(library, album, sideName(album.sides.size.toUInt())) { readingLabel = it }
         }
-        if (status?.armed == true) Text("Waiting for the record…")
+        if (status?.armed == true && !listening) Text("Waiting for the record…")
         status?.takeIf { !it.armed }?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
             if (library.sampleRate != 0 && it.rate != library.sampleRate.toUInt()) {
@@ -428,7 +445,17 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             if (peaks.isNotEmpty()) LiveTracks(it, peaks, drawn)
         }
         Spacer(Modifier.height(16.dp))
-        Button(enabled = !busy && !readingLabel, onClick = { if (recording) stop() else record() }) { Text(if (recording) "Stop" else "Record") }
+        val stops = recording && !listening
+        Button(enabled = !busy && !(readingLabel && !recording), onClick = {
+            when {
+                stops -> stop()
+                recording -> {
+                    library.ripper.begin()
+                    listening = false
+                }
+                else -> record()
+            }
+        }) { Text(if (stops) "Stop" else "Record") }
     }
 }
 

@@ -20,6 +20,8 @@ struct RecordView: View {
     @State private var peaks: [Float] = []
     @State private var drawn: UInt64 = 0
     @State private var readingLabel = false
+    /// The input is open only to be listened to and metered: Record starts its take.
+    @State private var listening = false
 
     var body: some View {
         @Bindable var library = library
@@ -29,12 +31,12 @@ struct RecordView: View {
                     Text("Default").tag(String?.none)
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
                 }
-                .disabled(recording)
+                .disabled(recording && !waiting)
                 if pairs.count > 1 {
                     Picker("Channels", selection: $pair) {
                         ForEach(pairs.indices, id: \.self) { Text(pairs[$0]).tag($0) }
                     }
-                    .disabled(recording)
+                    .disabled(recording && !waiting)
                 }
                 if let choice, let letter = phonoInput(name: choice.name, pair: UInt16(pair)) {
                     Label("Set input \(letter) to Phono in the interface's settings", systemImage: "info.circle")
@@ -51,15 +53,15 @@ struct RecordView: View {
                     Text("Plays the input in wired or USB headphones while recording.")
                 }
                 Section {
-                    Toggle("Auto-start", isOn: $library.autoStart).disabled(recording)
+                    Toggle("Auto-start", isOn: $library.autoStart).disabled(recording && !waiting)
                 } footer: {
                     Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.")
                 }
-                if status?.armed != false, let album = library.album(id) {
+                if status?.armed != false || readingLabel, let album = library.album(id) {
                     LabelPhoto(id: id, side: sideName(index: UInt32(album.sides.count)), reading: $readingLabel)
                 }
                 if let status, status.armed {
-                    Label("Waiting for the record…", systemImage: "hourglass")
+                    if !listening { Label("Waiting for the record…", systemImage: "hourglass") }
                 } else if let status {
                     LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
                     LabeledContent("Rate", value: "\(status.rate) Hz · 24-bit")
@@ -83,21 +85,29 @@ struct RecordView: View {
                         }
                     }
                 }
-                Button(recording ? "Stop" : "Record", systemImage: recording ? "stop.fill" : "record.circle") {
-                    recording ? stop() : start()
+                let stops = recording && !listening
+                Button(stops ? "Stop" : "Record", systemImage: stops ? "stop.fill" : "record.circle") {
+                    if stops {
+                        stop()
+                    } else if recording {
+                        library.ripper.begin()
+                        listening = false
+                    } else {
+                        start()
+                    }
                 }
                 .tint(.red)
-                .disabled(busy || readingLabel)
+                .disabled(busy || (readingLabel && !recording))
             }
             .navigationTitle("Record a side")
             .toolbar {
-                Button("Close") { dismiss() }.disabled(recording || busy)
+                Button("Close") { close() }.disabled((recording && !waiting) || busy)
             }
         }
         .interactiveDismissDisabled(recording || busy)
         .onAppear {
             inputs = AudioSession.inputs(library.ripper)
-            if library.autoStart { start() }
+            open()
         }
         .onDisappear {
             if !recording { AudioSession.end() }
@@ -109,14 +119,14 @@ struct RecordView: View {
         }
         .onChange(of: input) {
             choosePair()
-            rearm()
+            reopen()
         }
         .onChange(of: pair) {
             if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) }
-            rearm()
+            reopen()
         }
-        .onChange(of: library.listen) { rearm() }
-        .onChange(of: library.autoStart) { if library.autoStart, !recording, !busy { start() } }
+        .onChange(of: library.listen) { reopen() }
+        .onChange(of: library.autoStart) { reopen() }
         .task(id: recording) {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
@@ -137,11 +147,14 @@ struct RecordView: View {
 
     private var choice: InputChoice? { inputs.first { $0.id == input } }
 
+    /// Armed: nothing is taken yet.
+    private var waiting: Bool { recording && status?.armed == true }
+
     /// Switching a running session from `.record` to `.playAndRecord` would reconfigure the input under the take:
     /// while armed, nothing is taken yet and it is armed again.
     private var listenLocked: Bool {
         #if os(iOS)
-        recording && status?.armed == false && !sessionPlays
+        recording && !waiting && !sessionPlays
         #else
         false
         #endif
@@ -203,7 +216,16 @@ struct RecordView: View {
         }
     }
 
-    private func start() {
+    /// Opens the input as soon as the screen is: armed with Auto-start, else only listened to with Listen.
+    private func open() {
+        if library.autoStart {
+            start()
+        } else if library.listen {
+            start(listening: true)
+        }
+    }
+
+    private func start(listening: Bool = false) {
         busy = true
         Task { [id, pair, ripper = library.ripper, listen = library.listen, rate = library.sampleRate] in
             defer { busy = false }
@@ -211,7 +233,10 @@ struct RecordView: View {
                 let device = try await AudioSession.prepare(input, listen: listen, rate: rate)
                 sessionPlays = listen
                 (side, peaks, drawn) = (UInt32(library.album(id)?.sides.count ?? 0), [], 0)
-                try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
+                try await Task.detached {
+                    try listening ? ripper.listen(album: id, input: device, pair: UInt16(pair)) : ripper.start(album: id, input: device, pair: UInt16(pair))
+                }.value
+                self.listening = listening
                 classifier = MusicClassifier(ripper: ripper)
                 recording = true
                 setIdleTimer(disabled: true)
@@ -222,18 +247,35 @@ struct RecordView: View {
         }
     }
 
-    /// Arms again on the input, pair and listening chosen, while waiting for the record: nothing was taken yet.
-    private func rearm() {
-        guard recording, status?.armed == true, !busy else { return }
+    /// Opens the input again on the input, pair, listening and auto-start chosen, while nothing was taken yet.
+    private func reopen() {
+        guard !busy, !recording || waiting else { return }
+        guard waiting else { return open() }
+        Task {
+            await closeArmed()
+            open()
+        }
+    }
+
+    /// Closes the input of an armed recording: it made no side.
+    private func closeArmed() async {
         recording = false
+        listening = false
         busy = true
         classifier?.finish()
         classifier = nil
+        _ = await library.detached { try $0.stop() }
+        status = nil
+        busy = false
+    }
+
+    private func close() {
         Task {
-            _ = await library.detached { try $0.stop() }
-            status = nil
-            busy = false
-            start()
+            if waiting {
+                await closeArmed()
+                AudioSession.end()
+            }
+            dismiss()
         }
     }
 
