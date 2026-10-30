@@ -14,6 +14,33 @@ const NOT_PREFIXES: [&str; 18] = [
     "SIDE", "LC", "LP", "EP", "CD", "RPM", "STEREO", "MONO", "CAT", "NO", "VOL", "DISC", "TRACK",
     "PART", "ISBN", "ISRC", "UPC", "EAN",
 ];
+/// Words naming a side before its letter or number: `Face A`, `Seite 2`.
+const SIDE_WORDS: [&str; 4] = ["side", "face", "seite", "lado"];
+/// What a label prints beside its titles: credits, publishing, pressing.
+const CREDITS: [&str; 22] = [
+    "produced",
+    "producer",
+    "prod.",
+    "remixed by",
+    "mixed by",
+    "written",
+    "arranged",
+    "engineer",
+    "published",
+    "publishing",
+    "licensed",
+    "license",
+    "licence",
+    "distributed",
+    "manufactured",
+    "made in",
+    "recorded",
+    "rights",
+    "unauthori",
+    "copyright",
+    "courtesy",
+    "mastered",
+];
 /// The most suggestions a field gets from the photos.
 pub(crate) const SUGGESTIONS: usize = 8;
 
@@ -105,14 +132,15 @@ pub fn read(photos: &[Photo]) -> Reading {
     let mut names = names.into_iter().map(|(_, name)| name);
     let texts = texts(photos);
     let (remixer, producer, copyright) = names::credits(&lines(&texts).collect::<Vec<_>>());
+    let artist = names.next().unwrap_or_default();
     Reading {
-        artist: names.next().unwrap_or_default(),
+        tracks: tracks(photos, &artist),
+        artist,
         title: names.next().unwrap_or_default(),
         year: found.year.unwrap_or_default(),
         label: found.label.unwrap_or_default(),
         catalogue_number: found.catalogue_number.unwrap_or_default(),
         barcode: found.barcode.unwrap_or_default(),
-        tracks: tracks(photos),
         remixer,
         producer,
         copyright,
@@ -176,33 +204,171 @@ fn label_side(lines: &[Line]) -> Option<char> {
     lines.iter().find_map(|l| side_header(l.text.trim()))
 }
 
-/// Each side's longest tracklist among the photos', a label's bare numbers being on its side; or, longer than them
-/// all, a tracklist naming no side.
-fn tracks(photos: &[Photo]) -> Vec<ReleaseTrack> {
-    let mut sides: BTreeMap<Option<char>, Vec<ReleaseTrack>> = BTreeMap::new();
+/// The side a photo shows, when it is a label's and the user or its text names it.
+fn photo_side(photo: &Photo) -> Option<char> {
+    match &photo.kind {
+        PhotoKind::Label { side: Some(side) } => side.chars().next(),
+        PhotoKind::Label { side: None } => label_side(&photo.lines),
+        _ => None,
+    }
+}
+
+/// Each side's longest tracklist among the photos', a label's bare numbers being on its side, then the tracks listed
+/// on no side that no side lists. A photo listing titles without positions loses those another side lists.
+fn tracks(photos: &[Photo], artist: &str) -> Vec<ReleaseTrack> {
+    let mut sides: BTreeMap<Option<char>, (bool, Vec<ReleaseTrack>)> = BTreeMap::new();
     for photo in printed(photos).filter(|p| p.kind != PhotoKind::Front) {
-        let side = match &photo.kind {
-            PhotoKind::Label { side: Some(side) } => side.chars().next(),
-            PhotoKind::Label { side: None } => label_side(&photo.lines),
-            _ => None,
-        };
+        let mut listed = sided_tracklist(&photo.lines, photo_side(photo));
+        let titled = listed.is_empty();
+        if titled {
+            listed = titles(photo, artist);
+        }
         let mut found: BTreeMap<Option<char>, Vec<ReleaseTrack>> = BTreeMap::new();
-        for (at, track) in sided_tracklist(&photo.lines, side) {
+        for (at, track) in listed {
             found.entry(at).or_default().push(track);
         }
         for (at, tracks) in found {
             let longest = sides.entry(at).or_default();
-            if tracks.len() > longest.len() {
-                *longest = tracks;
+            if tracks.len() > longest.1.len() {
+                *longest = (titled, tracks);
             }
         }
     }
-    let unsided = sides.remove(&None).unwrap_or_default();
-    let sided: Vec<ReleaseTrack> = sides.into_values().flatten().collect();
-    match sided.len() >= unsided.len() {
-        true => sided,
-        false => unsided,
+    let listed: Vec<(char, String)> = (sides.iter())
+        .filter_map(|(at, (_, tracks))| Some((at.as_ref()?, tracks)))
+        .flat_map(|(at, tracks)| tracks.iter().map(|t| (*at, t.title.to_lowercase())))
+        .collect();
+    for (at, (titled, tracks)) in &mut sides {
+        if !*titled {
+            continue;
+        }
+        tracks.retain(|t| {
+            let title = t.title.to_lowercase();
+            !listed
+                .iter()
+                .any(|(side, other)| Some(*side) != *at && *other == title)
+        });
+        if let Some(side) = at {
+            for (n, track) in tracks.iter_mut().enumerate() {
+                track.position = format!("{side}{}", n + 1);
+            }
+        }
     }
+    let unsided = sides.remove(&None).unwrap_or_default().1;
+    let mut tracks: Vec<ReleaseTrack> = sides.into_values().flat_map(|(_, t)| t).collect();
+    let rest: Vec<ReleaseTrack> = (unsided.into_iter())
+        .filter(|t| {
+            !tracks
+                .iter()
+                .any(|s| s.title.eq_ignore_ascii_case(&t.title))
+        })
+        .collect();
+    tracks.extend(rest);
+    tracks
+}
+
+/// The sides whose label lists titles without positions nor another side's marker: whether it lists the whole record
+/// is for its recorded sides' track counts to tell.
+pub fn unmarked_sides(photos: &[Photo]) -> Vec<String> {
+    (printed(photos).filter(|p| matches!(p.kind, PhotoKind::Label { .. })))
+        .filter(|p| sided_tracklist(&p.lines, photo_side(p)).is_empty())
+        .filter_map(|p| {
+            let titles = titles(p, "");
+            let side = titles.first()?.0?;
+            (titles.iter().all(|(s, _)| *s == Some(side))).then(|| side.to_string())
+        })
+        .collect()
+}
+
+/// The titles a photo lists without positions, each with its side: on a label of a known side its title lines, on a
+/// back sleeve its lines ending in a length, a marker naming the side of those after it. A line holding only a version
+/// is the title above's in that version: its subtitle when bracketed under a bare title, else a track of its own
+/// (`Dub` under `You Can't Hide` on a 12").
+fn titles(photo: &Photo, artist: &str) -> Vec<(Option<char>, ReleaseTrack)> {
+    let on_label = matches!(photo.kind, PhotoKind::Label { .. });
+    let marker = |text: &str| side_header(text).or_else(|| on_label.then(|| bare_side(text))?);
+    let mut side =
+        photo_side(photo).or_else(|| photo.lines.iter().find_map(|l| marker(l.text.trim())));
+    if (on_label && side.is_none()) || (!on_label && photo.kind != PhotoKind::Back) {
+        return Vec::new();
+    }
+    let credits: Vec<String> = (photo.lines.iter())
+        .map(|l| l.text.to_lowercase())
+        .filter(|l| {
+            l.contains(['℗', '©']) || l.contains("(p)") || l.contains("(c)") || label(l).is_some()
+        })
+        .collect();
+    let mut tracks: Vec<(Option<char>, ReleaseTrack)> = Vec::new();
+    for line in &photo.lines {
+        let text = line.text.trim();
+        if let Some(letter) = marker(text) {
+            side = Some(letter);
+            continue;
+        }
+        let (title, seconds) = duration(text);
+        if !on_label && seconds.is_none() {
+            continue;
+        }
+        if names::is_version_only(&title) {
+            let Some((_, above)) = tracks.last_mut() else {
+                continue;
+            };
+            let base = base_title(&above.title).to_string();
+            let titled = format!(
+                "{base} ({})",
+                title.trim_matches(['(', ')', '[', ']']).trim()
+            );
+            if title.starts_with(['(', '[']) && base == above.title {
+                above.title = titled;
+                above.seconds = above.seconds.or(seconds);
+            } else {
+                tracks.push((side, track(titled, seconds)));
+            }
+        } else if is_title(&title, &credits, artist) {
+            tracks.push((side, track(title, seconds)));
+        }
+    }
+    tracks
+}
+
+fn track(title: String, seconds: Option<u32>) -> ReleaseTrack {
+    ReleaseTrack {
+        title,
+        seconds,
+        ..ReleaseTrack::default()
+    }
+}
+
+/// A title as printed, not the label's name found in its `credits`, the `artist`, a credit, a code, a year, a speed nor
+/// a format.
+fn is_title(text: &str, credits: &[String], artist: &str) -> bool {
+    let lower = text.to_lowercase();
+    let tokens: Vec<&str> = text.split_whitespace().map(trim).collect();
+    let printed = |t: &&str| {
+        t.chars().any(|c| c.is_ascii_digit()) || NOT_PREFIXES.contains(&t.to_uppercase().as_str())
+    };
+    text.chars().filter(|c| c.is_alphabetic()).count() >= 2
+        && !CREDITS.iter().any(|c| lower.contains(c))
+        && !tokens.iter().all(printed)
+        && (0..tokens.len()).all(|i| {
+            tokens[i].chars().filter(char::is_ascii_digit).count() < 3
+                && code_at(&tokens[i..]).is_none()
+        })
+        && !lower.eq_ignore_ascii_case(artist)
+        && !credits.iter().any(|c| c.contains(&lower))
+}
+
+/// The title without the versions ending it: `You Can't Hide` in `You Can't Hide (Vocal Mix)`.
+fn base_title(title: &str) -> &str {
+    let mut base = title.trim();
+    while let Some((before, _)) =
+        (base.strip_suffix([')', ']'])).and_then(|b| b.rsplit_once(['(', '[']))
+    {
+        base = before.trim_end();
+    }
+    (base.rsplit_once(" - "))
+        .filter(|(_, version)| names::is_version_only(version))
+        .map_or(base, |(before, _)| before.trim_end())
 }
 
 /// What is plainly printed: the catalogue number after `Cat. No.` first, then one on a label's photo, then the
@@ -361,14 +527,18 @@ fn follows(last: Option<At>, (side, number): At) -> bool {
         || (first && side.is_some() && side == next_side)
 }
 
-/// `Side A`, `Side 2`, `Side One`: the side's letter.
+/// `Side A`, `Side 2`, `Side One`, `Face B`, `Seite 1`, `Lado A`, `B-Side`, `Side AA`: the side's letter.
 fn side_header(line: &str) -> Option<char> {
-    let tokens: Vec<&str> = line.split_whitespace().map(trim).collect();
-    let [word, name] = tokens[..] else {
-        return None;
+    let tokens: Vec<&str> = (line.split([' ', '-']).map(trim))
+        .filter(|t| !t.is_empty())
+        .collect();
+    let name = match tokens[..] {
+        [word, name] if SIDE_WORDS.iter().any(|w| word.eq_ignore_ascii_case(w)) => name,
+        [name, word] if word.eq_ignore_ascii_case("side") => name,
+        _ => return None,
     };
-    if !word.eq_ignore_ascii_case("side") {
-        return None;
+    if name.eq_ignore_ascii_case("AA") {
+        return Some('B');
     }
     if let [letter @ b'A'..=b'Z'] = name.to_ascii_uppercase().as_bytes() {
         return Some(char::from(*letter));
@@ -379,6 +549,17 @@ fn side_header(line: &str) -> Option<char> {
         None => name.parse::<u8>().ok().filter(|n| (1..=26).contains(n))?,
     };
     Some(char::from(b'A' + number - 1))
+}
+
+/// A side's letter alone, as labels print it big: `B`, `AA`.
+fn bare_side(line: &str) -> Option<char> {
+    match line {
+        "AA" => Some('B'),
+        _ => match line.as_bytes() {
+            [letter @ b'A'..=b'Z'] => Some(char::from(*letter)),
+            _ => None,
+        },
+    }
 }
 
 /// The track position starting the line, as printed and as a side and number, and the rest of the line: `A1`, a

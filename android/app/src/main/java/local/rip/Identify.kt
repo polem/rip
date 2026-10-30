@@ -18,11 +18,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.TextButton
@@ -70,6 +73,7 @@ import uniffi.rip_ffi.Photo
 import uniffi.rip_ffi.PhotoKind
 import uniffi.rip_ffi.guessPhotoKind
 import uniffi.rip_ffi.photoSuggestions
+import uniffi.rip_ffi.sideName
 import uniffi.rip_ffi.Source
 
 /**
@@ -95,15 +99,13 @@ fun AlbumDetails(library: Library, album: Album) {
         }
     }
 
+    var pending by remember { mutableStateOf(emptyList<Recognised>()) }
+
     fun read(uri: Uri) {
         reading++
         scope.launch {
-            library.background { recognise(context, uri) }?.let { read ->
-                library.change { it.addPhoto(album.id, read.photo, read.jpeg) }
-                val added = library.album(album.id)?.photos?.size ?: return@let
-                read.cover?.let { cover -> library.change { it.photoCover(album.id, (added - 1).toUInt(), cover) } }
-            }
-            if (--reading == 0 && library.sources.isNotEmpty()) search()
+            library.background { recognise(context, uri) }?.let { pending = pending + it }
+            reading--
         }
     }
 
@@ -134,6 +136,15 @@ fun AlbumDetails(library: Library, album: Album) {
                 library.change { it.undoRelease(album.id) }
             }) { Text("Undo release") }
         }
+    }
+    pending.firstOrNull()?.let { first ->
+        ConfirmPhoto(first, { confirmed ->
+            pending = pending.drop(1)
+            scope.launch {
+                keep(library, album.id, confirmed)
+                if (library.sources.isNotEmpty()) search()
+            }
+        }) { pending = pending.drop(1) }
     }
     candidates?.let {
         ModalBottomSheet({ candidates = null }) {
@@ -183,13 +194,107 @@ private fun Album.value(field: Field) = when (field) {
     Field.BARCODE -> barcode
 }
 
-private class Recognised(val photo: Photo, val jpeg: ByteArray, val cover: ByteArray?)
+/**
+ * Before side [side] is recorded, a photo of its label, unless the tracklist places tracks on it already: read at once
+ * as that side's, for its tracks to be named while recorded. [reading] tells while it is.
+ */
+@Composable
+fun LabelPhoto(library: Library, album: Album, side: String, reading: (Boolean) -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    var busy by remember { mutableStateOf(false) }
+    var skipped by remember { mutableStateOf(false) }
+    var photo by remember { mutableStateOf<Uri?>(null) }
+    var pending by remember { mutableStateOf<Recognised?>(null) }
+    fun done() {
+        busy = false
+        reading(false)
+    }
+    fun read(uri: Uri) {
+        busy = true
+        reading(true)
+        scope.launch {
+            pending = library.background { recognise(context, uri, PhotoKind.Label(side)) }
+            if (pending == null) done()
+        }
+    }
+    pending?.let { first ->
+        ConfirmPhoto(first, { confirmed ->
+            pending = null
+            scope.launch {
+                keep(library, album.id, confirmed)
+                done()
+            }
+        }) {
+            pending = null
+            done()
+        }
+    }
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { it?.let(::read) }
+    val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> photo?.takeIf { taken }?.let(::read) }
+    val known = album.photos.any { it.kind == PhotoKind.Label(side) } || library.run { library.ripper.nextSideListed(album.id) } != false
+    if (skipped || known) return
+    Text("Photograph side $side's label", style = MaterialTheme.typography.titleMedium)
+    Text("Its titles name the tracks as they are recorded.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({
+            val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")
+            photo = FileProvider.getUriForFile(context, "local.rip.photos", file).also(take::launch)
+        }, enabled = !busy) { Text(if (busy) "Reading…" else "Take a photo") }
+        OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !busy) { Text("Pick") }
+        TextButton({ skipped = true }, enabled = !busy) { Text("Skip") }
+    }
+}
+
+/** A photo taken or picked, its text read and what it shows guessed, waiting for the user to confirm it. */
+class Recognised(val photo: Photo, val jpeg: ByteArray)
+
+/** Keeps a confirmed photo in album [id], read with the others, a sleeve's front as its cover. */
+private suspend fun keep(library: Library, id: String, photo: Recognised) {
+    library.changeInBackground { it.addPhoto(id, photo.photo, photo.jpeg) }
+    if (photo.photo.kind != PhotoKind.Front) return
+    val added = library.album(id)?.photos?.size ?: return
+    library.changeInBackground { it.photoCover(id, (added - 1).toUInt(), sleeveCover(BitmapFactory.decodeByteArray(photo.jpeg, 0, photo.jpeg.size))) }
+}
+
+/** The photo with what it likely shows chosen, for the user to change: a front or back sleeve, or which side's label. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun ConfirmPhoto(pending: Recognised, save: (Recognised) -> Unit, cancel: () -> Unit) {
+    var kind by remember(pending) { mutableStateOf(pending.photo.kind) }
+    val kinds = listOf(PhotoKind.Front, PhotoKind.Back, PhotoKind.Label((kind as? PhotoKind.Label)?.side), PhotoKind.Runout, PhotoKind.Other)
+    AlertDialog(
+        onDismissRequest = cancel,
+        confirmButton = { TextButton({ save(Recognised(pending.photo.copy(kind = kind), pending.jpeg)) }) { Text("Save") } },
+        dismissButton = { TextButton(cancel) { Text("Cancel") } },
+        title = { Text("What is this photo?") },
+        text = {
+            Column(Modifier.verticalScroll(rememberScrollState())) {
+                Picture(pending, Modifier.fillMaxWidth().height(200.dp)) { BitmapFactory.decodeByteArray(pending.jpeg, 0, pending.jpeg.size) }
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    kinds.forEach { option ->
+                        val label = if (option is PhotoKind.Label) "Label" else option.name
+                        FilterChip(option::class == kind::class, { kind = option }, { Text(label) })
+                    }
+                }
+                (kind as? PhotoKind.Label)?.let { label ->
+                    Text("Side", style = MaterialTheme.typography.titleSmall)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        (listOf(null) + (0 until 26).map { sideName(it.toUInt()) }).forEach { side ->
+                            FilterChip(label.side == side, { kind = PhotoKind.Label(side) }, { Text(side ?: "?") })
+                        }
+                    }
+                }
+            }
+        },
+    )
+}
 
 /**
- * The photo's text, line by line with each one's height, its EAN and UPC barcodes and what its text says it shows; the
- * photo to keep, and the sleeve's front cropped out of it when it is one. Blocks.
+ * The photo's text, line by line with each one's height, its EAN and UPC barcodes and what its text says it shows,
+ * [kind] when known; the photo to keep, and the sleeve's front cropped out of it when it is one. Blocks.
  */
-private fun recognise(context: Context, photo: Uri): Recognised {
+private fun recognise(context: Context, photo: Uri, known: PhotoKind? = null): Recognised {
     val image = InputImage.fromFilePath(context, photo)
     val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).use { Tasks.await(it.process(image)) }
     val formats = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E).build()
@@ -198,9 +303,8 @@ private fun recognise(context: Context, photo: Uri): Recognised {
     val height = if (image.rotationDegrees % 180 == 0) image.height else image.width
     val lines = text.textBlocks.flatMap { it.lines }.map { Line(it.text, (it.boundingBox?.height() ?: 0).toFloat() / height) }
     val read = Photo(lines, barcodes.mapNotNull { it.rawValue }, PhotoKind.Other, null)
-    val kind = guessPhotoKind(read, square = false, round = false)
-    val kept = upright(context, photo, 2048)
-    return Recognised(read.copy(kind = kind), kept.jpeg(), if (kind == PhotoKind.Front) sleeveCover(kept) else null)
+    val kind = known ?: guessPhotoKind(read, square = false, round = false)
+    return Recognised(read.copy(kind = kind), upright(context, photo, 2048).jpeg())
 }
 
 /** The releases holding a track, found by its sound. */

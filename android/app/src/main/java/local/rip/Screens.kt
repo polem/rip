@@ -282,14 +282,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     var side by remember { mutableIntStateOf(0) }
     var peaks by remember { mutableStateOf(emptyList<Float>()) }
     var drawn by remember { mutableStateOf(0uL) }
+    var readingLabel by remember { mutableStateOf(false) }
     // Leaving while stopping would drop the album the stop returns.
     BackHandler(recording || busy) {}
-
-    fun choose(chosen: Input?) {
-        input = chosen
-        pair = chosen?.let { pairChoices.getInt(it.name, 0).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
-        if (chosen != null && phonoInput(chosen.name, 0u) != null) Traktor.askPermission(context)
-    }
 
     fun start() {
         busy = true
@@ -324,12 +319,44 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
     }
 
+    // Waiting for the record: nothing is taken yet, and another input or pair is armed again.
+    val armed = recording && status?.armed == true
+
+    fun rearm() {
+        if (!armed || busy) return
+        recording = false
+        busy = true
+        scope.launch {
+            library.background { it.stop() }
+            status = null
+            busy = false
+            start()
+        }
+    }
+
+    fun choose(chosen: Input?) {
+        input = chosen
+        pair = chosen?.let { pairChoices.getInt(it.name, 0).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
+        if (chosen != null && phonoInput(chosen.name, 0u) != null) Traktor.askPermission(context)
+        rearm()
+    }
+
     fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     // Recording goes on without the notification, which only shows the foreground service.
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
         if (granted(Manifest.permission.RECORD_AUDIO)) start() else library.error = "Rip may not use the microphone: allow it in Settings."
     }
+
+    fun record() {
+        val needed = listOfNotNull(
+            Manifest.permission.RECORD_AUDIO,
+            Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
+        ).filterNot(::granted)
+        if (needed.isEmpty()) start() else permissions.launch(needed.toTypedArray())
+    }
+
+    LaunchedEffect(library.autoStart) { if (library.autoStart && !recording && !busy) record() }
 
     LaunchedEffect(recording) {
         while (recording) {
@@ -347,12 +374,12 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     Page("Record side") {
         Text("Input", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(input == null, { choose(null) }, enabled = !recording)
+            RadioButton(input == null, { choose(null) }, enabled = !recording || armed)
             Text("Default")
         }
         inputs.forEach {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(input == it, { choose(it) }, enabled = !recording)
+                RadioButton(input == it, { choose(it) }, enabled = !recording || armed)
                 Text("${it.name} (${it.channels} ch)")
             }
         }
@@ -364,7 +391,8 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                     RadioButton(pair == i, {
                         pair = i
                         pairChoices.edit().putInt(input!!.name, i).apply()
-                    }, enabled = !recording)
+                        rearm()
+                    }, enabled = !recording || armed)
                     Text(name)
                 }
             }
@@ -383,6 +411,10 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             Switch(library.autoStart, library::startAutomatically, enabled = !recording)
         }
         Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        val album = library.album(id)
+        if (status?.armed != false && album != null) {
+            LabelPhoto(library, album, sideName(album.sides.size.toUInt())) { readingLabel = it }
+        }
         if (status?.armed == true) Text("Waiting for the record…")
         status?.takeIf { !it.armed }?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
@@ -396,17 +428,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             if (peaks.isNotEmpty()) LiveTracks(it, peaks, drawn)
         }
         Spacer(Modifier.height(16.dp))
-        Button(enabled = !busy, onClick = {
-            val needed = listOfNotNull(
-                Manifest.permission.RECORD_AUDIO,
-                Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
-            ).filterNot(::granted)
-            when {
-                recording -> stop()
-                needed.isEmpty() -> start()
-                else -> permissions.launch(needed.toTypedArray())
-            }
-        }) { Text(if (recording) "Stop" else "Record") }
+        Button(enabled = !busy && !readingLabel, onClick = { if (recording) stop() else record() }) { Text(if (recording) "Stop" else "Record") }
     }
 }
 

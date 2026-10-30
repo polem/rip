@@ -19,6 +19,7 @@ struct RecordView: View {
     @State private var side: UInt32 = 0
     @State private var peaks: [Float] = []
     @State private var drawn: UInt64 = 0
+    @State private var readingLabel = false
 
     var body: some View {
         @Bindable var library = library
@@ -54,6 +55,9 @@ struct RecordView: View {
                 } footer: {
                     Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.")
                 }
+                if status?.armed != false, let album = library.album(id) {
+                    LabelPhoto(id: id, side: sideName(index: UInt32(album.sides.count)), reading: $readingLabel)
+                }
                 if let status, status.armed {
                     Label("Waiting for the record…", systemImage: "hourglass")
                 } else if let status {
@@ -83,7 +87,7 @@ struct RecordView: View {
                     recording ? stop() : start()
                 }
                 .tint(.red)
-                .disabled(busy)
+                .disabled(busy || readingLabel)
             }
             .navigationTitle("Record a side")
             .toolbar {
@@ -91,7 +95,10 @@ struct RecordView: View {
             }
         }
         .interactiveDismissDisabled(recording || busy)
-        .onAppear { inputs = AudioSession.inputs(library.ripper) }
+        .onAppear {
+            inputs = AudioSession.inputs(library.ripper)
+            if library.autoStart { start() }
+        }
         .onDisappear {
             if !recording { AudioSession.end() }
             switch stopReason {
@@ -100,8 +107,16 @@ struct RecordView: View {
             case nil: break
             }
         }
-        .onChange(of: input) { choosePair() }
-        .onChange(of: pair) { if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) } }
+        .onChange(of: input) {
+            choosePair()
+            rearm()
+        }
+        .onChange(of: pair) {
+            if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) }
+            rearm()
+        }
+        .onChange(of: library.listen) { rearm() }
+        .onChange(of: library.autoStart) { if library.autoStart, !recording, !busy { start() } }
         .task(id: recording) {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
@@ -122,10 +137,11 @@ struct RecordView: View {
 
     private var choice: InputChoice? { inputs.first { $0.id == input } }
 
-    /// Switching a running session from `.record` to `.playAndRecord` would reconfigure the input under the take.
+    /// Switching a running session from `.record` to `.playAndRecord` would reconfigure the input under the take:
+    /// while armed, nothing is taken yet and it is armed again.
     private var listenLocked: Bool {
         #if os(iOS)
-        recording && !sessionPlays
+        recording && status?.armed == false && !sessionPlays
         #else
         false
         #endif
@@ -203,6 +219,21 @@ struct RecordView: View {
                 AudioSession.end()
                 library.error = "\(error)"
             }
+        }
+    }
+
+    /// Arms again on the input, pair and listening chosen, while waiting for the record: nothing was taken yet.
+    private func rearm() {
+        guard recording, status?.armed == true, !busy else { return }
+        recording = false
+        busy = true
+        classifier?.finish()
+        classifier = nil
+        Task {
+            _ = await library.detached { try $0.stop() }
+            status = nil
+            busy = false
+            start()
         }
     }
 

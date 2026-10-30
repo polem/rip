@@ -439,6 +439,48 @@ fn a_label_s_tracklist_names_the_tracks_of_the_side_it_names() {
 }
 
 #[test]
+fn a_back_sleeve_without_sides_is_split_across_the_sides_by_its_printed_lengths() {
+    let back = Photo {
+        kind: PhotoKind::Back,
+        ..photo(&[
+            ("First 1:00", 0.02),
+            ("Second 0:50", 0.02),
+            ("Third 1:30", 0.02),
+        ])
+    };
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)], &[(90, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+
+    let album = ripper.apply_photos("1", vec![back]).unwrap();
+
+    assert_eq!(titles(&album, 0), ["First", "Second"]);
+    assert_eq!(titles(&album, 1), ["Third"]);
+}
+
+#[test]
+fn a_side_a_label_listing_more_titles_than_side_a_holds_leaves_the_rest_to_side_b() {
+    let label = Photo {
+        kind: PhotoKind::Label {
+            side: Some("A".to_string()),
+        },
+        ..photo(&[
+            ("Artist", 0.06),
+            ("First", 0.02),
+            ("Second", 0.02),
+            ("Third", 0.02),
+        ])
+    };
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)], &[(90, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+    ripper.resplit("1", 0, None).unwrap();
+
+    let album = ripper.apply_photos("1", vec![label]).unwrap();
+
+    assert_eq!(titles(&album, 0), ["First", "Second"]);
+    assert_eq!(titles(&album, 1), ["Third"]);
+}
+
+#[test]
 fn a_run_out_groove_s_etching_is_kept_as_the_album_s_runout_and_read_for_nothing_else() {
     let runout = Photo {
         kind: PhotoKind::Runout,

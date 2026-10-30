@@ -28,6 +28,15 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
     height, which fills the album (the biggest lines as artist and title, label, catalogue number, year, barcode, a
     back sleeve's tracklist) and searches the catalogues switched on in Settings; the user picks a candidate, whose
     values replace what photos read but never what the user typed, and can undo it;
+  - each photo taken or picked is confirmed in a sheet: what it shows (front, back, label of side A…Z, run-out),
+    the guess preselected; before a side is recorded, its label is asked for unless the tracklist places tracks on
+    it, kept as that side's label and read at once for the live naming;
+  - positions often missing: a label's title lines are its side's tracks (credits, codes, ℗/©, speed, label name and
+    artist dropped; a version alone under a title is that title's version as a track of its own), markers (Side Two,
+    Face B, Seite 2, Lado B, AA, B-Side) start another side; a label's titles another side lists are that side's, and
+    a side's unmarked label listing more than the side holds leaves the rest to the next sides while none lists its
+    own; titles without a side are dealt to the recorded sides by printed durations (the partition best matching each
+    side's music), else by track counts;
   - while typing a detail, suggestions from the photos' lines and the active catalogues;
   - audio: Chromaprint fingerprint in Rust, looked up on AcoustID → MusicBrainz;
   - Shazam (ShazamKit, iOS and Android) as an optional adapter, once there is an Apple Developer account.

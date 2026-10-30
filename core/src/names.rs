@@ -258,6 +258,20 @@ fn with_guests(artist: &str, otherwise: &str, guests: &str) -> String {
     }
 }
 
+/// A line holding only a version: `Dub`, `(Vocal Mix)`, `Bonus Beats`, `(Armand Van Helden Remix)`.
+pub(crate) fn is_version_only(line: &str) -> bool {
+    let line = line.trim();
+    let bracketed = line.starts_with(['(', '[']) && line.ends_with([')', ']']);
+    let inner = line.trim_matches(['(', ')', '[', ']']);
+    let words: Vec<String> = inner.split_whitespace().map(str::to_lowercase).collect();
+    !words.is_empty()
+        && ((bracketed && is_version(inner))
+            || (words.iter()).all(|w| {
+                let w = w.as_str();
+                VERSIONS.contains(&w) || GENERIC.contains(&w) || ["bonus", "beats"].contains(&w)
+            }))
+}
+
 fn is_version(part: &str) -> bool {
     (part.split_whitespace().last()).is_some_and(|w| VERSIONS.contains(&w.to_lowercase().as_str()))
 }

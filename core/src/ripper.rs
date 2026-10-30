@@ -91,6 +91,9 @@ pub struct Ripper {
     auto_start: AtomicBool,
     /// Whether names read off the photos are cleaned, as `names::clean` does.
     clean_names: AtomicBool,
+    /// Held while the album is read then saved by a photo's reading or a recording's side, lest one save drop what
+    /// the other added: an armed recording begins its side while a label photographed meanwhile is read.
+    edits: Arc<Mutex<()>>,
 }
 
 /// What a recording screen shows, polled a few times a second.
@@ -154,6 +157,8 @@ struct Shared {
     glitches: Arc<Glitches>,
     /// What the host's classifier has yet to take.
     analysis: Mutex<Analysis>,
+    /// The ripper's `edits`.
+    edits: Arc<Mutex<()>>,
     /// The probability of music in each second, as the host's classifier pushes it.
     music: Mutex<Vec<f32>>,
 }
@@ -243,6 +248,7 @@ impl Ripper {
             sample_rate: AtomicU32::new(48_000),
             auto_start: AtomicBool::new(false),
             clean_names: AtomicBool::new(true),
+            edits: Arc::default(),
         })
     }
 
@@ -330,6 +336,7 @@ impl Ripper {
 
     /// Adds photos to the album and fills it from what all its photos show, as `apply_reading` does.
     pub fn apply_photos(&self, album: &str, photos: Vec<Photo>) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
         album.photos.extend(photos);
         let reading = photo::read(&album.photos);
@@ -338,6 +345,7 @@ impl Ripper {
 
     /// Keeps a photo with its JPEG, and fills the album from what all its photos show, as `apply_photos` does.
     pub fn add_photo(&self, album: &str, mut photo: Photo, jpeg: &[u8]) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
         let file = format!("photo-{}.jpg", album.photos.len() + 1);
         self.store.save_image(&album.id, &file, jpeg)?;
@@ -349,10 +357,18 @@ impl Ripper {
 
     /// What photo `index` shows, as the user corrects it: the album is filled anew from its photos.
     pub fn set_photo_kind(&self, album: &str, index: usize, kind: PhotoKind) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
         album.photos.get_mut(index).context("no such photo")?.kind = kind;
         let reading = photo::read(&album.photos);
         self.read_into(album, reading)
+    }
+
+    /// Whether the album's tracklist places tracks on the side recorded next: its label is then not needed.
+    pub fn next_side_listed(&self, album: &str) -> Result<bool> {
+        let album = self.store.album(album)?;
+        let letter = side_name(album.sides.len());
+        Ok((tracklist(&album).iter()).any(|t| side_letter(&t.position) == Some(letter.clone())))
     }
 
     /// Makes `jpeg`, the sleeve's front cropped out of photo `index`, the album's cover, unless a catalogue's is.
@@ -378,6 +394,7 @@ impl Ripper {
     /// holds nothing but what the last reading gave. The tracklist names the sides whose tracks are all untitled or
     /// titled as the last reading named them, of a record no release named yet.
     pub fn apply_reading(&self, album: &str, reading: Reading) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
         let album = self.store.album(album)?;
         self.read_into(album, reading)
     }
@@ -529,7 +546,10 @@ impl Ripper {
             .with_context(|| format!("a record has at most {SIDES} sides"))?;
 
         let (producer, consumer) = RingBuffer::new(BUFFER_FRAMES);
-        let shared = Arc::new(Shared::default());
+        let shared = Arc::new(Shared {
+            edits: Arc::clone(&self.edits),
+            ..Shared::default()
+        });
         let rate = self.sample_rate.load(Ordering::Relaxed);
         let opened = self.capture.open(
             input,
@@ -988,8 +1008,9 @@ impl Ripper {
         tracklist: &[ReleaseTrack],
         previous: Option<&[ReleaseTrack]>,
     ) -> Result<()> {
-        let by_side = tracks_by_side(tracklist, &album.sides);
-        let previous = previous.map(|p| tracks_by_side(p, &album.sides));
+        let unmarked = unmarked(album);
+        let by_side = tracks_by_side(tracklist, &album.sides, &unmarked);
+        let previous = previous.map(|p| tracks_by_side(p, &album.sides, &unmarked));
         for (s, (side, tracks)) in album.sides.iter_mut().zip(by_side).enumerate() {
             let titles = || side.tracks.iter().map(|t| t.title.as_str());
             let renamable = previous.as_ref().is_none_or(|p| {
@@ -1117,30 +1138,133 @@ impl Ripper {
     }
 }
 
-/// The release's tracks of each side: by the letter of their position (`AA` being the flip side), else, when
-/// none has one, dealt to the recorded sides in order as many as each holds now, the last taking the rest.
-fn tracks_by_side<'a>(tracks: &'a [ReleaseTrack], sides: &[Side]) -> Vec<Vec<&'a ReleaseTrack>> {
+/// The tracklist's tracks of each side: by the letter of their position (`AA` being the flip side), a side of
+/// `unmarked` keeping as many as it holds once split while no later side lists its own, the rest dealt to the sides
+/// after it; the tracks without a side dealt to the recorded sides listing none.
+fn tracks_by_side<'a>(
+    tracks: &'a [ReleaseTrack],
+    sides: &[Side],
+    unmarked: &[String],
+) -> Vec<Vec<&'a ReleaseTrack>> {
     let mut by_side = vec![Vec::new(); sides.len()];
-    if tracks.iter().any(|t| side_letter(&t.position).is_some()) {
-        for track in tracks {
-            let side = side_letter(&track.position)
-                .and_then(|letter| (0..sides.len()).find(|&s| side_name(s) == letter));
-            if let Some(side) = side {
-                by_side[side].push(track);
+    let mut loose = Vec::new();
+    for track in tracks {
+        match side_letter(&track.position) {
+            Some(letter) => {
+                if let Some(side) = (0..sides.len()).find(|&s| side_name(s) == letter) {
+                    by_side[side].push(track);
+                }
             }
-        }
-    } else {
-        let recorded: Vec<usize> = (0..sides.len()).filter(|&s| sides[s].frames > 0).collect();
-        let mut tracks = tracks.iter();
-        for (n, &side) in recorded.iter().enumerate() {
-            let count = match n + 1 == recorded.len() {
-                true => usize::MAX,
-                false => sides[side].tracks.len(),
-            };
-            by_side[side].extend(tracks.by_ref().take(count));
+            None => loose.push(track),
         }
     }
+    let open = |by_side: &[Vec<&ReleaseTrack>], from: usize| -> Vec<usize> {
+        (from..sides.len())
+            .filter(|&s| sides[s].frames > 0 && by_side[s].is_empty())
+            .collect()
+    };
+    for s in 0..sides.len() {
+        let letter = side_name(s);
+        let held = sides[s].tracks.len();
+        let later = (tracks.iter()).any(|t| side_letter(&t.position).is_some_and(|l| l > letter));
+        if unmarked.contains(&letter) && held > 0 && held < by_side[s].len() && !later {
+            let rest = by_side[s].split_off(held);
+            let open = open(&by_side, s + 1);
+            deal(rest, &open, sides, &mut by_side);
+        }
+    }
+    let open = open(&by_side, 0);
+    deal(loose, &open, sides, &mut by_side);
     by_side
+}
+
+/// Deals `tracks`, in order, to the `open` sides: by their lengths when all are printed, each side taking those best
+/// matching its music's length, else as many as each holds once split. The last side takes the rest when dealt by
+/// counts or still being recorded.
+fn deal<'a>(
+    tracks: Vec<&'a ReleaseTrack>,
+    open: &[usize],
+    sides: &[Side],
+    by_side: &mut [Vec<&'a ReleaseTrack>],
+) {
+    let Some((&last, before)) = open.split_last() else {
+        return;
+    };
+    let seconds: Option<Vec<u32>> = tracks.iter().map(|t| t.seconds).collect();
+    let mut tracks = tracks.into_iter();
+    let recording = sides[last].tracks.is_empty();
+    match seconds.filter(|s| !s.is_empty()) {
+        Some(seconds) => {
+            let measured = if recording { before } else { open };
+            let lengths: Vec<f64> = measured.iter().map(|&s| music_seconds(&sides[s])).collect();
+            for (&s, count) in measured.iter().zip(partition(&seconds, &lengths)) {
+                by_side[s].extend(tracks.by_ref().take(count));
+            }
+            if recording {
+                by_side[last].extend(tracks);
+            }
+        }
+        None => {
+            for &s in before {
+                by_side[s].extend(tracks.by_ref().take(sides[s].tracks.len()));
+            }
+            by_side[last].extend(tracks);
+        }
+    }
+}
+
+/// From the side's first track's start to its last's end, in seconds.
+fn music_seconds(side: &Side) -> f64 {
+    match (side.tracks.first(), side.tracks.last()) {
+        (Some(first), Some(last)) => (last.end - first.start) as f64 / f64::from(side.rate),
+        _ => 0.0,
+    }
+}
+
+/// How many of the tracks, in order, each side takes for their `seconds` to best add up to its length: those left
+/// over are for sides not recorded yet.
+fn partition(seconds: &[u32], lengths: &[f64]) -> Vec<usize> {
+    let sums: Vec<f64> = std::iter::once(0.0)
+        .chain(seconds.iter().scan(0.0, |sum, &s| {
+            *sum += f64::from(s);
+            Some(*sum)
+        }))
+        .collect();
+    let mut cost: Vec<f64> = (0..sums.len())
+        .map(|j| if j == 0 { 0.0 } else { f64::INFINITY })
+        .collect();
+    let mut choices = Vec::new();
+    for &length in lengths {
+        let mut next = vec![f64::INFINITY; sums.len()];
+        let mut from = vec![0; sums.len()];
+        for j in 0..sums.len() {
+            for i in 0..=j {
+                let c = cost[i] + (length - (sums[j] - sums[i])).abs();
+                if c < next[j] {
+                    (next[j], from[j]) = (c, i);
+                }
+            }
+        }
+        cost = next;
+        choices.push(from);
+    }
+    let mut j = (0..sums.len())
+        .min_by(|&a, &b| cost[a].total_cmp(&cost[b]))
+        .unwrap();
+    let mut counts = vec![0; lengths.len()];
+    for (k, from) in choices.iter().enumerate().rev() {
+        counts[k] = j - from[j];
+        j = from[j];
+    }
+    counts
+}
+
+/// The sides whose label lists its titles without markers, when the album's tracks are named after its photos.
+fn unmarked(album: &Album) -> Vec<String> {
+    match album.discogs_id.is_some() || album.musicbrainz_id.is_some() {
+        true => Vec::new(),
+        false => photo::unmarked_sides(&album.photos),
+    }
 }
 
 /// The tracklist the album's tracks are named after: its release's once one was applied, else its photos'.
@@ -1155,7 +1279,7 @@ fn tracklist(album: &Album) -> &[ReleaseTrack] {
 fn tracks_of_recording(album: &Album, side: usize) -> Vec<ReleaseTrack> {
     let mut sides = album.sides.clone();
     sides[side].frames = 1;
-    let mut by_side = tracks_by_side(tracklist(album), &sides);
+    let mut by_side = tracks_by_side(tracklist(album), &sides, &unmarked(album));
     by_side.swap_remove(side).into_iter().cloned().collect()
 }
 
@@ -1392,6 +1516,7 @@ impl Writer {
         let analysed = (analyses.join())
             .map_err(|_| anyhow!("the live analysis panicked"))
             .and_then(|analysed| analysed);
+        let edit = self.shared.edits.lock().unwrap();
         let mut album = self.store.album(&self.album)?;
         let index = (album.sides.iter())
             .position(|s| s.file == self.file)
@@ -1417,6 +1542,7 @@ impl Writer {
         }
         side.speed = speed::check(side);
         self.store.save(&album)?;
+        drop(edit);
         written
             .and(finished)
             .and(logged)
@@ -1668,6 +1794,7 @@ impl Recorded {
         shared: &Arc<Shared>,
     ) -> Result<Self> {
         let take = store.record(album, file, rate)?;
+        let edit = shared.edits.lock().unwrap();
         let mut record = store.album(album)?;
         record.sides.push(Side {
             file: file.to_string(),
@@ -1678,6 +1805,7 @@ impl Recorded {
             music: Vec::new(),
         });
         store.save(&record)?;
+        drop(edit);
         let (live, snapshots) = mpsc::channel();
         let (store, album, file, shared) = (
             Arc::clone(store),

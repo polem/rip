@@ -431,6 +431,10 @@ impl Ripper {
         Ok(self.ripper.photo_cover(&album, photo as usize, &jpeg)?)
     }
 
+    pub fn next_side_listed(&self, album: String) -> Result<bool> {
+        Ok(self.ripper.next_side_listed(&album)?)
+    }
+
     pub fn apply_reading(&self, album: String, reading: Reading) -> Result<Album> {
         Ok(self.ripper.apply_reading(&album, reading)?)
     }

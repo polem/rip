@@ -3,8 +3,8 @@ import PhotosUI
 import SwiftUI
 import Vision
 
-/// Buttons reading photos of the sleeve and labels into the album, then all its photos together: `read` comes once
-/// they are.
+/// Buttons reading photos of the sleeve and labels into the album, each once the user confirmed what it shows, then
+/// all its photos together: `read` comes once they are.
 struct SleevePhotos: View {
     @Environment(Library.self) private var library
     let id: String
@@ -12,6 +12,7 @@ struct SleevePhotos: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var reading = 0
+    @State private var pending: [PendingPhoto] = []
 
     var body: some View {
         let readingSleeve = library.readingSleeve.contains(id)
@@ -29,6 +30,7 @@ struct SleevePhotos: View {
             }
             picked = []
         }
+        .confirmingPhotos($pending) { save($0) }
         #if os(iOS)
         if UIImagePickerController.isSourceTypeAvailable(.camera) {
             Button("Take a photo", systemImage: "camera") { camera = true }
@@ -45,21 +47,21 @@ struct SleevePhotos: View {
 
     private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
         reading += 1
-        Task { [id] in
+        Task {
             do {
                 if let photo = try await photo() {
-                    let recognised = try await Task.detached { try recognise(photo) }.value
-                    library.change { try $0.addPhoto(album: id, photo: recognised.photo, jpeg: recognised.jpeg) }
-                    if let cover = recognised.cover, let added = library.album(id)?.photos.count {
-                        library.change { try $0.photoCover(album: id, photo: UInt32(added - 1), jpeg: cover) }
-                    }
+                    pending.append(try await Task.detached { try recognise(photo) }.value)
                 }
             } catch {
                 library.error = "\(error)"
             }
             reading -= 1
-            if reading == 0 { readSleeve() }
         }
+    }
+
+    private func save(_ photo: PendingPhoto) {
+        keep(photo, in: id, library: library)
+        readSleeve()
     }
 
     private func readSleeve() {
@@ -70,9 +72,171 @@ struct SleevePhotos: View {
     }
 }
 
-/// The photo's text, line by line with each one's height, its EAN and UPC barcodes and what it shows; the photo to
-/// keep, and the sleeve's front cropped out of it when it is one.
-private func recognise(_ photo: Data) throws -> (photo: Photo, jpeg: Data, cover: Data?) {
+/// Keeps a confirmed photo in album `id`, a sleeve's front as its cover.
+@MainActor private func keep(_ pending: PendingPhoto, in id: String, library: Library) {
+    library.change { try $0.addPhoto(album: id, photo: pending.photo, jpeg: pending.jpeg) }
+    guard pending.photo.kind == .front, let added = library.album(id)?.photos.count,
+          let cover = try? sleeveCover(CIImage(data: pending.jpeg)) else { return }
+    library.change { try $0.photoCover(album: id, photo: UInt32(added - 1), jpeg: cover) }
+}
+
+/// A photo taken or picked, its text read and what it shows guessed, waiting for the user to confirm it.
+struct PendingPhoto: Identifiable {
+    let id = UUID()
+    var photo: Photo
+    let jpeg: Data
+}
+
+extension View {
+    /// Asks, photo after photo, to confirm what each pending one shows: `save` gets those confirmed.
+    func confirmingPhotos(_ pending: Binding<[PendingPhoto]>, save: @escaping (PendingPhoto) -> Void) -> some View {
+        sheet(item: Binding(get: { pending.wrappedValue.first }, set: { if $0 == nil, !pending.wrappedValue.isEmpty { pending.wrappedValue.removeFirst() } })) {
+            ConfirmPhoto(pending: $0, save: save)
+        }
+    }
+}
+
+/// The photo with what it likely shows chosen, for the user to change: a front or back sleeve, or which side's label.
+private struct ConfirmPhoto: View {
+    @Environment(\.dismiss) private var dismiss
+    let pending: PendingPhoto
+    let save: (PendingPhoto) -> Void
+    @State private var kind: Kind
+    @State private var side: String?
+
+    enum Kind: String, CaseIterable {
+        case front = "Front sleeve", back = "Back sleeve", label = "Label", runout = "Run-out", other = "Other"
+    }
+
+    init(pending: PendingPhoto, save: @escaping (PendingPhoto) -> Void) {
+        (self.pending, self.save) = (pending, save)
+        let (kind, side): (Kind, String?) = switch pending.photo.kind {
+        case .front: (.front, nil)
+        case .back: (.back, nil)
+        case .label(let side): (.label, side)
+        case .runout: (.runout, nil)
+        case .other: (.other, nil)
+        }
+        (_kind, _side) = (State(initialValue: kind), State(initialValue: side))
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                picture.resizable().scaledToFit().frame(maxHeight: 280).frame(maxWidth: .infinity)
+                Picker("Shows", selection: $kind) {
+                    ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) }
+                }
+                if kind == .label {
+                    Picker("Side", selection: $side) {
+                        Text("Unknown").tag(String?.none)
+                        ForEach(0..<26, id: \.self) { Text(sideName(index: UInt32($0))).tag(String?.some(sideName(index: UInt32($0)))) }
+                    }
+                }
+            }
+            .navigationTitle("What is this photo?")
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Save") {
+                        var confirmed = pending
+                        confirmed.photo.kind = switch kind {
+                        case .front: .front
+                        case .back: .back
+                        case .label: .label(side: side)
+                        case .runout: .runout
+                        case .other: .other
+                        }
+                        save(confirmed)
+                        dismiss()
+                    }
+                }
+            }
+        }
+    }
+
+    private var picture: Image {
+        #if os(iOS)
+        UIImage(data: pending.jpeg).map(Image.init(uiImage:)) ?? Image(systemName: "photo")
+        #else
+        NSImage(data: pending.jpeg).map(Image.init(nsImage:)) ?? Image(systemName: "photo")
+        #endif
+    }
+}
+
+/// Before side `side` is recorded, a photo of its label, unless the tracklist places tracks on it already: read at once
+/// as that side's once confirmed, for its tracks to be named while recorded. `reading` until the album holds its reading.
+struct LabelPhoto: View {
+    @Environment(Library.self) private var library
+    let id: String
+    let side: String
+    @Binding var reading: Bool
+    @State private var picked: PhotosPickerItem?
+    @State private var camera = false
+    @State private var skipped = false
+    @State private var pending: [PendingPhoto] = []
+    @State private var saving = false
+
+    var body: some View {
+        if !skipped, let album = library.album(id), !album.photos.contains(where: { $0.kind == .label(side: side) }),
+           (try? library.ripper.nextSideListed(album: id)) == false {
+            Section {
+                PhotosPicker(selection: $picked, matching: .images) {
+                    Label(reading ? "Reading…" : "Pick a photo", systemImage: "photo")
+                }
+                .onChange(of: picked) {
+                    if let item = picked { add { try await item.loadTransferable(type: Data.self) } }
+                    picked = nil
+                }
+                #if os(iOS)
+                if UIImagePickerController.isSourceTypeAvailable(.camera) {
+                    Button("Take a photo", systemImage: "camera") { camera = true }
+                        .sheet(isPresented: $camera) {
+                            Camera { jpeg in add { jpeg } }.ignoresSafeArea()
+                        }
+                }
+                #endif
+                Button("Skip", systemImage: "forward") { skipped = true }
+            } header: {
+                Text("Photograph side \(side)'s label")
+            } footer: {
+                Text("Its titles name the tracks as they are recorded.")
+            }
+            .disabled(reading)
+            .confirmingPhotos($pending) { save($0) }
+            .onChange(of: pending.isEmpty) { if pending.isEmpty, reading, !saving { reading = false } }
+        }
+    }
+
+    private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
+        reading = true
+        Task { [side] in
+            do {
+                if let photo = try await photo() {
+                    pending.append(try await Task.detached { try recognise(photo, kind: .label(side: side)) }.value)
+                    return
+                }
+            } catch {
+                library.error = "\(error)"
+            }
+            reading = false
+        }
+    }
+
+    private func save(_ photo: PendingPhoto) {
+        saving = true
+        keep(photo, in: id, library: library)
+        Task {
+            await library.readSleeve(id)
+            saving = false
+            reading = false
+        }
+    }
+}
+
+/// The photo's text, line by line with each one's height, its EAN and UPC barcodes and what it likely shows, `kind`
+/// when known; and the photo to keep.
+private func recognise(_ photo: Data, kind: PhotoKind? = nil) throws -> PendingPhoto {
     guard let image = upright(photo, size: 4096), let kept = upright(photo, size: 2048).flatMap({ jpeg(CIImage(cgImage: $0)) }) else {
         throw CocoaError(.fileReadCorruptFile)
     }
@@ -89,6 +253,10 @@ private func recognise(_ photo: Data) throws -> (photo: Photo, jpeg: Data, cover
     barcodes.symbologies = [.ean13, .upce]
     try VNImageRequestHandler(cgImage: image).perform([barcodes])
     var recognised = Photo(lines: try lines(correcting: true), barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil)
+    if let kind {
+        recognised.kind = kind
+        return PendingPhoto(photo: recognised, jpeg: kept)
+    }
     let round = try hasCircle(image)
     // Vision finds a rectangle around a round label too.
     recognised.kind = guessPhotoKind(photo: recognised, square: try !round && sleeve(in: image) != nil, round: round)
@@ -96,7 +264,7 @@ private func recognise(_ photo: Data) throws -> (photo: Photo, jpeg: Data, cover
         // Etchings are codes, which language correction turns into words.
         recognised.lines = try lines(correcting: false)
     }
-    return (recognised, kept, recognised.kind == .front ? try sleeveCover(CIImage(cgImage: image)) : nil)
+    return PendingPhoto(photo: recognised, jpeg: kept)
 }
 
 /// The releases holding a track, found by its sound.

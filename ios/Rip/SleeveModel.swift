@@ -7,9 +7,12 @@ func modelReading(_ photos: [Photo]) async throws -> Reading? {
         You read the text recognised in photos of a vinyl record's sleeve and labels, and give the release's details.
         Use only what the text shows: never invent nor guess, and leave a field empty when the text does not show it.
         Each line ends with its height relative to its photo's: the front sleeve's biggest lines are usually the artist and the title.
-        A centre label shows one side, named on it as Side A, Side B, A, B or AA: number its tracks on that side (under SIDE B: B1, B2), never on side A by default.
-        A track's position is its side's letter and its number on the side: A1, A2, B1; a side's only track is just its letter.
-        Keep names in their printed case, but split a track's title from its version (Vocal Mix, Dub, Silk's Original Mix) and from its featured artists.
+        A centre label shows one side: the photo's heading names it when known (Label B), else the label does (Side A, Side Two, Face B, Seite 1, Lado A, A, B, AA, B-Side). Number its tracks on that side (B1, B2), never on side A by default.
+        On a label, every title line is a track of its side in order, even without numbers; a marker in its text (Side B, Face B, Seite 2, Lado B, AA, B-Side) starts another side's tracks.
+        A label also prints its record label's name, the artist, the catalogue number, ℗ and © lines, the speed (33, 45 RPM), Stereo, credits (Produced by, Remixed by, Written by), publishing and matrix numbers: none of them is a track.
+        A line holding only a version (Dub, Instrumental, Bonus Beats, Radio Edit) under a title is a track of its own: the title above with that version (You Can't Hide, then Dub, are You Can't Hide and You Can't Hide in its Dub version).
+        A track's position is its side's letter and its number on the side: A1, A2, B1; a side's only track is just its letter. When nothing places a track on a side, as on a back sleeve listing titles without positions nor side headings, leave its position empty, or as printed (1, 2, 3).
+        Keep names in their printed case, but split a track's title from its version (Vocal Mix, Dub, Club Mix, Radio Edit, Silk's Original Mix) and from its featured artists.
         """)
     return try await session.respond(to: prompt(photos), generating: Sleeve.self).content.reading
 }
@@ -70,7 +73,7 @@ private func own(_ value: String?, _ shared: String?...) -> String {
 @available(iOS 26, macOS 26, *)
 @Generable
 private struct SleeveTrack {
-    @Guide(description: "Its side's letter, as the photo names the side, then its number on that side: B1 for the first track under SIDE B")
+    @Guide(description: "Its side's letter, as the photo names the side, then its number on that side: B1 for the first track under SIDE B or on Label B; empty when nothing places it on a side")
     var position: String
     @Guide(description: "Without its version nor its featured artists")
     var title: String

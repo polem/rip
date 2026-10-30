@@ -222,3 +222,101 @@ fn a_label_is_told_by_its_side_and_speed_a_back_sleeve_by_its_barcode() {
     );
     assert_eq!(guess_kind(&back, true, false), PhotoKind::Back);
 }
+
+fn label(side: &str, lines: &[(&str, f32)]) -> Photo {
+    Photo {
+        kind: PhotoKind::Label {
+            side: Some(side.to_string()),
+        },
+        ..sized(lines)
+    }
+}
+
+fn titled(reading: &Reading) -> Vec<(&str, &str)> {
+    (reading.tracks.iter())
+        .map(|t| (t.position.as_str(), t.title.as_str()))
+        .collect()
+}
+
+#[test]
+fn a_label_s_unnumbered_title_lines_are_its_side_s_tracks_in_order() {
+    let found = read(&[label(
+        "B",
+        &[
+            ("DJ SNEAK", 0.06),
+            ("Show Me Love", 0.04),
+            ("Fade To Grey", 0.04),
+        ],
+    )]);
+
+    assert_eq!(
+        titled(&found),
+        [("B1", "Show Me Love"), ("B2", "Fade To Grey")]
+    );
+}
+
+#[test]
+fn a_label_s_name_code_speed_format_credits_publishing_and_matrix_are_no_titles() {
+    let found = read(&[label(
+        "A",
+        &[
+            ("STRICTLY RHYTHM", 0.03),
+            ("DJ SNEAK", 0.06),
+            ("You Can't Hide", 0.04),
+            ("SR 12345", 0.02),
+            ("33 RPM", 0.02),
+            ("Stereo", 0.02),
+            ("Produced by Carlos Sosa", 0.02),
+            ("Published by Strictly Songs (BMI)", 0.02),
+            ("SR-12345-A1", 0.02),
+            ("℗ 1996 Strictly Rhythm Records", 0.02),
+        ],
+    )]);
+
+    assert_eq!(titled(&found), [("A1", "You Can't Hide")]);
+}
+
+#[test]
+fn a_version_alone_under_a_title_is_a_track_of_that_title_in_that_version() {
+    let found = read(&[label(
+        "A",
+        &[
+            ("DJ SNEAK", 0.06),
+            ("You Can't Hide (Vocal Mix)", 0.04),
+            ("Dub", 0.04),
+            ("Bonus Beats", 0.04),
+        ],
+    )]);
+
+    assert_eq!(
+        titled(&found),
+        [
+            ("A1", "You Can't Hide (Vocal Mix)"),
+            ("A2", "You Can't Hide (Dub)"),
+            ("A3", "You Can't Hide (Bonus Beats)"),
+        ]
+    );
+}
+
+#[test]
+fn a_side_a_label_listing_side_b_under_its_marker_gives_each_side_its_titles() {
+    let found = read(&[label(
+        "A",
+        &[
+            ("DJ SNEAK", 0.06),
+            ("Show Me Love", 0.04),
+            ("Face B", 0.03),
+            ("Fade To Grey", 0.04),
+            ("Blue Monday", 0.04),
+        ],
+    )]);
+
+    assert_eq!(
+        titled(&found),
+        [
+            ("A1", "Show Me Love"),
+            ("B1", "Fade To Grey"),
+            ("B2", "Blue Monday"),
+        ]
+    );
+}
