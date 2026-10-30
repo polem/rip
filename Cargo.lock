@@ -1319,10 +1319,12 @@ dependencies = [
  "catalog-discogs",
  "catalog-musicbrainz",
  "fingerprints-acoustid",
+ "hound",
  "jni-sys 0.4.1",
  "ndk-context",
  "rip-core",
  "store-files",
+ "tempfile",
  "uniffi",
 ]
 

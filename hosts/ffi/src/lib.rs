@@ -12,7 +12,8 @@ use capture_cpal::Cpal;
 use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
-use rip_core::ports::{Catalog, Fingerprints, Input, SubmissionStatus};
+use hound::{SampleFormat, WavSpec, WavWriter};
+use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
     Album, Candidate, Colour, Criteria, Exported, Format, Playhead, Side, Sound, Source, Status,
@@ -198,6 +199,12 @@ impl std::fmt::Display for RipError {
 
 impl std::error::Error for RipError {}
 
+impl From<uniffi::UnexpectedUniFFICallbackError> for RipError {
+    fn from(e: uniffi::UnexpectedUniFFICallbackError) -> Self {
+        Self::Failed { reason: e.reason }
+    }
+}
+
 impl From<anyhow::Error> for RipError {
     fn from(e: anyhow::Error) -> Self {
         Self::Failed {
@@ -208,6 +215,41 @@ impl From<anyhow::Error> for RipError {
 
 type Result<T> = std::result::Result<T, RipError>;
 
+/// The system's own lossless encoders: AudioToolbox on iOS and macOS.
+#[uniffi::export(with_foreign)]
+pub trait NativeEncoder: Send + Sync {
+    /// The file of `format` holding the 24-bit stereo WAV at `wav`, untagged.
+    fn encode(&self, format: Format, wav: String) -> Result<Vec<u8>>;
+}
+
+/// The core's `Encoder` over a `NativeEncoder`, handed each track whole in a temporary WAV: one stateless call per
+/// track, safe for tracks encoded in parallel, with no PCM crossing the FFI.
+struct Native(Arc<dyn NativeEncoder>);
+
+impl Encoder for Native {
+    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> anyhow::Result<Vec<u8>> {
+        let wav = tempfile::Builder::new().suffix(".wav").tempfile()?;
+        let spec = WavSpec {
+            channels: 2,
+            sample_rate: rate,
+            bits_per_sample: 24,
+            sample_format: SampleFormat::Int,
+        };
+        let mut writer = WavWriter::create(wav.path(), spec)?;
+        loop {
+            let chunk = frames.next(4096)?;
+            if chunk.is_empty() {
+                break;
+            }
+            for sample in chunk.as_flattened() {
+                writer.write_sample(*sample)?;
+            }
+        }
+        writer.finalize()?;
+        Ok(self.0.encode(format, wav.path().display().to_string())?)
+    }
+}
+
 #[derive(uniffi::Object)]
 pub struct Ripper {
     ripper: rip_core::Ripper,
@@ -216,10 +258,15 @@ pub struct Ripper {
 
 #[uniffi::export]
 impl Ripper {
-    /// Albums and their takes are kept in `library`; tracks are exported into `music`. Discogs signs in with the
-    /// app's consumer key and AcoustID is searched only when they were given at build time.
+    /// Albums and their takes are kept in `library`; tracks are exported into `music`, by `encoder` when given,
+    /// else by Rust's. Discogs signs in with the app's consumer key and AcoustID is searched only when they were
+    /// given at build time.
     #[uniffi::constructor]
-    pub fn new(library: String, music: String) -> Result<Arc<Self>> {
+    pub fn new(
+        library: String,
+        music: String,
+        encoder: Option<Arc<dyn NativeEncoder>>,
+    ) -> Result<Arc<Self>> {
         let discogs = Arc::new(
             match (
                 option_env!("DISCOGS_CONSUMER_KEY"),
@@ -234,7 +281,10 @@ impl Ripper {
             .map(|key| Arc::new(AcoustId::new(key.to_string())) as Arc<dyn Fingerprints>);
         let ripper = rip_core::Ripper::new(
             Arc::new(Cpal),
-            Arc::new(Files::new(library, music)),
+            Arc::new(match encoder {
+                Some(encoder) => Files::with_encoder(library, music, Box::new(Native(encoder))),
+                None => Files::new(library, music),
+            }),
             catalogs,
             fingerprints,
         )?

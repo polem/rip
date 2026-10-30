@@ -27,7 +27,7 @@ class Library(private val context: Context) {
     private val music = File(context.filesDir, "Music")
     private val takes = File(context.filesDir, "Takes")
     private val secrets = Secrets(context)
-    val ripper = Ripper(takes.path, music.path)
+    val ripper = Ripper(takes.path, music.path, null)
     var error by mutableStateOf<String?>(null)
     var albums by mutableStateOf(emptyList<Album>())
         private set

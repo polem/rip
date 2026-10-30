@@ -18,8 +18,10 @@ capture-cpal = { path = "../../adapters/capture-cpal" }
 catalog-discogs = { path = "../../adapters/discogs" }
 catalog-musicbrainz = { path = "../../adapters/musicbrainz" }
 fingerprints-acoustid = { path = "../../adapters/acoustid" }
+hound = "3.5.1"
 rip-core = { path = "../../core" }
 store-files = { path = "../../adapters/files" }
+tempfile = "3"
 uniffi = { version = "0.32.2", features = ["cli"] }
 
 [target.'cfg(target_os = "android")'.dependencies]

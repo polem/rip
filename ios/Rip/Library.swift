@@ -21,7 +21,7 @@ import Observation
     private static let takes = folder.appending(path: "Takes")
 
     init() {
-        ripper = try! Ripper(library: Self.takes.path(), music: Self.folder.appending(path: "Music").path())
+        ripper = try! Ripper(library: Self.takes.path(), music: Self.folder.appending(path: "Music").path(), encoder: AudioToolboxEncoder())
         if let saved = Keychain.read("discogs")?.split(separator: "\n").map(String.init), saved.count == 2 {
             ripper.setDiscogsToken(token: saved[0], secret: saved[1])
             discogsConnected = true
