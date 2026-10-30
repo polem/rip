@@ -470,14 +470,33 @@ impl Ripper {
         Ok(album)
     }
 
-    /// The side's loudest peaks in `buckets` slices, to draw it.
-    pub fn overview(&self, album: &str, side: usize, buckets: usize) -> Result<Vec<f32>> {
+    /// The loudest peaks of frames `from..to` of the side in `buckets` slices, to draw it: a level per 50 ms at
+    /// most, which a deep zoom repeats.
+    pub fn overview(
+        &self,
+        album: &str,
+        side: usize,
+        from: u64,
+        to: u64,
+        buckets: usize,
+    ) -> Result<Vec<f32>> {
         let album = self.store.album(album)?;
         let side = album.sides.get(side).context("no such side")?;
+        let levels = self.store.levels(&album.id, &side.file)?;
+        let window = levels::window(side.rate);
+        let level = |frame: u64| ((frame / window) as usize).min(levels.len());
         Ok(levels::overview(
-            &self.store.levels(&album.id, &side.file)?,
+            &levels[level(from)..level(to).max(level(from))],
             buckets,
         ))
+    }
+
+    /// The quietest point within three seconds of `frame`, to snap a cut to.
+    pub fn snap(&self, album: &str, side: usize, frame: u64) -> Result<u64> {
+        let album = self.store.album(album)?;
+        let side = album.sides.get(side).context("no such side")?;
+        let levels = self.store.levels(&album.id, &side.file)?;
+        Ok(levels::quietest(&levels, levels::window(side.rate), frame).min(side.frames))
     }
 
     /// Splits the side anew at its silences, into `count` tracks when known: titles are lost.
@@ -495,6 +514,25 @@ impl Ripper {
 
     pub fn merge_with_next(&self, album: &str, side: usize, track: usize) -> Result<Album> {
         self.edit(album, side, |_, _, side| side.merge_with_next(track))
+    }
+
+    pub fn move_cut(&self, album: &str, side: usize, cut: usize, frame: u64) -> Result<Album> {
+        self.edit(album, side, |_, _, side| side.move_cut(cut, frame))
+    }
+
+    pub fn trim(
+        &self,
+        album: &str,
+        side: usize,
+        track: usize,
+        start: Option<u64>,
+        end: Option<u64>,
+    ) -> Result<Album> {
+        self.edit(album, side, |_, _, side| side.trim(track, start, end))
+    }
+
+    pub fn remove_track(&self, album: &str, side: usize, track: usize) -> Result<Album> {
+        self.edit(album, side, |_, _, side| side.remove_track(track))
     }
 
     /// Encodes every track into the music folder, in parallel.

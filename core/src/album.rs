@@ -164,6 +164,48 @@ impl Side {
         self.tracks[index].end = next.end;
         Ok(())
     }
+
+    /// Moves cut `cut`, between track `cut` and the one after it, to `frame`: each keeps at least a second.
+    pub fn move_cut(&mut self, cut: usize, frame: u64) -> Result<()> {
+        ensure!(cut + 1 < self.tracks.len(), "no cut {cut}");
+        let (before, after) = (&self.tracks[cut], &self.tracks[cut + 1]);
+        ensure!(
+            before.end == after.start,
+            "tracks {cut} and {} do not touch",
+            cut + 1
+        );
+        let second = u64::from(self.rate);
+        let frame = frame
+            .max(before.start + second)
+            .min(after.end.saturating_sub(second));
+        self.tracks[cut].end = frame;
+        self.tracks[cut + 1].start = frame;
+        Ok(())
+    }
+
+    /// Moves track `index`'s start or end, between its neighbours, the side's ends, and a second from its other end.
+    pub fn trim(&mut self, index: usize, start: Option<u64>, end: Option<u64>) -> Result<()> {
+        ensure!(index < self.tracks.len(), "no track {index}");
+        let earliest = index.checked_sub(1).map_or(0, |i| self.tracks[i].end);
+        let latest = self.tracks.get(index + 1).map_or(self.frames, |t| t.start);
+        let second = u64::from(self.rate);
+        let track = &mut self.tracks[index];
+        if let Some(start) = start {
+            track.start = start.max(earliest).min(track.end.saturating_sub(second));
+        }
+        if let Some(end) = end {
+            track.end = end.min(latest).max(track.start + second);
+        }
+        Ok(())
+    }
+
+    /// Leaves track `index` out, its frames left between its neighbours: a side keeps at least one track.
+    pub fn remove_track(&mut self, index: usize) -> Result<()> {
+        ensure!(index < self.tracks.len(), "no track {index}");
+        ensure!(self.tracks.len() > 1, "a side keeps at least one track");
+        self.tracks.remove(index);
+        Ok(())
+    }
 }
 
 impl Album {
