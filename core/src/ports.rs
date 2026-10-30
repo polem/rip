@@ -42,11 +42,15 @@ pub trait Capture: Send + Sync {
 
 /// Albums, their sides' takes, and the tracks exported from them.
 pub trait Store: Send + Sync {
+    /// Every album that can be read.
     fn albums(&self) -> Result<Vec<Album>>;
+    fn album(&self, id: &str) -> Result<Album>;
     fn save(&self, album: &Album) -> Result<()>;
     fn delete(&self, album: &str) -> Result<()>;
     fn record(&self, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>>;
     fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>>;
+    /// How many frames of the take are readable.
+    fn take_frames(&self, album: &str, file: &str) -> Result<u64>;
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
     fn export(&self, album: &str, export: &Export) -> Result<()>;
 }

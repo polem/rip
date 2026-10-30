@@ -4,15 +4,11 @@ import android.content.Context
 
 /** Hands the ripper the app's Java VM and context, which it opens audio inputs through. */
 object RustContext {
-    private var initialised = false
-
     fun init(context: Context) {
-        if (initialised) return
         System.loadLibrary("rip_ffi")
-        init(context.applicationContext as Any)
-        initialised = true
+        initContext(context.applicationContext)
     }
 
     @JvmStatic
-    private external fun init(context: Any)
+    private external fun initContext(context: Any)
 }

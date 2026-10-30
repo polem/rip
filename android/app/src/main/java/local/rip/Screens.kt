@@ -36,7 +36,6 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -51,13 +50,11 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlin.math.log10
 import kotlin.math.max
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.sideName
@@ -72,8 +69,7 @@ private sealed interface Screen {
 @Composable
 fun Screens(library: Library) {
     var screen by remember { mutableStateOf<Screen>(Screen.Albums) }
-    var recording by remember { mutableStateOf(false) }
-    BackHandler(screen != Screen.Albums && !recording) {
+    BackHandler(screen != Screen.Albums) {
         screen = when (val s = screen) {
             is Screen.Record -> Screen.AlbumScreen(s.id)
             is Screen.SideScreen -> Screen.AlbumScreen(s.id)
@@ -83,7 +79,7 @@ fun Screens(library: Library) {
     when (val s = screen) {
         Screen.Albums -> AlbumsScreen(library) { screen = Screen.AlbumScreen(it) }
         is Screen.AlbumScreen -> AlbumScreen(library, s.id, record = { screen = Screen.Record(s.id) }) { screen = Screen.SideScreen(s.id, it) }
-        is Screen.Record -> RecordScreen(library, s.id, onRecording = { recording = it }) { screen = Screen.AlbumScreen(s.id) }
+        is Screen.Record -> RecordScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
         is Screen.SideScreen -> SideScreen(library, s.id, s.index)
     }
     library.error?.let {
@@ -125,9 +121,9 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
     Page(album.title.ifEmpty { "Untitled" }) {
-        OutlinedTextField(album.artist, { library.save(album.copy(artist = it)) }, Modifier.fillMaxWidth(), label = { Text("Artist") })
-        OutlinedTextField(album.title, { library.save(album.copy(title = it)) }, Modifier.fillMaxWidth(), label = { Text("Title") })
-        OutlinedTextField(album.year, { library.save(album.copy(year = it)) }, Modifier.fillMaxWidth(), label = { Text("Year") })
+        OutlinedTextField(album.artist, { a -> library.change { it.setDetails(id, a, album.title, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Artist") })
+        OutlinedTextField(album.title, { t -> library.change { it.setDetails(id, album.artist, t, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Title") })
+        OutlinedTextField(album.year, { y -> library.change { it.setDetails(id, album.artist, album.title, y) } }, Modifier.fillMaxWidth(), label = { Text("Year") })
         Spacer(Modifier.height(16.dp))
         album.sides.forEachIndexed { index, side ->
             Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -164,26 +160,32 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
 }
 
 @Composable
-private fun RecordScreen(library: Library, id: String, onRecording: (Boolean) -> Unit, done: () -> Unit) {
+private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     val context = LocalContext.current
+    val scope = rememberCoroutineScope()
     val inputs = remember { library.run { library.ripper.inputs() } ?: emptyList() }
     var input by remember { mutableStateOf<String?>(null) }
     var recording by remember { mutableStateOf(false) }
+    var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<Status?>(null) }
-    var left by remember { mutableFloatStateOf(-90f) }
-    var right by remember { mutableFloatStateOf(-90f) }
+    // Leaving while stopping would drop the album the stop returns.
+    BackHandler(recording || busy) {}
 
-    fun start() = library.run {
-        library.ripper.start(id, input)
-        recording = true
-        onRecording(true)
+    fun start() {
+        busy = true
+        scope.launch {
+            recording = library.background { it.start(id, input) } != null
+            busy = false
+        }
     }
 
     fun stop() {
         recording = false
-        onRecording(false)
-        library.change { it.stop() }
-        done()
+        busy = true
+        scope.launch {
+            library.changeInBackground { it.stop() }
+            done()
+        }
     }
 
     val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
@@ -194,8 +196,6 @@ private fun RecordScreen(library: Library, id: String, onRecording: (Boolean) ->
         while (recording) {
             val s = library.ripper.status()
             status = s
-            left = max(left - 1.5f, db(s.peakLeft))
-            right = max(right - 1.5f, db(s.peakRight))
             if (!s.recording) stop()
             delay(50)
         }
@@ -214,8 +214,8 @@ private fun RecordScreen(library: Library, id: String, onRecording: (Boolean) ->
             }
         }
         Spacer(Modifier.height(16.dp))
-        Meter("L", left)
-        Meter("R", right)
+        Meter("L", status?.leftDb ?: -90f)
+        Meter("R", status?.rightDb ?: -90f)
         Text("Keep the loudest passages under −1 dB.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         status?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
@@ -224,7 +224,7 @@ private fun RecordScreen(library: Library, id: String, onRecording: (Boolean) ->
             }
         }
         Spacer(Modifier.height(16.dp))
-        Button({
+        Button(enabled = !busy, onClick = {
             when {
                 recording -> stop()
                 ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> start()
@@ -233,8 +233,6 @@ private fun RecordScreen(library: Library, id: String, onRecording: (Boolean) ->
         }) { Text(if (recording) "Stop" else "Record") }
     }
 }
-
-private fun db(peak: Float) = 20 * log10(max(peak, 1e-5f))
 
 @Composable
 private fun Meter(name: String, db: Float) {
@@ -254,7 +252,8 @@ private fun Meter(name: String, db: Float) {
 private fun SideScreen(library: Library, id: String, index: Int) {
     val album = library.album(id) ?: return
     val side = album.sides.getOrNull(index) ?: return
-    val overview = remember(id, index) { library.run { library.ripper.overview(id, index.toUInt(), 600u) } ?: emptyList() }
+    var overview by remember(id, index) { mutableStateOf(emptyList<Float>()) }
+    LaunchedEffect(id, index) { overview = library.background { it.overview(id, index.toUInt(), 600u) } ?: emptyList() }
     var count by remember(side.tracks.size) { mutableIntStateOf(side.tracks.size) }
     Page("Side ${sideName(index.toUInt())}") {
         Waveform(overview, side) { frame -> library.change { it.splitAt(id, index.toUInt(), frame) } }
@@ -272,7 +271,7 @@ private fun SideScreen(library: Library, id: String, index: Int) {
                     Text("${sideName(index.toUInt())}${number + 1}", Modifier.width(36.dp))
                     OutlinedTextField(
                         track.title,
-                        { title -> library.save(album.withTitle(index, number, title)) },
+                        { title -> library.change { it.setTrackTitle(id, index.toUInt(), number.toUInt(), title) } },
                         Modifier.weight(1f),
                         label = { Text("Title") },
                     )
@@ -285,12 +284,6 @@ private fun SideScreen(library: Library, id: String, index: Int) {
         }
     }
 }
-
-private fun Album.withTitle(side: Int, track: Int, title: String) = copy(
-    sides = sides.mapIndexed { s, it ->
-        if (s != side) it else it.copy(tracks = it.tracks.mapIndexed { t, tr -> if (t == track) tr.copy(title = title) else tr })
-    },
-)
 
 @Composable
 private fun Waveform(overview: List<Float>, side: Side, split: (ULong) -> Unit) {

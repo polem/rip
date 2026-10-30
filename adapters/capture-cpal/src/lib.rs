@@ -118,15 +118,16 @@ fn open_stream(
     let stream = device.build_input_stream(
         config,
         move |data: &[f32], _: &_| {
-            for frame in data.chunks_exact(channels) {
-                let stereo = if channels == 1 {
-                    [frame[0]; 2]
-                } else {
-                    [frame[0], frame[1]]
-                };
-                if frames.push(stereo).is_err() {
-                    glitches.dropped.fetch_add(1, Ordering::Relaxed);
-                }
+            let count = data.len() / channels;
+            let room = count.min(frames.slots());
+            let chunk = frames.write_chunk_uninit(room).unwrap();
+            if channels == 1 {
+                chunk.fill_from_iter(data.iter().map(|&s| [s; 2]));
+            } else {
+                chunk.fill_from_iter(data.chunks_exact(channels).map(|f| [f[0], f[1]]));
+            }
+            if room < count {
+                (glitches.dropped).fetch_add((count - room) as u64, Ordering::Relaxed);
             }
         },
         move |_| {

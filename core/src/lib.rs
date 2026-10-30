@@ -6,6 +6,6 @@ pub mod ports;
 pub mod ripper;
 pub mod split;
 
-pub use album::{Album, Export, Side, Track};
+pub use album::{Album, Export, Exported, Side, Track};
 pub use levels::Level;
 pub use ripper::{Ripper, Status};

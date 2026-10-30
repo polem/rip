@@ -3,9 +3,9 @@
 
 use jni_sys::{JNIEnv, JavaVM, jclass, jobject};
 
-/// `RustContext.init(context)`, called once before the ripper is made.
+/// `RustContext.initContext(context)`, called once before the ripper is made.
 #[unsafe(no_mangle)]
-pub unsafe extern "system" fn Java_local_rip_RustContext_init(
+pub unsafe extern "system" fn Java_local_rip_RustContext_initContext(
     env: *mut JNIEnv,
     _class: jclass,
     context: jobject,

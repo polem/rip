@@ -1,3 +1,4 @@
+use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -34,9 +35,18 @@ pub struct Export {
     pub start: u64,
     pub end: u64,
     /// Relative to the music folder.
-    pub path: String,
+    pub folder: String,
+    pub name: String,
     /// Vorbis comments.
     pub tags: Vec<(String, String)>,
+}
+
+/// A track encoded into the music folder.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Exported {
+    /// Relative to the music folder.
+    pub folder: String,
+    pub name: String,
 }
 
 /// A, B, C… as printed on the labels.
@@ -46,30 +56,31 @@ pub fn side_name(index: usize) -> String {
 
 impl Side {
     /// Splits the track heard at `frame` in two there.
-    pub fn split_at(&mut self, frame: u64) {
-        if let Some(i) = self
-            .tracks
-            .iter()
+    pub fn split_at(&mut self, frame: u64) -> Result<()> {
+        let i = (self.tracks.iter())
             .position(|t| t.start < frame && frame < t.end)
-        {
-            let end = std::mem::replace(&mut self.tracks[i].end, frame);
-            self.tracks.insert(
-                i + 1,
-                Track {
-                    start: frame,
-                    end,
-                    title: String::new(),
-                },
-            );
-        }
+            .with_context(|| format!("no track to split at frame {frame}"))?;
+        let end = std::mem::replace(&mut self.tracks[i].end, frame);
+        self.tracks.insert(
+            i + 1,
+            Track {
+                start: frame,
+                end,
+                title: String::new(),
+            },
+        );
+        Ok(())
     }
 
     /// Joins track `index` with the one after it.
-    pub fn merge_with_next(&mut self, index: usize) {
-        if index + 1 < self.tracks.len() {
-            let next = self.tracks.remove(index + 1);
-            self.tracks[index].end = next.end;
-        }
+    pub fn merge_with_next(&mut self, index: usize) -> Result<()> {
+        ensure!(
+            index + 1 < self.tracks.len(),
+            "no track after track {index}"
+        );
+        let next = self.tracks.remove(index + 1);
+        self.tracks[index].end = next.end;
+        Ok(())
     }
 }
 
@@ -83,15 +94,12 @@ impl Album {
             "" => format!("{}/{}", file_name(artist), file_name(album)),
             year => format!("{}/{} ({year})", file_name(artist), file_name(album)),
         };
-        let tracks: Vec<_> = (self.sides.iter().enumerate())
+        let total: usize = self.sides.iter().map(|s| s.tracks.len()).sum();
+        (self.sides.iter().enumerate())
             .flat_map(|(s, side)| {
                 (side.tracks.iter().enumerate())
                     .map(move |(t, track)| (side, format!("{}{}", side_name(s), t + 1), track))
             })
-            .collect();
-        let total = tracks.len();
-        tracks
-            .into_iter()
             .enumerate()
             .map(|(i, (side, position, track))| {
                 let number = i + 1;
@@ -99,23 +107,26 @@ impl Album {
                     "" => format!("Track {number}"),
                     title => title.to_string(),
                 };
-                let mut tags = vec![
-                    ("ARTIST", artist.to_string()),
-                    ("ALBUMARTIST", artist.to_string()),
-                    ("ALBUM", album.to_string()),
-                    ("TITLE", title.clone()),
-                    ("TRACKNUMBER", number.to_string()),
-                    ("TRACKTOTAL", total.to_string()),
-                ];
-                if !year.is_empty() {
-                    tags.push(("DATE", year.to_string()));
-                }
+                let tags = [
+                    ("ARTIST", artist),
+                    ("ALBUMARTIST", artist),
+                    ("ALBUM", album),
+                    ("TITLE", title.as_str()),
+                    ("TRACKNUMBER", &number.to_string()),
+                    ("TRACKTOTAL", &total.to_string()),
+                    ("DATE", year),
+                ]
+                .into_iter()
+                .filter(|(_, v)| !v.is_empty())
+                .map(|(k, v)| (k.to_string(), v.to_string()))
+                .collect();
                 Export {
                     file: side.file.clone(),
                     start: track.start,
                     end: track.end,
-                    path: format!("{folder}/{position} - {}.flac", file_name(&title)),
-                    tags: tags.into_iter().map(|(k, v)| (k.to_string(), v)).collect(),
+                    folder: folder.clone(),
+                    name: format!("{position} - {}.flac", file_name(&title)),
+                    tags,
                 }
             })
             .collect()
@@ -129,7 +140,8 @@ fn or<'a>(value: &'a str, default: &'a str) -> &'a str {
     }
 }
 
-/// `name` without the characters FAT, NTFS or HFS refuse, nor the dots and spaces Windows strips from the end.
+/// `name` without the characters FAT, NTFS or HFS refuse, nor the dots and spaces Windows strips from the end:
+/// never empty, which would make the path absolute.
 fn file_name(name: &str) -> String {
     let name: String = name
         .chars()
@@ -141,5 +153,8 @@ fn file_name(name: &str) -> String {
             }
         })
         .collect();
-    name.trim_end_matches(['.', ' ']).trim_start().to_string()
+    match name.trim_end_matches(['.', ' ']).trim_start() {
+        "" => "_".to_string(),
+        name => name.to_string(),
+    }
 }

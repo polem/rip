@@ -17,8 +17,8 @@ import Observation
     }()
 
     init() {
-        ripper = Ripper(library: Self.folder.appending(path: "Takes").path(), music: Self.folder.appending(path: "Music").path())
-        run { albums = try ripper.albums() }
+        ripper = try! Ripper(library: Self.folder.appending(path: "Takes").path(), music: Self.folder.appending(path: "Music").path())
+        Task { albums = await detached { try $0.albums() } ?? [] }
     }
 
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
@@ -31,13 +31,6 @@ import Observation
         }
     }
 
-    func save(_ album: Album) {
-        run {
-            try ripper.saveAlbum(album: album)
-            replace(album)
-        }
-    }
-
     func delete(_ album: Album) {
         run {
             try ripper.deleteAlbum(id: album.id)
@@ -45,13 +38,29 @@ import Observation
         }
     }
 
-    /// Runs a ripper call that returns the album it changed.
+    /// Runs a ripper call that returns the album it changed; on a failure, the albums are read again.
     func change(_ body: (Ripper) throws -> Album) {
-        run { replace(try body(ripper)) }
+        apply(run { try body(ripper) })
     }
 
-    private func replace(_ album: Album) {
-        if let i = albums.firstIndex(where: { $0.id == album.id }) { albums[i] = album }
+    /// `change` off the main actor, for the calls that block.
+    func changeDetached(_ body: @escaping @Sendable (Ripper) throws -> Album) async {
+        apply(await detached(body))
+    }
+
+    private func apply(_ album: Album?) {
+        if let album {
+            if let i = albums.firstIndex(where: { $0.id == album.id }) { albums[i] = album }
+        } else {
+            run { albums = try ripper.albums() }
+        }
+    }
+
+    /// `run` off the main actor, for the calls that block.
+    func detached<T: Sendable>(_ body: @escaping @Sendable (Ripper) throws -> T) async -> T? {
+        let ripper = ripper
+        let result = await Task.detached { Result { try body(ripper) } }.value
+        return run { try result.get() }
     }
 
     @discardableResult
@@ -64,6 +73,6 @@ import Observation
 }
 
 func duration(frames: UInt64, rate: UInt32) -> String {
-    let seconds = Int(frames / UInt64(max(rate, 1)))
-    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    let seconds = Duration.seconds(frames / UInt64(max(rate, 1)))
+    return seconds.formatted(.time(pattern: seconds < .seconds(3600) ? .minuteSecond : .hourMinuteSecond))
 }

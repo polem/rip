@@ -4,10 +4,15 @@ import android.content.ContentValues
 import android.content.Context
 import android.os.Environment
 import android.provider.MediaStore
+import android.text.format.DateUtils
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import java.io.File
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.Ripper
 
@@ -15,29 +20,37 @@ import uniffi.rip_ffi.Ripper
 class Library(private val context: Context) {
     private val music = File(context.filesDir, "Music")
     val ripper = Ripper(File(context.filesDir, "Takes").path, music.path)
-    var albums by mutableStateOf(run { ripper.albums() } ?: emptyList())
-        private set
     var error by mutableStateOf<String?>(null)
+    var albums by mutableStateOf(emptyList<Album>())
+        private set
+
+    init {
+        MainScope().launch { albums = background { it.albums() } ?: emptyList() }
+    }
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
 
     fun create(): Album? = run { ripper.createAlbum().also { albums = listOf(it) + albums } }
-
-    fun save(album: Album) = run {
-        ripper.saveAlbum(album)
-        replace(album)
-    }
 
     fun delete(album: Album) = run {
         ripper.deleteAlbum(album.id)
         albums = albums.filter { it.id != album.id }
     }
 
-    /** Runs a ripper call that returns the album it changed. */
-    fun change(body: (Ripper) -> Album) = run { replace(body(ripper)) }
+    /** Runs a ripper call that returns the album it changed; on a failure, the albums are read again. */
+    fun change(body: (Ripper) -> Album) = update(run { body(ripper) })
 
-    private fun replace(album: Album) {
-        albums = albums.map { if (it.id == album.id) album else it }
+    /** `change` off the main thread, for the calls that block. */
+    suspend fun changeInBackground(body: (Ripper) -> Album) = update(background(body))
+
+    private fun update(album: Album?) {
+        if (album != null) albums = albums.map { if (it.id == album.id) album else it } else run { albums = ripper.albums() }
+    }
+
+    /** `run` off the main thread, for the calls that block. */
+    suspend fun <T> background(body: (Ripper) -> T): T? {
+        val result = withContext(Dispatchers.IO) { runCatching { body(ripper) } }
+        return run { result.getOrThrow() }
     }
 
     fun <T> run(body: () -> T): T? = try {
@@ -54,10 +67,10 @@ class Library(private val context: Context) {
     fun export(id: String): Int {
         val resolver = context.contentResolver
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-        val paths = ripper.export(id)
-        for (path in paths) {
-            val file = File(music, path)
-            val folder = "${Environment.DIRECTORY_MUSIC}/Rip/${File(path).parent}/"
+        val exported = ripper.export(id)
+        for (track in exported) {
+            val file = File(music, "${track.folder}/${track.name}")
+            val folder = "${Environment.DIRECTORY_MUSIC}/Rip/${track.folder}/"
             // An export done again replaces the tracks this app filed before.
             resolver.delete(
                 collection,
@@ -73,11 +86,8 @@ class Library(private val context: Context) {
             resolver.openOutputStream(uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
             file.delete()
         }
-        return paths.size
+        return exported.size
     }
 }
 
-fun duration(frames: ULong, rate: UInt): String {
-    val seconds = (frames / maxOf(rate, 1u).toULong()).toLong()
-    return "%d:%02d".format(seconds / 60, seconds % 60)
-}
+fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())

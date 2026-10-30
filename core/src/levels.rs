@@ -18,6 +18,8 @@ pub struct Meter {
     frames: u64,
     squares: f64,
     peak: f32,
+    /// Each channel's loudest sample since they were last taken.
+    peaks: [f32; 2],
 }
 
 impl Meter {
@@ -27,16 +29,20 @@ impl Meter {
             frames: 0,
             squares: 0.0,
             peak: 0.0,
+            peaks: [0.0; 2],
         }
     }
 
     pub fn push(&mut self, frames: &[[f32; 2]], levels: &mut Vec<Level>) {
         for [l, r] in frames {
-            self.squares += f64::from(l * l + r * r) / 2.0;
+            self.squares += f64::from(l * l + r * r);
+            let [left, right] = &mut self.peaks;
+            *left = left.max(l.abs());
+            *right = right.max(r.abs());
             self.peak = self.peak.max(l.abs()).max(r.abs());
             self.frames += 1;
             if self.frames == self.window {
-                let rms = (self.squares / self.frames as f64).sqrt() as f32;
+                let rms = (self.squares / (2 * self.frames) as f64).sqrt() as f32;
                 levels.push(Level {
                     rms,
                     peak: self.peak,
@@ -44,6 +50,10 @@ impl Meter {
                 (self.frames, self.squares, self.peak) = (0, 0.0, 0.0);
             }
         }
+    }
+
+    pub fn take_peaks(&mut self) -> [f32; 2] {
+        std::mem::take(&mut self.peaks)
     }
 }
 
@@ -54,9 +64,9 @@ pub fn overview(levels: &[Level], buckets: usize) -> Vec<f32> {
     }
     (0..buckets)
         .map(|b| {
-            let slice = &levels[b * levels.len() / buckets
-                ..((b + 1) * levels.len() / buckets).max(b * levels.len() / buckets + 1)];
-            slice.iter().map(|l| l.peak).fold(0.0, f32::max)
+            let from = b * levels.len() / buckets;
+            let to = ((b + 1) * levels.len() / buckets).max(from + 1);
+            levels[from..to].iter().map(|l| l.peak).fold(0.0, f32::max)
         })
         .collect()
 }

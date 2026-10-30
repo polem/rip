@@ -13,9 +13,17 @@ const DIGITAL_SILENCE_DB: f32 = -90.0;
 /// The tracks of a side summarised by `levels`, a level per `window` frames, `frames` long; `count` when the
 /// sleeve says how many there are.
 pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) -> Vec<Track> {
+    if levels.is_empty() {
+        return Vec::new();
+    }
+    // The last level's window is whole: the frames after it end the side.
     let track = |start: usize, end: usize| Track {
         start: start as u64 * window,
-        end: (end as u64 * window).min(frames),
+        end: if end == levels.len() {
+            frames
+        } else {
+            end as u64 * window
+        },
         title: String::new(),
     };
     let db = median5(
@@ -24,13 +32,10 @@ pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) 
             .map(|l| 20.0 * l.rms.max(1e-9).log10())
             .collect::<Vec<_>>(),
     );
-    let Some(threshold) = threshold(&db) else {
-        return vec![track(0, levels.len())];
-    };
-    let (Some(first), Some(last)) = (
-        db.iter().position(|&d| d >= threshold),
-        db.iter().rposition(|&d| d >= threshold),
-    ) else {
+    let Some((threshold, first, last)) = threshold(&db).and_then(|threshold| {
+        let first = db.iter().position(|&d| d >= threshold)?;
+        Some((threshold, first, db.iter().rposition(|&d| d >= threshold)?))
+    }) else {
         return vec![track(0, levels.len())];
     };
 

@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use capture_cpal::Cpal;
 use rip_core::ports::Input;
-use rip_core::{Album, Side, Status, Track};
+use rip_core::{Album, Exported, Side, Status, Track};
 use store_files::Files;
 
 uniffi::setup_scaffolding!();
@@ -48,10 +48,16 @@ pub struct Status {
     pub recording: bool,
     pub rate: u32,
     pub frames: u64,
-    pub peak_left: f32,
-    pub peak_right: f32,
+    pub left_db: f32,
+    pub right_db: f32,
     pub dropped: u64,
     pub errors: u64,
+}
+
+#[uniffi::remote(Record)]
+pub struct Exported {
+    pub folder: String,
+    pub name: String,
 }
 
 #[derive(Debug, uniffi::Error)]
@@ -85,11 +91,11 @@ pub struct Ripper(rip_core::Ripper);
 impl Ripper {
     /// Albums and their takes are kept in `library`; tracks are exported into `music`.
     #[uniffi::constructor]
-    pub fn new(library: String, music: String) -> Arc<Self> {
-        Arc::new(Self(rip_core::Ripper::new(
+    pub fn new(library: String, music: String) -> Result<Arc<Self>> {
+        Ok(Arc::new(Self(rip_core::Ripper::new(
             Arc::new(Cpal),
             Arc::new(Files::new(library, music)),
-        )))
+        )?)))
     }
 
     pub fn inputs(&self) -> Result<Vec<Input>> {
@@ -104,8 +110,26 @@ impl Ripper {
         Ok(self.0.create_album()?)
     }
 
-    pub fn save_album(&self, album: Album) -> Result<()> {
-        Ok(self.0.save_album(&album)?)
+    pub fn set_details(
+        &self,
+        id: String,
+        artist: String,
+        title: String,
+        year: String,
+    ) -> Result<Album> {
+        Ok(self.0.set_details(&id, artist, title, year)?)
+    }
+
+    pub fn set_track_title(
+        &self,
+        id: String,
+        side: u32,
+        track: u32,
+        title: String,
+    ) -> Result<Album> {
+        Ok(self
+            .0
+            .set_track_title(&id, side as usize, track as usize, title)?)
     }
 
     pub fn delete_album(&self, id: String) -> Result<()> {
@@ -149,7 +173,7 @@ impl Ripper {
     }
 
     /// Blocks until every track is encoded: call it off the main thread.
-    pub fn export(&self, album: String) -> Result<Vec<String>> {
+    pub fn export(&self, album: String) -> Result<Vec<Exported>> {
         Ok(self.0.export(&album)?)
     }
 }

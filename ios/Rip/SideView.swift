@@ -46,18 +46,16 @@ struct SideView: View {
             }
         }
         .navigationTitle("Side \(sideName(index: UInt32(index)))")
-        .onAppear {
-            count = side.tracks.count
-            overview = library.run { try library.ripper.overview(album: id, side: UInt32(index), buckets: 600) } ?? []
+        .onAppear { count = side.tracks.count }
+        .task { [id, index] in
+            overview = await library.detached { try $0.overview(album: id, side: UInt32(index), buckets: 600) } ?? []
         }
         .onChange(of: side.tracks.count) { count = side.tracks.count }
     }
 
     private func title(_ album: Album, _ number: Int) -> Binding<String> {
         Binding(get: { album.sides[index].tracks[number].title }, set: { value in
-            var album = album
-            album.sides[index].tracks[number].title = value
-            library.save(album)
+            library.change { try $0.setTrackTitle(id: id, side: UInt32(index), track: UInt32(number), title: value) }
         })
     }
 

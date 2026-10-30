@@ -5,7 +5,7 @@ struct AlbumView: View {
     let id: String
     @State private var recording = false
     @State private var exporting = false
-    @State private var exported: [String]?
+    @State private var exported: [Exported]?
 
     var body: some View {
         if let album = library.album(id) {
@@ -16,9 +16,9 @@ struct AlbumView: View {
     private func form(_ album: Album) -> some View {
         let field = { (keyPath: WritableKeyPath<Album, String>) in
             Binding(get: { album[keyPath: keyPath] }, set: { value in
-                var album = album
-                album[keyPath: keyPath] = value
-                library.save(album)
+                var details = album
+                details[keyPath: keyPath] = value
+                library.change { try $0.setDetails(id: id, artist: details.artist, title: details.title, year: details.year) }
             })
         }
         return Form {
@@ -60,14 +60,9 @@ struct AlbumView: View {
 
     private func export() {
         exporting = true
-        let ripper = library.ripper
-        Task {
-            let result = await Task.detached { Result { try ripper.export(album: id) } }.value
+        Task { [id] in
+            exported = await library.detached { try $0.export(album: id) }
             exporting = false
-            switch result {
-            case .success(let paths): exported = paths
-            case .failure(let error): library.error = "\(error)"
-            }
         }
     }
 }

@@ -60,28 +60,32 @@ fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
     let ripper = Ripper::new(
         Arc::new(Turntable),
         Arc::new(Files::new(library.path(), music.path())),
-    );
-    let mut album = ripper.create_album().unwrap();
-    album.artist = "Artist".into();
-    album.title = "Record".into();
-    album.year = "1977".into();
-    ripper.save_album(&album).unwrap();
+    )
+    .unwrap();
+    let id = ripper.create_album().unwrap().id;
+    ripper
+        .set_details(&id, "Artist".into(), "Record".into(), "1977".into())
+        .unwrap();
 
-    ripper.start(&album.id, None).unwrap();
-    let mut album = ripper.stop().unwrap();
-    album.sides[0].tracks[1].title = "Second".into();
-    ripper.save_album(&album).unwrap();
-    let paths = ripper.export(&album.id).unwrap();
+    ripper.start(&id, None).unwrap();
+    while ripper.status().frames < 79 * 8000 {
+        std::thread::yield_now();
+    }
+    ripper.stop().unwrap();
+    let album = ripper.set_track_title(&id, 0, 1, "Second".into()).unwrap();
+    let exported = ripper.export(&id).unwrap();
 
     assert_eq!(album.sides[0].frames, 79 * 8000);
-    assert_eq!(
-        paths,
-        vec![
-            "Artist/Record (1977)/A1 - Track 1.flac",
-            "Artist/Record (1977)/A2 - Second.flac"
-        ]
-    );
-    let tag = metaflac::Tag::read_from_path(music.path().join(&paths[1])).unwrap();
+    let names: Vec<_> = exported.iter().map(|e| e.name.as_str()).collect();
+    assert_eq!(names, ["A1 - Track 1.flac", "A2 - Second.flac"]);
+    assert_eq!(exported[1].folder, "Artist/Record (1977)");
+    let tag = metaflac::Tag::read_from_path(
+        music
+            .path()
+            .join(&exported[1].folder)
+            .join(&exported[1].name),
+    )
+    .unwrap();
     let info = tag.get_streaminfo().unwrap();
     assert_eq!((info.bits_per_sample, info.sample_rate), (24, 8000));
     assert_eq!(info.min_block_size, info.max_block_size);
@@ -99,4 +103,34 @@ fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
         tag.get_vorbis("DATE").unwrap().collect::<Vec<_>>(),
         ["1977"]
     );
+}
+
+#[test]
+fn a_side_left_by_a_killed_app_is_found_again() {
+    let library = tempfile::tempdir().unwrap();
+    let music = tempfile::tempdir().unwrap();
+    let killed = Ripper::new(
+        Arc::new(Turntable),
+        Arc::new(Files::new(library.path(), music.path())),
+    )
+    .unwrap();
+    let album = killed.create_album().unwrap();
+    killed.start(&album.id, None).unwrap();
+    while killed.status().frames < 79 * 8000 {
+        std::thread::yield_now();
+    }
+    // Past the take's next flush.
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    std::mem::forget(killed);
+
+    let ripper = Ripper::new(
+        Arc::new(Turntable),
+        Arc::new(Files::new(library.path(), music.path())),
+    )
+    .unwrap();
+    let albums = ripper.albums().unwrap();
+
+    let side = &albums[0].sides[0];
+    assert_eq!(side.frames, 79 * 8000);
+    assert_eq!(side.tracks.len(), 2);
 }

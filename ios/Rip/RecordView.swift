@@ -7,9 +7,8 @@ struct RecordView: View {
     @State private var inputs: [InputChoice] = []
     @State private var input: String?
     @State private var recording = false
+    @State private var busy = false
     @State private var status: Status?
-    /// Peaks held a moment, as meters do, in dBFS.
-    @State private var held: [Float] = [-90, -90]
 
     var body: some View {
         NavigationStack {
@@ -20,8 +19,8 @@ struct RecordView: View {
                 }
                 .disabled(recording)
                 Section {
-                    meter("L", held[0])
-                    meter("R", held[1])
+                    meter("L", status?.leftDb ?? -90)
+                    meter("R", status?.rightDb ?? -90)
                 } footer: {
                     Text("Keep the loudest passages under −1 dB.")
                 }
@@ -37,19 +36,19 @@ struct RecordView: View {
                     recording ? stop() : start()
                 }
                 .tint(.red)
+                .disabled(busy)
             }
             .navigationTitle("Record a side")
             .toolbar {
-                Button("Close") { dismiss() }.disabled(recording)
+                Button("Close") { dismiss() }.disabled(recording || busy)
             }
         }
-        .interactiveDismissDisabled(recording)
+        .interactiveDismissDisabled(recording || busy)
         .onAppear { inputs = AudioSession.inputs(library.ripper) }
         .task(id: recording) {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
                 self.status = status
-                held = zip(held, [status.peakLeft, status.peakRight]).map { old, peak in max(old - 1.5, 20 * log10(max(peak, 1e-5))) }
                 if !status.recording { stop() }
                 try? await Task.sleep(for: .milliseconds(50))
             }
@@ -71,13 +70,16 @@ struct RecordView: View {
     }
 
     private func start() {
-        Task {
+        busy = true
+        Task { [id, ripper = library.ripper] in
+            defer { busy = false }
             do {
                 let device = try await AudioSession.prepare(input)
-                try library.ripper.start(album: id, input: device)
+                try await Task.detached { try ripper.start(album: id, input: device) }.value
                 recording = true
                 setIdleTimer(disabled: true)
             } catch {
+                AudioSession.end()
                 library.error = "\(error)"
             }
         }
@@ -85,10 +87,13 @@ struct RecordView: View {
 
     private func stop() {
         recording = false
+        busy = true
         setIdleTimer(disabled: false)
-        library.change { try $0.stop() }
-        AudioSession.end()
-        dismiss()
+        Task {
+            await library.changeDetached { try $0.stop() }
+            AudioSession.end()
+            dismiss()
+        }
     }
 
     private func setIdleTimer(disabled: Bool) {

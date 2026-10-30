@@ -2,10 +2,10 @@
 //! tracks exported as tagged FLAC into the music folder.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Write};
+use std::io::{BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow};
+use anyhow::{Context, Result, anyhow, ensure};
 use flacenc::component::BitRepr;
 use flacenc::error::{SourceError, Verify};
 use flacenc::source::{Fill, Source};
@@ -29,8 +29,16 @@ impl Files {
         }
     }
 
-    fn folder(&self, album: &str) -> PathBuf {
-        self.library.join(album)
+    /// An album's folder, its id a plain name: never the library itself nor a path out of it.
+    fn folder(&self, album: &str) -> Result<PathBuf> {
+        let plain =
+            !album.is_empty() && album != "." && album != ".." && !album.contains(['/', '\\']);
+        ensure!(plain, "no album {album:?}");
+        Ok(self.library.join(album))
+    }
+
+    fn read(json: &Path) -> Result<Album> {
+        serde_json::from_slice(&fs::read(json)?).with_context(|| json.display().to_string())
     }
 }
 
@@ -46,19 +54,16 @@ impl Store for Files {
         };
         let mut albums = Vec::new();
         for entry in entries {
-            let json = entry?.path().join("album.json");
-            if json.exists() {
-                albums.push(
-                    serde_json::from_slice(&fs::read(&json)?)
-                        .with_context(|| json.display().to_string())?,
-                );
+            // One unreadable album would otherwise hide every other.
+            if let Ok(album) = Self::read(&entry?.path().join("album.json")) {
+                albums.push(album);
             }
         }
         Ok(albums)
     }
 
     fn save(&self, album: &Album) -> Result<()> {
-        let folder = self.folder(&album.id);
+        let folder = self.folder(&album.id)?;
         fs::create_dir_all(&folder)?;
         // Renamed over the old one: a crash never leaves half an album.
         let temporary = folder.join("album.json.new");
@@ -66,13 +71,18 @@ impl Store for Files {
         Ok(fs::rename(temporary, folder.join("album.json"))?)
     }
 
+    fn album(&self, id: &str) -> Result<Album> {
+        Self::read(&self.folder(id)?.join("album.json")).with_context(|| format!("no album {id}"))
+    }
+
     fn delete(&self, album: &str) -> Result<()> {
-        Ok(fs::remove_dir_all(self.folder(album))?)
+        Ok(fs::remove_dir_all(self.folder(album)?)?)
     }
 
     fn record(&self, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>> {
-        let path = self.folder(album).join(file);
-        fs::create_dir_all(self.folder(album))?;
+        let folder = self.folder(album)?;
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(file);
         let spec = WavSpec {
             channels: 2,
             sample_rate: rate,
@@ -86,7 +96,7 @@ impl Store for Files {
     }
 
     fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>> {
-        let bytes = fs::read(levels_path(&self.folder(album).join(file)))?;
+        let bytes = fs::read(levels_path(&self.folder(album)?.join(file)))?;
         let f32_at = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
         Ok(bytes
             .as_chunks::<8>()
@@ -99,14 +109,25 @@ impl Store for Files {
             .collect())
     }
 
+    fn take_frames(&self, album: &str, file: &str) -> Result<u64> {
+        Ok(WavReader::open(self.folder(album)?.join(file))?
+            .duration()
+            .into())
+    }
+
     fn remove_take(&self, album: &str, file: &str) -> Result<()> {
-        let path = self.folder(album).join(file);
-        fs::remove_file(levels_path(&path))?;
-        Ok(fs::remove_file(path)?)
+        let path = self.folder(album)?.join(file);
+        for file in [levels_path(&path), path] {
+            match fs::remove_file(file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
+        }
+        Ok(())
     }
 
     fn export(&self, album: &str, export: &Export) -> Result<()> {
-        let mut reader = WavReader::open(self.folder(album).join(&export.file))?;
+        let mut reader = WavReader::open(self.folder(album)?.join(&export.file))?;
         let rate = reader.spec().sample_rate;
         reader.seek(u32::try_from(export.start)?)?;
         let source = Frames {
@@ -129,14 +150,19 @@ impl Store for Files {
         let mut sink = flacenc::bitsink::ByteSink::new();
         stream.write(&mut sink).map_err(|e| anyhow!("{e}"))?;
 
-        let path = self.music.join(&export.path);
-        fs::create_dir_all(path.parent().context("no folder")?)?;
-        fs::write(&path, sink.as_slice())?;
-        let mut tag = metaflac::Tag::read_from_path(&path)?;
+        let mut encoded = Cursor::new(sink.as_slice());
+        let mut tag = metaflac::Tag::read_from(&mut encoded)?;
         for (key, value) in &export.tags {
             tag.set_vorbis(key.as_str(), vec![value.as_str()]);
         }
-        Ok(tag.save()?)
+        let mut flac = Vec::new();
+        tag.write_to(&mut flac)?;
+        flac.extend(metaflac::Tag::skip_metadata(&mut Cursor::new(
+            sink.as_slice(),
+        )));
+        let folder = self.music.join(&export.folder);
+        fs::create_dir_all(&folder)?;
+        Ok(fs::write(folder.join(&export.name), flac)?)
     }
 }
 
