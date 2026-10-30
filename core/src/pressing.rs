@@ -3,11 +3,12 @@
 
 use std::cmp::Reverse;
 
-use crate::album::Album;
-use crate::photo::Photo;
+use crate::album::{Album, Field};
+use crate::photo::{self, Photo};
 use crate::release::Candidate;
 
-/// Countries as catalogues and sleeves name them: Discogs `UK`, MusicBrainz `GB`, a sleeve's `Made in England`.
+/// Countries as catalogues and sleeves name them: Discogs `UK`, MusicBrainz `GB`, a sleeve's `Made in England`. Codes
+/// are matched only in capitals, as `IT` or `US` are words too.
 const COUNTRIES: [&[&str]; 8] = [
     &["UK", "GB", "England", "Britain"],
     &["US", "USA"],
@@ -32,9 +33,10 @@ pub fn runout(photo: &Photo) -> Vec<String> {
 /// applied earlier, which would then always win.
 pub fn rank(album: &Album, candidates: &mut [Candidate]) {
     let texts = texts(album);
+    let numbers = catalogue_numbers(album);
     for candidate in candidates.iter_mut() {
         let matched: Vec<(&str, u32)> = [
-            ("catalogue number", 6, catalogue_number(candidate, &texts)),
+            ("catalogue number", 6, catalogue_number(candidate, &numbers)),
             ("barcode", 8, barcode(&candidate.barcode, &texts)),
             (
                 "runout",
@@ -82,12 +84,21 @@ fn texts(album: &Album) -> Vec<String> {
         .collect()
 }
 
-fn catalogue_number(candidate: &Candidate, texts: &[String]) -> bool {
-    let number = folded(&candidate.catalogue_number);
-    // Discogs' word for a release without one.
-    number.len() >= 4
-        && number != folded("none")
-        && texts.iter().any(|t| folded(t).contains(&number))
+/// The catalogue numbers the photos show, their reading's, and the one typed: neighbouring numbers of a label are
+/// other releases, so each is matched whole.
+fn catalogue_numbers(album: &Album) -> Vec<String> {
+    let typed =
+        (album.typed.contains(&Field::CatalogueNumber)).then(|| album.catalogue_number.clone());
+    (photo::suggestions(&album.photos, Field::CatalogueNumber).into_iter())
+        .chain([album.reading.catalogue_number.clone()])
+        .chain(typed)
+        .map(|n| folded(&n))
+        .filter(|n| !n.is_empty())
+        .collect()
+}
+
+fn catalogue_number(candidate: &Candidate, numbers: &[String]) -> bool {
+    numbers.contains(&folded(&candidate.catalogue_number))
 }
 
 fn barcode(barcode: &str, texts: &[String]) -> bool {
@@ -107,8 +118,15 @@ fn runout_matches(candidate: &[String], album: &[String]) -> bool {
 
 fn country(country: &str, texts: &[String]) -> bool {
     match (COUNTRIES.iter()).find(|names| names.iter().any(|n| n.eq_ignore_ascii_case(country))) {
-        Some(names) => names.iter().any(|name| has_words(texts, name)),
-        None => has_words(texts, country),
+        Some(names) => names.iter().any(|name| has_country(texts, name)),
+        None => has_country(texts, country),
+    }
+}
+
+fn has_country(texts: &[String], name: &str) -> bool {
+    match name.len() {
+        ..=3 => (texts.iter()).any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|w| w == name)),
+        _ => has_words(texts, name),
     }
 }
 

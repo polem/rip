@@ -191,6 +191,7 @@ struct CandidatesSection: View {
             }
         }
         .task(id: candidates.first) {
+            bestReason = nil
             guard let best = candidates.first, best.score > 0, let album = library.album(id) else { return }
             bestReason = try? await modelReason(album: album, candidate: best)
         }
