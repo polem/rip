@@ -84,4 +84,7 @@ pub struct ReleaseTrack {
     pub artist: String,
     pub seconds: Option<u32>,
     pub musicbrainz_recording: Option<String>,
+    /// Empty when it is the release's, as are its producer.
+    pub remixer: String,
+    pub producer: String,
 }

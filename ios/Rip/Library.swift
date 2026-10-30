@@ -23,6 +23,13 @@ import Observation
             ripper.setSources(sources: sources)
         }
     }
+    /// Title-cases shouted names read off photos and puts their versions in brackets.
+    var cleanNames = UserDefaults.standard.object(forKey: "cleanNames") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(cleanNames, forKey: "cleanNames")
+            ripper.setCleanNames(on: cleanNames)
+        }
+    }
     /// Plays the input in the headphones while recording.
     var listen = UserDefaults.standard.bool(forKey: "listen") {
         didSet {
@@ -78,6 +85,7 @@ import Observation
         }
         ripper.setAcoustidKey(key: acoustidKey)
         ripper.setSources(sources: sources)
+        ripper.setCleanNames(on: cleanNames)
         ripper.setMonitor(on: listen)
         ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
     }

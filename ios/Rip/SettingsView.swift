@@ -43,6 +43,11 @@ struct SettingsView: View {
                 Text("Searched after reading photos, and for suggestions while typing. Discogs once connected.")
             }
             Section {
+                Toggle("Clean names", isOn: $library.cleanNames)
+            } footer: {
+                Text("Names read off photos in capitals are written in title case, with their versions in brackets: SILK'S ANTHEM OF LIFE becomes Silk's Anthem of Life. What you type stays as typed.")
+            }
+            Section {
                 if library.discogsConnected {
                     Button("Disconnect", role: .destructive) { library.run { try library.setDiscogsToken(nil) } }
                 } else {

@@ -134,3 +134,44 @@ fn an_alac_album_s_tracks_are_exported_as_m4a_files() {
     assert_eq!(export.name, "A - Track 1.m4a");
     assert_eq!(export.format, Format::Alac);
 }
+
+#[test]
+fn a_track_is_tagged_with_its_remixer_else_the_album_s_and_the_album_s_producer_and_copyright() {
+    let album = Album {
+        remixer: "Silk".to_string(),
+        producer: "DJ Sneak".to_string(),
+        copyright: "℗ 1997 Strictly Rhythm".to_string(),
+        sides: vec![
+            side("side-a.wav", Track::default()),
+            side(
+                "side-b.wav",
+                Track {
+                    remixer: "Armand Van Helden".to_string(),
+                    ..Track::default()
+                },
+            ),
+        ],
+        ..Album::default()
+    };
+
+    let credits: Vec<Vec<(String, String)>> = (album.exports().iter())
+        .map(|e| e.tags[e.tags.len() - 3..].to_vec())
+        .collect();
+
+    let tag = |k: &str, v: &str| (k.to_string(), v.to_string());
+    assert_eq!(
+        credits,
+        [
+            [
+                tag("REMIXER", "Silk"),
+                tag("PRODUCER", "DJ Sneak"),
+                tag("COPYRIGHT", "℗ 1997 Strictly Rhythm")
+            ],
+            [
+                tag("REMIXER", "Armand Van Helden"),
+                tag("PRODUCER", "DJ Sneak"),
+                tag("COPYRIGHT", "℗ 1997 Strictly Rhythm")
+            ],
+        ]
+    );
+}

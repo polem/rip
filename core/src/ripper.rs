@@ -22,7 +22,7 @@ use crate::ports::{
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
 use crate::sound::Sound;
-use crate::{contributions, speed, split};
+use crate::{contributions, names, speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
 const BUFFER_FRAMES: usize = 4 * 96_000;
@@ -60,6 +60,8 @@ pub struct Ripper {
     monitor: Arc<AtomicBool>,
     /// Seconds of silence after music that end a recording, 0 for never.
     stop_after_silence: AtomicU32,
+    /// Whether names read off the photos are cleaned, as `names::clean` does.
+    clean_names: AtomicBool,
 }
 
 /// What a recording screen shows, polled a few times a second.
@@ -141,6 +143,7 @@ impl Ripper {
             acoustid_key: Mutex::new(None),
             monitor: Arc::default(),
             stop_after_silence: AtomicU32::new(20),
+            clean_names: AtomicBool::new(true),
         })
     }
 
@@ -152,6 +155,11 @@ impl Ripper {
     /// The seconds of silence after music that end the next recording, 0 for never.
     pub fn set_stop_after_silence(&self, seconds: u32) {
         self.stop_after_silence.store(seconds, Ordering::Relaxed);
+    }
+
+    /// Whether the names photos are read with are cleaned before they fill the album.
+    pub fn set_clean_names(&self, on: bool) {
+        self.clean_names.store(on, Ordering::Relaxed);
     }
 
     pub fn with_playback(self, playback: Arc<dyn Playback>) -> Self {
@@ -225,6 +233,9 @@ impl Ripper {
     }
 
     fn read_into(&self, mut album: Album, mut reading: Reading) -> Result<Album> {
+        if self.clean_names.load(Ordering::Relaxed) {
+            reading = names::clean(reading);
+        }
         let before = std::mem::take(&mut album.reading);
         for field in Field::ALL {
             let value = reading.field(field);
@@ -235,6 +246,21 @@ impl Ripper {
                 && ["", before.field(field)].contains(&album.field(field))
             {
                 *album.field_mut(field) = value.to_string();
+            }
+        }
+        for (held, value, was) in [
+            (&mut album.remixer, &mut reading.remixer, &before.remixer),
+            (&mut album.producer, &mut reading.producer, &before.producer),
+            (
+                &mut album.copyright,
+                &mut reading.copyright,
+                &before.copyright,
+            ),
+        ] {
+            if value.is_empty() {
+                value.clone_from(was);
+            } else if ["", was.as_str()].contains(&held.as_str()) {
+                held.clone_from(value);
             }
         }
         if reading.tracks.is_empty() {
@@ -248,18 +274,9 @@ impl Ripper {
         Ok(album)
     }
 
-    /// The album's releases, searched by its barcode or catalogue number when known, else by its artist and title.
+    /// The album's releases, searched as `names::query_from_photos` says.
     pub fn search_album(&self, album: &str) -> Result<Vec<Candidate>> {
-        let album = self.store.album(album)?;
-        let known = |field| Some(album.field(field).trim().to_string()).filter(|v| !v.is_empty());
-        let mut criteria = Criteria {
-            barcode: known(Field::Barcode),
-            catalogue_number: known(Field::CatalogueNumber),
-            ..Criteria::default()
-        };
-        if criteria.barcode.is_none() && criteria.catalogue_number.is_none() {
-            (criteria.artist, criteria.title) = (known(Field::Artist), known(Field::Title));
-        }
+        let criteria = names::query_from_photos(&self.store.album(album)?);
         if criteria == Criteria::default() {
             return Ok(Vec::new());
         }
@@ -749,6 +766,8 @@ impl Ripper {
                 track.artist = named.artist.clone();
                 track.musicbrainz_recording = named.musicbrainz_recording.clone();
                 track.release_seconds = named.seconds;
+                track.remixer.clone_from(&named.remixer);
+                track.producer.clone_from(&named.producer);
             }
         }
         Ok(())

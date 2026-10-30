@@ -9,6 +9,7 @@ func modelReading(_ photos: [Photo]) async throws -> Reading? {
         Each line ends with its height relative to its photo's: the front sleeve's biggest lines are usually the artist and the title.
         A centre label shows one side, named on it as Side A, Side B, A, B or AA: number its tracks on that side (under SIDE B: B1, B2), never on side A by default.
         A track's position is its side's letter and its number on the side: A1, A2, B1; a side's only track is just its letter.
+        Keep names in their printed case, but split a track's title from its version (Vocal Mix, Dub, Silk's Original Mix) and from its featured artists.
         """)
     return try await session.respond(to: prompt(photos), generating: Sleeve.self).content.reading
 }
@@ -33,17 +34,37 @@ private struct Sleeve {
     @Guide(description: "Four digits")
     var year: String
     var tracks: [SleeveTrack]
+    @Guide(description: "Only as printed after Remixed by; empty otherwise")
+    var remixer: String
+    @Guide(description: "Only as printed after Produced by; empty otherwise")
+    var producer: String
+    @Guide(description: "Only the printed line from its ℗ or ©, e.g. ℗ 1997 Strictly Rhythm Records; empty otherwise")
+    var copyright: String
+    @Guide(description: "The artist to search a record catalogue by, without featured artists")
+    var searchArtist: String
+    @Guide(description: "The release's title to search a record catalogue by, without versions, formats nor credits")
+    var searchTitle: String
 
     var reading: Reading {
         Reading(artist: artist, title: title, year: year, label: label, catalogueNumber: catalogueNumber, barcode: "",
                 tracks: tracks.map { track in
                     let length = track.duration?.split(separator: ":").compactMap { UInt32($0) } ?? []
-                    // The model repeats the record's artist on every track.
-                    let own = track.artist?.caseInsensitiveCompare(artist) == .orderedSame ? nil : track.artist
-                    return ReleaseTrack(position: track.position, title: track.title, artist: own ?? "",
-                                        seconds: length.count == 2 ? length[0] * 60 + length[1] : nil, musicbrainzRecording: nil)
-                })
+                    // Joined as printed, for the core's cleaner to split as it does a heuristic reading's.
+                    let title = [track.title, track.featuring.map { "feat. \($0)" }, track.version.map { "(\($0))" }]
+                        .compactMap { $0 }.joined(separator: " ")
+                    // The model repeats the record's artist and credits, and the guest as artist, on every track.
+                    return ReleaseTrack(position: track.position, title: title, artist: own(track.artist, artist, track.featuring),
+                                        seconds: length.count == 2 ? length[0] * 60 + length[1] : nil, musicbrainzRecording: nil,
+                                        remixer: own(track.remixer, remixer), producer: own(track.producer, producer))
+                },
+                remixer: remixer, producer: producer, copyright: copyright, searchArtist: searchArtist, searchTitle: searchTitle)
     }
+}
+
+/// `value`, unless it is one of `shared`.
+private func own(_ value: String?, _ shared: String?...) -> String {
+    guard let value, !shared.contains(where: { $0?.caseInsensitiveCompare(value) == .orderedSame }) else { return "" }
+    return value
 }
 
 @available(iOS 26, macOS 26, *)
@@ -51,9 +72,18 @@ private struct Sleeve {
 private struct SleeveTrack {
     @Guide(description: "Its side's letter, as the photo names the side, then its number on that side: B1 for the first track under SIDE B")
     var position: String
+    @Guide(description: "Without its version nor its featured artists")
     var title: String
+    @Guide(description: "As printed in brackets or after a dash, e.g. Vocal Mix or Dub; nil otherwise")
+    var version: String?
     @Guide(description: "Only for a compilation track printed as Artist – Title; nil otherwise")
     var artist: String?
+    @Guide(description: "Printed after feat. or ft.; nil otherwise")
+    var featuring: String?
+    @Guide(description: "Only as printed after Remixed by for this track, or naming its version, e.g. Armand Van Helden in Armand Van Helden Remix; nil otherwise")
+    var remixer: String?
+    @Guide(description: "Only as printed after Produced by for this track; nil otherwise")
+    var producer: String?
     @Guide(description: "As printed, minutes:seconds")
     var duration: String?
 }

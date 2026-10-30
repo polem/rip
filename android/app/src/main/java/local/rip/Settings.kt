@@ -64,6 +64,13 @@ fun SettingsScreen(library: Library) {
             Switch(library.searchMusicBrainz, { library.setSearch(musicBrainz = it) })
         }
         Spacer(Modifier.height(24.dp))
+        Text("Names", style = MaterialTheme.typography.titleMedium)
+        Text("Names read off photos in capitals are written in title case, with their versions in brackets: SILK'S ANTHEM OF LIFE becomes Silk's Anthem of Life. What you type stays as typed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Clean names", Modifier.weight(1f))
+            Switch(library.cleanNames, library::cleanNames)
+        }
+        Spacer(Modifier.height(24.dp))
         Text("Discogs", style = MaterialTheme.typography.titleMedium)
         Text("Searches Discogs as you: with covers, and more searches a minute.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (library.discogsConnected) {
