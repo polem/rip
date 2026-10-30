@@ -5,7 +5,7 @@ use crate::levels::{LEVELS_PER_SECOND, Level};
 
 const MIN_GAP_SECONDS: usize = 1;
 const MIN_TRACK_SECONDS: usize = 30;
-/// Groove noise kept before the first and after the last sound, so neither is clipped.
+/// Groove noise kept around every track's sound, so neither its attack nor its fade is clipped.
 const MARGIN_LEVELS: usize = LEVELS_PER_SECOND as usize / 2;
 /// Below it, nothing was playing: not the record's surface noise.
 const DIGITAL_SILENCE_DB: f32 = -90.0;
@@ -54,32 +54,36 @@ pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) 
     gaps.sort_by_key(|g| std::cmp::Reverse(g.len()));
 
     let min_track = MIN_TRACK_SECONDS * LEVELS_PER_SECOND as usize;
-    let mut cuts: Vec<usize> = Vec::new();
+    let mut cuts: Vec<std::ops::Range<usize>> = Vec::new();
     for gap in gaps {
-        let cut = (gap.start + gap.end) / 2;
+        let middle = (gap.start + gap.end) / 2;
         let fits = match count {
             Some(count) => cuts.len() + 1 < count,
             None => {
                 gap.len() >= MIN_GAP_SECONDS * LEVELS_PER_SECOND as usize
-                    && cuts
-                        .iter()
-                        .chain(&[first, last])
-                        .all(|&c| c.abs_diff(cut) >= min_track)
+                    && (cuts.iter().map(|c| (c.start + c.end) / 2))
+                        .chain([first, last])
+                        .all(|c| c.abs_diff(middle) >= min_track)
             }
         };
         if fits {
-            cuts.push(cut);
+            // The gap's silence belongs to neither track.
+            cuts.push(
+                (gap.start + MARGIN_LEVELS).min(middle)
+                    ..gap.end.saturating_sub(MARGIN_LEVELS).max(middle),
+            );
         }
     }
-    cuts.sort_unstable();
+    cuts.sort_unstable_by_key(|c| c.start);
 
     let start = first.saturating_sub(MARGIN_LEVELS);
     let end = (last + 1 + MARGIN_LEVELS).min(levels.len());
-    let bounds: Vec<usize> = std::iter::once(start)
-        .chain(cuts)
-        .chain(std::iter::once(end))
-        .collect();
-    bounds.windows(2).map(|b| track(b[0], b[1])).collect()
+    let starts = std::iter::once(start).chain(cuts.iter().map(|c| c.end));
+    let ends = cuts.iter().map(|c| c.start).chain(std::iter::once(end));
+    starts
+        .zip(ends)
+        .map(|(start, end)| track(start, end))
+        .collect()
 }
 
 /// A third of the way from the record's surface noise to its music: none when there is no music.

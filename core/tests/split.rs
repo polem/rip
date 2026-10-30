@@ -20,7 +20,7 @@ fn bounds_in_seconds(levels: &[Level], count: Option<usize>) -> Vec<(f32, f32)> 
 }
 
 #[test]
-fn gaps_between_songs_split_a_side_and_its_grooves_are_trimmed() {
+fn gaps_between_songs_split_a_side_and_their_silence_is_trimmed_like_its_grooves() {
     let levels = side(&[
         (4, -60.0),
         (60, -15.0),
@@ -33,7 +33,7 @@ fn gaps_between_songs_split_a_side_and_its_grooves_are_trimmed() {
 
     let bounds = bounds_in_seconds(&levels, None);
 
-    assert_eq!(bounds, vec![(3.5, 65.5), (65.5, 158.0), (158.0, 204.5)]);
+    assert_eq!(bounds, vec![(3.5, 64.5), (66.5, 157.5), (158.5, 204.5)]);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn a_known_track_count_cuts_at_the_longest_gaps() {
 
     let bounds = bounds_in_seconds(&levels, Some(2));
 
-    assert_eq!(bounds, vec![(0.0, 62.0), (62.0, 145.0)]);
+    assert_eq!(bounds, vec![(0.0, 60.5), (63.5, 145.0)]);
 }
 
 #[test]
@@ -61,7 +61,7 @@ fn a_click_in_a_gap_does_not_split_it() {
 
     let bounds = bounds_in_seconds(&levels, None);
 
-    assert_eq!(bounds, vec![(0.0, 61.5), (61.5, 123.0)]);
+    assert_eq!(bounds, vec![(0.0, 60.5), (62.5, 123.0)]);
 }
 
 #[test]
