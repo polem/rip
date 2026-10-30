@@ -217,9 +217,11 @@ fn recording_at(
     (status, album, take, log)
 }
 
-/// `seconds` of a level held at `level`.
+/// `seconds` of a tone at half the rate, its samples `level` and `-level` in turn.
 fn held(seconds: f32, level: f32) -> Vec<[f32; 6]> {
-    vec![[level; 6]; (seconds * RATE as f32) as usize]
+    (0..(seconds * RATE as f32) as usize)
+        .map(|i| [if i % 2 == 0 { level } else { -level }; 6])
+        .collect()
 }
 
 /// `seconds` of a locked groove's noise at −60 dBFS, a click every turn at 33 rpm.
@@ -297,23 +299,43 @@ fn the_silence_before_the_needle_drops_never_stops_a_recording() {
 }
 
 #[test]
-fn the_last_track_of_a_recording_stopped_on_silence_ends_half_a_second_after_the_music() {
+fn the_last_track_of_a_recording_ends_half_a_second_after_its_last_sound() {
+    let frames = [held(40.0, 0.5), scratched(30.0)].concat();
+
+    let (_, album, _) = record(frames, 0);
+
+    assert_eq!(album.sides[0].tracks.last().unwrap().end, 40_550);
+}
+
+#[test]
+fn the_last_track_of_a_recording_never_reaches_into_its_locked_groove() {
     let frames = [held(40.0, 0.5), groove(30.0)].concat();
 
     let (_, album, _) = record(frames, 0);
 
-    assert_eq!(album.sides[0].tracks.last().unwrap().end, 40_500);
+    assert!(album.sides[0].tracks.last().unwrap().end <= 40_100);
 }
 
 #[test]
-fn a_classified_recording_stops_twenty_seconds_into_its_lead_out_even_when_its_crackle_is_loud() {
-    let frames = [held(40.0, 0.5), held(40.0, 0.05)].concat();
+fn a_classified_recording_stops_twenty_seconds_into_its_crackling_lead_out() {
+    let frames = [held(40.0, 0.5), scratched(40.0)].concat();
     let music = [vec![0.9; 40], vec![0.2; 40]].concat();
 
     let (status, _, take) = record_classified(frames, 0, &music);
 
     assert_eq!(status.stop_reason, Some(StopReason::Silence));
     assert!((58 * RATE..61 * RATE).contains(&(take.len() as u32)));
+}
+
+#[test]
+fn a_classified_recording_keeps_on_through_a_beat_the_classifier_hears_as_no_music() {
+    let frames = [held(40.0, 0.5), held(30.0, 0.05), held(10.0, 0.5)].concat();
+    let music = [vec![0.9; 40], vec![0.2; 30], vec![0.9; 10]].concat();
+
+    let (status, _, take) = record_classified(frames, 0, &music);
+
+    assert_eq!(status.stop_reason, None);
+    assert_eq!(take.len(), 80_000);
 }
 
 #[test]
@@ -471,7 +493,9 @@ fn a_beat_only_intro_after_an_idle_inputs_hum_never_stops_a_recording() {
 /// Twenty seconds of music at `rate` then its locked groove at 33 rpm, 1 % fast: the take's length in seconds, and
 /// why the recording stopped by its log.
 fn run_out_at(rate: u32) -> (f32, String) {
-    let music = vec![[0.5; 6]; 20 * rate as usize];
+    let music = (0..20 * rate as usize)
+        .map(|i| [if i % 2 == 0 { 0.5 } else { -0.5 }; 6])
+        .collect();
     let frames = [music, groove_at(rate, 10.0, 1.8 / 1.01)].concat();
 
     let (_, _, take, log) = recording_at(rate, frames, 0, &[], false, None);
@@ -483,7 +507,7 @@ fn run_out_at(rate: u32) -> (f32, String) {
 fn a_recording_at_48_khz_stops_at_its_locked_groove_as_it_comes() {
     let (seconds, why) = run_out_at(48_000);
 
-    assert_eq!(why, "stop: locked groove since 20.0 s into the take");
+    assert_eq!(why, "stop: locked groove since 20.1 s into the take");
     assert!((26.0..30.0).contains(&seconds), "{seconds}");
 }
 
@@ -491,7 +515,7 @@ fn a_recording_at_48_khz_stops_at_its_locked_groove_as_it_comes() {
 fn a_recording_at_44_1_khz_stops_at_its_locked_groove_as_it_comes() {
     let (seconds, why) = run_out_at(44_100);
 
-    assert_eq!(why, "stop: locked groove since 20.0 s into the take");
+    assert_eq!(why, "stop: locked groove since 20.1 s into the take");
     assert!((26.0..30.0).contains(&seconds), "{seconds}");
 }
 

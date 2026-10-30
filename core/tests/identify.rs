@@ -265,7 +265,7 @@ fn a_release_splits_and_names_the_sides_it_was_applied_to() {
 
     let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
 
-    assert_eq!(album.sides[0].tracks[1].start, 62 * 8000 + 4000);
+    assert_eq!(album.sides[0].tracks[1].start, 63 * 8000 - 3 * 400);
     let names: Vec<_> = album.exports().into_iter().map(|e| e.name).collect();
     assert_eq!(
         names,

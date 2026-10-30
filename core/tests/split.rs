@@ -34,7 +34,7 @@ fn gaps_between_songs_split_a_side_and_their_silence_is_trimmed_like_its_grooves
 
     let bounds = bounds_in_seconds(&levels, None);
 
-    assert_eq!(bounds, vec![(3.5, 64.5), (66.5, 157.5), (158.5, 204.5)]);
+    assert_eq!(bounds, vec![(3.85, 64.5), (66.85, 157.5), (158.85, 204.5)]);
 }
 
 fn timed_bounds_in_seconds(levels: &[Level], seconds: &[u32]) -> Vec<(f32, f32)> {
@@ -56,7 +56,7 @@ fn a_known_track_count_cuts_at_the_longest_gaps() {
 
     let bounds = bounds_in_seconds(&levels, Some(2));
 
-    assert_eq!(bounds, vec![(0.0, 60.5), (63.5, 145.0)]);
+    assert_eq!(bounds, vec![(0.0, 60.5), (63.85, 145.0)]);
 }
 
 #[test]
@@ -69,7 +69,7 @@ fn a_click_in_a_gap_does_not_split_it() {
 
     let bounds = bounds_in_seconds(&levels, None);
 
-    assert_eq!(bounds, vec![(0.0, 60.5), (62.5, 123.0)]);
+    assert_eq!(bounds, vec![(0.0, 60.5), (62.85, 123.0)]);
 }
 
 #[test]
@@ -95,7 +95,7 @@ fn track_lengths_cut_at_the_gap_where_they_end_rather_than_the_longest() {
 
     let bounds = timed_bounds_in_seconds(&levels, &[101, 105]);
 
-    assert_eq!(bounds, vec![(4.5, 105.5), (106.5, 211.5)]);
+    assert_eq!(bounds, vec![(4.85, 105.5), (106.85, 211.5)]);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn track_lengths_cut_blended_songs_at_their_quiet_dip() {
 
     let bounds = timed_bounds_in_seconds(&levels, &[121, 102]);
 
-    assert_eq!(bounds, vec![(9.5, 131.0), (131.0, 233.5)]);
+    assert_eq!(bounds, vec![(9.85, 131.0), (131.0, 233.5)]);
 }
 
 #[test]
@@ -134,10 +134,10 @@ fn track_lengths_still_match_a_side_played_two_percent_fast() {
     assert_eq!(
         bounds,
         vec![
-            (9.5, 302.5),
-            (303.5, 596.5),
-            (597.5, 890.5),
-            (891.5, 1185.5)
+            (9.85, 302.5),
+            (303.85, 596.5),
+            (597.85, 890.5),
+            (891.85, 1185.5)
         ]
     );
 }
@@ -165,8 +165,8 @@ fn tightening_leaves_out_the_silence_at_tracks_edges_and_keeps_their_cuts_and_ti
     assert_eq!(
         tightened,
         vec![
-            (3.5, 64.5, "First"),
-            (67.5, 116.0, "Second"),
+            (3.85, 64.5, "First"),
+            (67.85, 116.0, "Second"),
             (116.0, 168.0, "Third")
         ]
     );
@@ -188,4 +188,44 @@ fn a_gap_too_short_for_the_classifier_splits_even_heard_as_music() {
     let bounds = tracks(&levels, 1, levels.len() as u64, None, &[0.9; 132]);
 
     assert_eq!(bounds.len(), 2);
+}
+
+#[test]
+fn a_sleeve_length_far_off_still_cuts_at_the_gap_and_never_inside_a_song() {
+    let mut levels = side(&[
+        (5, -68.0),
+        (300, -15.0),
+        (2, -45.0),
+        (7, -70.0),
+        (400, -15.0),
+        (3, -70.0),
+        (6, -70.0),
+    ]);
+    // The needle's crackle between songs: a scratch clicking for a fifth of a second.
+    for burst in [717 * 20, 720 * 20] {
+        levels[burst..burst + 4].fill(Level {
+            rms: 0.005,
+            peak: 0.05,
+        });
+    }
+
+    let bounds = timed_bounds_in_seconds(&levels, &[288, 320, 328]);
+
+    assert_eq!(bounds, vec![(4.85, 307.5), (313.85, 714.5)]);
+}
+
+#[test]
+fn a_fade_is_followed_down_to_the_groove_noise() {
+    let levels = side(&[
+        (5, -70.0),
+        (100, -15.0),
+        (2, -40.0),
+        (2, -55.0),
+        (2, -64.0),
+        (10, -70.0),
+    ]);
+
+    let bounds = bounds_in_seconds(&levels, None);
+
+    assert_eq!(bounds, vec![(4.85, 111.5)]);
 }

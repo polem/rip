@@ -8,18 +8,24 @@ use crate::locked_groove::locked_groove;
 
 const MIN_GAP_SECONDS: usize = 1;
 const MIN_TRACK_SECONDS: usize = 30;
-/// How far from where the expected lengths put it a cut is looked for.
+/// How far from where the expected lengths put it songs blended into each other are cut.
 const SEARCH_SECONDS: usize = 8;
-/// Groove noise kept around every track's sound, so neither its attack nor its fade is clipped.
-const MARGIN_LEVELS: usize = LEVELS_PER_SECOND as usize / 2;
+/// Groove noise kept before a track's first sound: its attack whole, hardly any hiss.
+const LEAD_LEVELS: usize = 3;
+/// Kept after its last sound, once it faded into the groove noise.
+const TAIL_LEVELS: usize = LEVELS_PER_SECOND as usize / 2;
+/// How far over the side's groove noise a fade's tail or a slow attack is still heard.
+const AUDIBLE_DB: f32 = 3.0;
+/// The shortest music: a needle's crackle between songs is shorter, a song's beat steadier.
+const MIN_SOUND_SECONDS: usize = 3;
 /// Below it, nothing was playing: not the record's surface noise.
 const DIGITAL_SILENCE_DB: f32 = -90.0;
 /// The classifier's window: a shorter gap never fills one, so its probability of music cannot dip.
 const CLASSIFIED_GAP_SECONDS: usize = 3;
 
-/// The tracks of a side summarised by `levels`, a level per `window` frames, `frames` long; `count` when the
-/// sleeve says how many there are. With `music`, a probability per second, a quiet passage still heard as music is
-/// no gap between songs.
+/// The tracks of a side summarised by `levels`, a level per `window` frames, `frames` long; `count` at most when
+/// the sleeve says how many there are. With `music`, a probability per second, a quiet passage still heard as music
+/// is no gap between songs.
 pub fn tracks(
     levels: &[Level],
     window: u64,
@@ -28,33 +34,29 @@ pub fn tracks(
     music: &[f32],
 ) -> Vec<Track> {
     split(levels, window, frames, music, |_, first, last, mut gaps| {
-        if count.is_none() {
-            gaps.retain(|gap| !played(gap, music));
-        }
+        gaps.retain(|gap| !played(gap, music));
         gaps.sort_by_key(|g| std::cmp::Reverse(g.len()));
         let min_track = MIN_TRACK_SECONDS * LEVELS_PER_SECOND as usize;
         let mut cuts: Vec<Range<usize>> = Vec::new();
         for gap in gaps {
             let fits = match count {
                 Some(count) => cuts.len() + 1 < count,
-                None => {
-                    gap.len() >= MIN_GAP_SECONDS * LEVELS_PER_SECOND as usize
-                        && (cuts.iter().map(middle))
-                            .chain([first, last])
-                            .all(|c| c.abs_diff(middle(&gap)) >= min_track)
-                }
-            };
+                None => gap.len() >= MIN_GAP_SECONDS * LEVELS_PER_SECOND as usize,
+            } && (cuts.iter().map(middle))
+                .chain([first, last])
+                .all(|c| c.abs_diff(middle(&gap)) >= min_track);
             if fits {
-                cuts.push(without_silence(&gap));
+                cuts.push(gap);
             }
         }
         cuts
     })
 }
 
-/// The tracks of a side as `tracks` finds them, cut near where the lengths in `seconds` put each one's end: at the
-/// nearest gap, else, for songs blended into each other, at the quietest moment around it. A side recorded so far is
-/// cut only where it was recorded around.
+/// The tracks of a side as `tracks` finds them, the lengths in `seconds` telling which gap ends each: the one
+/// nearest where its length puts its end, past half of it and before half of the next, however wrong the sleeve.
+/// Songs blended into each other, with no gap there, are cut at the quietest moment around it once both are heard.
+/// A side recorded so far is cut only where it was recorded around.
 pub fn timed_tracks(
     levels: &[Level],
     window: u64,
@@ -62,49 +64,53 @@ pub fn timed_tracks(
     seconds: &[u32],
     music: &[f32],
 ) -> Vec<Track> {
-    split(levels, window, frames, music, |db, first, last, gaps| {
-        let per_second = LEVELS_PER_SECOND as f32;
-        let expected = seconds.iter().sum::<u32>() as f32 * per_second;
-        // A side played a little fast or slow; further off, 33 for 45 maybe, which the speed check reports.
-        let stretch = Some((last + 1 - first) as f32 / expected)
-            .filter(|s| (0.9..=1.1).contains(s))
-            .unwrap_or(1.0);
-        let reach = SEARCH_SECONDS * LEVELS_PER_SECOND as usize;
-        let mut cuts: Vec<Range<usize>> = Vec::new();
-        let mut elapsed = 0;
-        for &length in &seconds[..seconds.len().saturating_sub(1)] {
-            elapsed += length;
-            let at = first + (elapsed as f32 * per_second * stretch) as usize;
-            // Not recorded yet around where it falls: the track holds the rest.
-            if at + reach >= db.len() {
-                break;
+    split(
+        levels,
+        window,
+        frames,
+        music,
+        |db, first, last, mut gaps| {
+            gaps.retain(|gap| !played(gap, music));
+            let per_second = LEVELS_PER_SECOND as f32;
+            let expected = seconds.iter().sum::<u32>() as f32 * per_second;
+            // A side played a little fast or slow; further off, 33 for 45 maybe, which the speed check reports.
+            let stretch = Some((last + 1 - first) as f32 / expected)
+                .filter(|s| (0.9..=1.1).contains(s))
+                .unwrap_or(1.0);
+            let length = |track: usize| (seconds[track] as f32 * per_second * stretch) as usize;
+            let reach = SEARCH_SECONDS * LEVELS_PER_SECOND as usize;
+            let mut cuts: Vec<Range<usize>> = Vec::new();
+            let mut from = first;
+            for track in 0..seconds.len().saturating_sub(1) {
+                let at = from + length(track);
+                let around = from + length(track) / 2..at + length(track + 1) / 2;
+                let gap = (gaps.iter())
+                    .filter(|g| around.contains(&middle(g)))
+                    .min_by_key(|g| middle(g).abs_diff(at));
+                let cut = match gap {
+                    Some(gap) => gap.clone(),
+                    None if around.end <= last => {
+                        let quietest = (at.saturating_sub(reach).max(from + 1)
+                            ..(at + reach).min(last))
+                            .min_by(|&a, &b| {
+                                (db[a].total_cmp(&db[b])).then(a.abs_diff(at).cmp(&b.abs_diff(at)))
+                            })
+                            .unwrap_or(at);
+                        quietest..quietest
+                    }
+                    None => break,
+                };
+                from = cut.end;
+                cuts.push(cut);
             }
-            let after = cuts.last().map_or(first, |c| c.end) + 1;
-            let around = at.saturating_sub(reach).max(after)..(at + reach).min(last) + 1;
-            let gap = (gaps.iter())
-                .filter(|g| around.contains(&middle(g)))
-                .min_by_key(|g| middle(g).abs_diff(at));
-            let cut = match gap {
-                Some(gap) => without_silence(gap),
-                None => {
-                    let Some(quietest) = around.clone().min_by(|&a, &b| {
-                        db[a]
-                            .total_cmp(&db[b])
-                            .then(a.abs_diff(at).cmp(&b.abs_diff(at)))
-                    }) else {
-                        break;
-                    };
-                    quietest..quietest
-                }
-            };
-            cuts.push(cut);
-        }
-        cuts
-    })
+            cuts
+        },
+    )
 }
 
 /// The side's tracks between the cuts that `cut` picks from its levels in dB, its first and last sound and the
-/// gaps between, in order: each cut a stretch belonging to neither track. Its locked groove is no sound of it.
+/// gaps between, in order: each cut a stretch of groove noise, which the fade before it and the attack after it
+/// may reach into. Its locked groove is no sound of it.
 fn split(
     levels: &[Level],
     window: u64,
@@ -115,71 +121,133 @@ fn split(
     if levels.is_empty() {
         return Vec::new();
     }
-    // The last level's window is whole: the frames after it end the side.
-    let track = |start: usize, end: usize| Track {
-        start: start as u64 * window,
-        end: if end == levels.len() {
+    let track = |span: Range<usize>| Track {
+        start: span.start as u64 * window,
+        // The last level's window is whole: the frames after it end the side.
+        end: if span.end == levels.len() {
             frames
         } else {
-            end as u64 * window
+            span.end as u64 * window
         },
         ..Track::default()
     };
-    let db = db(levels);
-    let lead_out = locked_groove(levels, music).unwrap_or(db.len());
-    let Some((threshold, first, last)) = threshold(&db).and_then(|threshold| {
-        let sound = |&i: &usize| db[i] >= threshold;
-        let first = (0..lead_out).find(sound)?;
-        Some((threshold, first, (0..lead_out).rfind(sound)?))
+    let lead_out = locked_groove(levels, music).unwrap_or(levels.len());
+    let Some((side, first, last)) = Heard::of(levels).and_then(|side| {
+        let first = (0..lead_out).find(|&i| side.music[i])?;
+        let last = (0..lead_out).rfind(|&i| side.music[i])?;
+        Some((side, first, last))
     }) else {
-        return vec![track(0, levels.len())];
+        return vec![track(0..levels.len())];
     };
 
     let mut gaps = Vec::new();
     let mut quiet_since = None;
-    for (i, &d) in db.iter().enumerate().take(last + 1).skip(first) {
-        match (d < threshold, quiet_since) {
-            (true, None) => quiet_since = Some(i),
-            (false, Some(start)) => {
+    for i in first..=last {
+        match (side.music[i], quiet_since) {
+            (false, None) => quiet_since = Some(i),
+            (true, Some(start)) => {
                 gaps.push(start..i);
                 quiet_since = None;
             }
             _ => {}
         }
     }
-    let mut cuts = cut(&db, first, last, gaps);
+    let mut cuts = cut(&side.db, first, last, gaps);
     cuts.sort_unstable_by_key(|c| c.start);
 
-    let start = first.saturating_sub(MARGIN_LEVELS);
-    let end = (last + 1 + MARGIN_LEVELS).min(levels.len());
-    let starts = std::iter::once(start).chain(cuts.iter().map(|c| c.end));
-    let ends = cuts.iter().map(|c| c.start).chain(std::iter::once(end));
-    let mut tracks: Vec<Track> = (starts.zip(ends))
-        .map(|(start, end)| track(start, end))
+    // Each track up to the middle of the gaps around it, where its attack and its fade are looked for.
+    let bounds: Vec<usize> = std::iter::once(0)
+        .chain(cuts.iter().map(middle))
+        .chain(std::iter::once(lead_out))
         .collect();
-    tighten(levels, window, &mut tracks);
-    tracks
+    (bounds.windows(2))
+        .map(|b| track(side.heard(b[0]..b[1]).unwrap_or(b[0]..b[1])))
+        .collect()
 }
 
-/// Moves each track's start to its first sound and its end to its last, with `MARGIN_LEVELS` of groove noise
-/// kept, never past where they were: its cut and title stay.
+/// Moves each track's start to just before its first sound and its end to just after its last has faded, never
+/// past where they were: its cut and title stay.
 pub fn tighten(levels: &[Level], window: u64, tracks: &mut [Track]) {
-    let db = db(levels);
-    let Some(threshold) = threshold(&db) else {
+    let Some(side) = Heard::of(levels) else {
         return;
     };
     for track in tracks {
-        let span =
-            (track.start / window) as usize..(track.end.div_ceil(window) as usize).min(db.len());
-        let heard = |&i: &usize| db[i] >= threshold;
-        let (Some(first), Some(last)) = (span.clone().find(heard), span.clone().rfind(heard))
-        else {
-            continue;
-        };
-        track.start = track
-            .start
-            .max(first.saturating_sub(MARGIN_LEVELS) as u64 * window);
-        track.end = track.end.min((last + 1 + MARGIN_LEVELS) as u64 * window);
+        let span = (track.start / window) as usize
+            ..(track.end.div_ceil(window) as usize).min(levels.len());
+        if let Some(heard) = side.heard(span) {
+            track.start = track.start.max(heard.start as u64 * window);
+            track.end = track.end.min(heard.end as u64 * window);
+        }
+    }
+}
+
+/// What a side's levels tell of its music over its groove noise, as heard in its lead-in, its gaps and its
+/// lead-out.
+struct Heard {
+    /// The levels in dB, each the median of the five around it.
+    db: Vec<f32>,
+    /// Whether each level is music: a third of the way from the groove noise to the loud levels, in stretches of
+    /// `MIN_SOUND_SECONDS` at least, a beat's silences under `MIN_GAP_SECONDS` within them. The needle's crackle
+    /// between songs is shorter.
+    music: Vec<bool>,
+    /// A level over it is still heard: a fade's tail, a slow attack.
+    audible: f32,
+}
+
+impl Heard {
+    /// None when there is no music.
+    fn of(levels: &[Level]) -> Option<Self> {
+        let db = db(levels);
+        let mut heard: Vec<f32> = db
+            .iter()
+            .copied()
+            .filter(|&d| d > DIGITAL_SILENCE_DB)
+            .collect();
+        if heard.is_empty() {
+            return None;
+        }
+        heard.sort_by(f32::total_cmp);
+        let floor = heard[heard.len() / 50];
+        let loud = heard[heard.len() * 9 / 10];
+        let threshold = floor + ((loud - floor) / 3.0).max(6.0);
+        let quiet = heard.partition_point(|&d| d < threshold);
+        let per_second = LEVELS_PER_SECOND as usize;
+        let mut music: Vec<bool> = db.iter().map(|&d| d >= threshold).collect();
+        runs(&mut music, false, MIN_GAP_SECONDS * per_second);
+        runs(&mut music, true, MIN_SOUND_SECONDS * per_second);
+        Some(Self {
+            db,
+            music,
+            audible: heard[quiet / 2] + AUDIBLE_DB,
+        })
+    }
+
+    /// What of `span` of the side is heard: from just before its first music to just after its last faded, its
+    /// attack and its fade followed while over the groove noise. None when it holds no music.
+    fn heard(&self, span: Range<usize>) -> Option<Range<usize>> {
+        let first = span.clone().find(|&i| self.music[i])?;
+        let last = span.clone().rfind(|&i| self.music[i])?;
+        let start = (span.start..first)
+            .rfind(|&i| self.db[i] < self.audible)
+            .map_or(span.start, |i| i + 1);
+        let end = (last + 1..span.end)
+            .find(|&i| self.db[i] < self.audible)
+            .unwrap_or(span.end);
+        Some(start.saturating_sub(LEAD_LEVELS).max(span.start)..(end + TAIL_LEVELS).min(span.end))
+    }
+}
+
+/// Flips the stretches of `value` in `flags` shorter than `levels` between two of the other value.
+fn runs(flags: &mut [bool], value: bool, levels: usize) {
+    let mut i = 0;
+    while i < flags.len() {
+        let end = (i..flags.len())
+            .find(|&j| flags[j] != flags[i])
+            .unwrap_or(flags.len());
+        if flags[i] == value && end - i < levels && (value || (i > 0 && end < flags.len())) {
+            flags[i..end].fill(!value);
+        }
+        i = end;
     }
 }
 
@@ -205,28 +273,6 @@ fn played(gap: &Range<usize>, music: &[f32]) -> bool {
 
 fn middle(gap: &Range<usize>) -> usize {
     (gap.start + gap.end) / 2
-}
-
-/// The gap's silence, which belongs to neither track.
-fn without_silence(gap: &Range<usize>) -> Range<usize> {
-    (gap.start + MARGIN_LEVELS).min(middle(gap))
-        ..gap.end.saturating_sub(MARGIN_LEVELS).max(middle(gap))
-}
-
-/// A third of the way from the record's surface noise to its music: none when there is no music.
-fn threshold(db: &[f32]) -> Option<f32> {
-    let mut heard: Vec<f32> = db
-        .iter()
-        .copied()
-        .filter(|&d| d > DIGITAL_SILENCE_DB)
-        .collect();
-    if heard.is_empty() {
-        return None;
-    }
-    heard.sort_by(f32::total_cmp);
-    let floor = heard[heard.len() / 50];
-    let loud = heard[heard.len() * 9 / 10];
-    Some(floor + ((loud - floor) / 3.0).max(6.0))
 }
 
 /// Each level the median of the five around it: a click in a gap does not split it.

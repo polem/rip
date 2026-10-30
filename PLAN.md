@@ -45,17 +45,24 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   contact is a project URL.
 - **Contributions**, each confirmed by the user: fingerprints submitted to AcoustID for identified recordings; a
   release missing from MusicBrainz seeded into its release editor (Discogs data, measured durations, positions).
-- **Splitting** driven by the release's tracklist when known (track count per side), silences otherwise.
+- **Splitting** at the side's gaps, measured above 150 Hz where they sit at the groove noise (rumble fills them
+  20 dB higher): a gap is a second or more at that noise, crackles under 3 s within it, and not heard as music. The
+  release's tracklist, when known, gives the track count and its lengths tell which gap ends each track, however far
+  off the sleeve is; songs blended into each other are cut at their quietest moment only once both are heard. Each
+  track starts 0.15 s before its first sound and ends 0.5 s after its fade reaches the groove noise.
 - **While recording**, the side is split anew every 5 s of it, after the tracklist the album has by then (the
   release's, else the photos'), and its tracks named by position; each track over is analysed in the background,
   read back from the take as it is flushed. Stopping splits the whole take the same way and keeps the analyses of the
   tracks whose bounds did not move.
   Releases have any number of sides (A, B, C, D…).
-- **End of a side**: a locked groove (the same crackle every turn, 1.8 s at 33, 1.33 s at 45, quiet in between)
+- **End of a side**: a locked groove (the same crackle and groove noise every turn, 1.8 s at 33, 1.33 s at 45,
+  quiet in between; a scratch between songs clicks every turn too, but its noise differs)
   is found from the levels on every platform: after four turns it stops the recording and is lead-out, never part
   of the last track. On iOS and macOS, SoundAnalysis' built-in classifier (3 s windows a second apart) gives a
-  probability of music per second, kept with the side: it ends the recording on 20 s without music in place of
-  the −50 dBFS rule, which a lead-out's crackle can defeat, and vetoes gaps of 3 s or more still heard as music.
+  probability of music per second, kept with the side: it ends the recording on 20 s without music, twice the
+  longest gap measured between songs, and only when the level above 150 Hz stayed under −50 dBFS for them too (a
+  crackle under a second ignored): a beat the classifier misses keeps the recording on. It also vetoes gaps of 3 s
+  or more still heard as music.
   Android keeps the level rules; YAMNet on TFLite would be its equivalent.
 - **Auto-start**: an armed recording opens the input and writes nothing; the last 10 s stay in memory. When its level
   above 150 Hz (no hum, thump nor rumble) stays 12 dB over the surface noise heard for two seconds, a pop ignored, or

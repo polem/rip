@@ -34,7 +34,7 @@ fn a_locked_groove_at_33_rpm_is_the_lead_out_however_loud_its_click() {
     let tracks = tracks(&levels, 1, levels.len() as u64, None, &[]);
 
     assert_eq!(tracks.len(), 1);
-    assert_eq!(tracks[0].end, 60 * 20 + 10);
+    assert_eq!(tracks[0].end, 60 * 20);
 }
 
 #[test]
@@ -56,4 +56,27 @@ fn a_quiet_groove_heard_as_music_is_no_locked_groove() {
     let levels = [music(60), struck(30, -60.0, 1.8, level(-30.0, -20.0))].concat();
 
     assert_eq!(locked_groove(&levels, &[0.9; 90]), None);
+}
+
+#[test]
+fn a_scratch_clicking_every_turn_between_songs_is_no_locked_groove() {
+    let mut state = 0x2545_f491_u32;
+    let mut hiss = || {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        -72.0 + 4.0 * state as f32 / u32::MAX as f32
+    };
+    let gap: Vec<Level> = (0..9 * 20)
+        .map(|i| match i % 36 {
+            0 => level(-45.0, -25.0),
+            _ => {
+                let db = hiss();
+                level(db, db + 3.0)
+            }
+        })
+        .collect();
+    let levels = [music(60), gap, music(60)].concat();
+
+    assert_eq!(locked_groove(&levels, &[]), None);
 }

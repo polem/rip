@@ -1937,6 +1937,8 @@ fn ended(music: &[f32], seconds: u32, silent: Option<u32>, levels: usize) -> Opt
         return (silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND))
             .then(|| format!("stop: below {} dBFS for {seconds} s", levels::SILENCE_DB));
     }
-    levels::music_ended(&music[..music.len().min(elapsed)], seconds as usize)
-        .then(|| format!("stop: no music by the classifier for {seconds} s"))
+    // Between songs the classifier hears no music either: the groove's noise must last longer than any gap.
+    (levels::music_ended(&music[..music.len().min(elapsed)], seconds as usize)
+        && silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND))
+    .then(|| format!("stop: no music by the classifier nor the levels for {seconds} s"))
 }

@@ -139,23 +139,32 @@ pub struct Silence {
     recent: [f32; 5],
     pushed: usize,
     heard: u32,
+    /// Levels heard in a row: under a second, the needle's crackle in a silence.
+    loud: u32,
     silent: u32,
 }
 
 impl Silence {
-    /// The levels silent in a row up to `level`: none until music was heard.
+    /// The levels silent in a row up to `level`, crackles under a second within them: none until music was heard.
     pub fn push(&mut self, level: Level) -> u32 {
         self.recent[self.pushed % 5] = level.rms;
         self.pushed += 1;
         let mut sorted = self.recent;
         sorted.sort_by(f32::total_cmp);
         if 20.0 * sorted[2].max(1e-9).log10() < SILENCE_DB {
+            if self.loud < LEVELS_PER_SECOND {
+                self.silent += self.loud;
+            }
             self.silent += 1;
+            self.loud = 0;
         } else {
             self.heard += 1;
-            self.silent = 0;
+            self.loud += 1;
+            if self.loud >= LEVELS_PER_SECOND {
+                self.silent = 0;
+            }
         }
-        if self.heard >= LEVELS_PER_SECOND {
+        if self.heard >= LEVELS_PER_SECOND && self.loud == 0 {
             self.silent
         } else {
             0

@@ -1,6 +1,6 @@
 //! Finds a side's locked groove: the needle looping at its end, the same crackle every turn, quiet in between.
 
-use crate::levels::{LEVELS_PER_SECOND, Level, MUSIC, quantile};
+use crate::levels::{LEVELS_PER_SECOND, Level, MUSIC, db, quantile};
 
 /// A turn at 33⅓ and at 45 rpm, in seconds.
 const TURNS: [f32; 2] = [1.8, 4.0 / 3.0];
@@ -8,8 +8,11 @@ const TURNS: [f32; 2] = [1.8, 4.0 / 3.0];
 const SPEED_ERROR: f32 = 0.02;
 /// Turns heard before the groove is known to be locked.
 const TURNS_HEARD: f32 = 4.0;
-/// How alike a turn's crests are to the next's: 0.99 within a real locked groove, at most 0.55 within its music.
-const LIKENESS: f32 = 0.8;
+/// How alike a turn is to the next, by its crests and by its groove noise: 0.9 to 1 within a real locked groove; at
+/// most 0.55 within music, and 0.8 between songs, where a scratch across the record clicks every turn too.
+const LIKENESS: f32 = 0.9;
+/// How far over its median a level of the groove noise counts: a scratch's click every turn is no likeness of it.
+const NOISE_DB: f32 = 3.0;
 /// How far below the loudest second heard a locked groove's RMS stays: 20 dB. A loud beat a turn long is not one.
 const QUIET: f32 = 0.1;
 
@@ -56,25 +59,33 @@ impl LockedGroove {
                 return None;
             }
             // Peaks over RMS: a click stands out of the groove's hiss, a fade or a steady passage does not.
-            let crests: Vec<f32> = (window.iter())
-                .map(|l| 20.0 * (l.peak.max(1e-9) / l.rms.max(1e-9)).log10())
-                .collect();
-            // Each the loudest of its level and its neighbours': a turn of 35.6 levels, at 1 % fast, falls a level
-            // early one turn in two, and would not be alike.
-            let crests: Vec<f32> = (0..crests.len())
-                .map(|i| {
-                    crests[i.saturating_sub(1)..(i + 2).min(crests.len())]
-                        .iter()
-                        .fold(0.0, |a, &b| f32::max(a, b))
-                })
-                .collect();
+            let crests = widened(window.iter().map(|l| db(l.peak / l.rms.max(1e-9))));
+            // The groove's noise between its clicks: the same every turn when locked, another groove's otherwise.
+            let ceiling = quantile(window.iter().map(|l| db(l.rms)), 0.5) + NOISE_DB;
+            let noise = widened(window.iter().map(|l| db(l.rms).min(ceiling)));
             let lags = (turn * (1.0 - SPEED_ERROR)).floor() as usize
                 ..=(turn * (1.0 + SPEED_ERROR)).ceil() as usize;
-            let alike = lags.map(|lag| likeness(&crests[..crests.len() - lag], &crests[lag..]));
+            let alike = lags.map(|lag| {
+                let clicks = likeness(&crests[..crests.len() - lag], &crests[lag..]);
+                clicks.min(likeness(&noise[..noise.len() - lag], &noise[lag..]))
+            });
             (alike.fold(0.0, f32::max) >= LIKENESS).then_some(from + begins)
         });
         self.start
     }
+}
+
+/// Each value the greatest of the five around it: a turn of 35.6 levels, at 1 % fast, falls a level early one turn in
+/// two, and would not be alike.
+fn widened(values: impl Iterator<Item = f32>) -> Vec<f32> {
+    let values: Vec<f32> = values.collect();
+    (0..values.len())
+        .map(|i| {
+            values[i.saturating_sub(2)..(i + 3).min(values.len())]
+                .iter()
+                .fold(f32::MIN, |a, &b| a.max(b))
+        })
+        .collect()
 }
 
 /// Where the locked groove of the side summarised by `levels` began, if it has one.
