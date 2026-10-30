@@ -94,7 +94,7 @@ pub fn overview(levels: &[Level], buckets: usize) -> Vec<f32> {
 
 /// Below it a level is silence: a lead-out groove's noise, never music. Fixed, as the side's own threshold needs
 /// the whole side: a noisy pressing or a faint input then keeps recording rather than stopping short.
-const SILENCE_DB: f32 = -50.0;
+pub const SILENCE_DB: f32 = -50.0;
 
 /// How long a recording has been silent since music was heard: a second of it, so that a needle drop is not.
 #[derive(Default)]

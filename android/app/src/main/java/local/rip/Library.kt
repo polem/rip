@@ -53,6 +53,9 @@ class Library(private val context: Context) {
     /** Seconds of silence after music that end a recording, 0 for never. */
     var stopAfterSilence by mutableStateOf(settings.getInt(STOP_AFTER_SILENCE, 20))
         private set
+    /** Recordings wait for the record to start. */
+    var autoStart by mutableStateOf(settings.getBoolean(AUTO_START, false))
+        private set
     /** The rate recordings are asked at, 0 for the input's best up to 96 kHz. */
     var sampleRate by mutableStateOf(settings.getInt(SAMPLE_RATE, 48_000))
         private set
@@ -83,6 +86,13 @@ class Library(private val context: Context) {
         ripper.setMonitor(listen)
         ripper.setStopAfterSilence(stopAfterSilence.toUInt())
         ripper.setSampleRate(sampleRate.toUInt())
+        ripper.setAutoStart(autoStart)
+    }
+
+    fun startAutomatically(on: Boolean) {
+        settings.edit().putBoolean(AUTO_START, on).apply()
+        autoStart = on
+        ripper.setAutoStart(on)
     }
 
     fun recordAt(hz: Int) {
@@ -275,6 +285,7 @@ private const val CLEAN_NAMES = "cleanNames"
 private const val LISTEN = "listen"
 private const val STOP_AFTER_SILENCE = "stopAfterSilence"
 private const val SAMPLE_RATE = "sampleRate"
+private const val AUTO_START = "autoStart"
 private const val EXPORTS = "exports"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())

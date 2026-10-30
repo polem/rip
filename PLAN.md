@@ -14,7 +14,8 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 | Android | Jetpack Compose | UniFFI (Kotlin) | cpal / AAudio | Rust (FLAC, ALAC) |
 
 - `core` — albums, sides, tracks, silence splitting, the recording use case; ports `Capture` and `Store`.
-- `adapters/capture-cpal` — `Capture` on the system's inputs, at the device's own rate (≤ 96 kHz), never resampled.
+- `adapters/capture-cpal` — `Capture` on the system's inputs, at the rate chosen in Settings (48 kHz by default, or
+  the device's best ≤ 96 kHz), else the nearest the device has, never resampled.
   `Playback` on its output, at the take's rate when the device plays it, else converted linearly for listening.
 - `adapters/files` — `Store`: `album.json`, 24-bit WAV takes flushed every second, their levels, FLAC export.
 - `hosts/ffi` — the ripper through UniFFI.
@@ -43,6 +44,9 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   probability of music per second, kept with the side: it ends the recording on 20 s without music in place of
   the −50 dBFS rule, which a lead-out's crackle can defeat, and vetoes gaps of 3 s or more still heard as music.
   Android keeps the level rules; YAMNet on TFLite would be its equivalent.
+- **Auto-start**: an armed recording opens the input and writes nothing; the last 10 s stay in memory. When the level
+  stays above −50 dBFS for half a second, or the classifier hears music, the take starts with them at its head: with
+  the end-of-side rules, a side records hands-free.
 - **Sound**: declick, rumble high-pass (~20 Hz), DC removal, peak normalisation to −1 dBFS, then a "colour"
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.

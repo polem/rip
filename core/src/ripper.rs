@@ -2,7 +2,7 @@
 //! them.
 
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -13,7 +13,7 @@ use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
-use crate::levels::{self, LEVELS_PER_SECOND, Meter, Silence};
+use crate::levels::{self, LEVELS_PER_SECOND, Level, MUSIC, Meter, Silence};
 use crate::locked_groove::LockedGroove;
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
@@ -50,6 +50,8 @@ const DETAILED: usize = 3;
 const ANALYSIS_RATE: u32 = 16_000;
 /// How much sound waits for the host's classifier at most.
 const ANALYSIS_SECONDS: usize = 10;
+/// What an armed recording keeps of what it heard before the record started.
+const PRE_ROLL_SECONDS: usize = 10;
 /// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
 const MUSIC_LAG_SECONDS: usize = 10;
 
@@ -74,6 +76,8 @@ pub struct Ripper {
     stop_after_silence: AtomicU32,
     /// The rate recordings are asked at, 0 for the input's best.
     sample_rate: AtomicU32,
+    /// Whether a recording waits for the record to start.
+    auto_start: AtomicBool,
     /// Whether names read off the photos are cleaned, as `names::clean` does.
     clean_names: AtomicBool,
 }
@@ -82,6 +86,8 @@ pub struct Ripper {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Status {
     pub recording: bool,
+    /// Waiting for the record to start: the meters run, nothing is written yet.
+    pub armed: bool,
     pub rate: u32,
     pub frames: u64,
     /// Each channel's peak in dBFS, held and falling back as meters do.
@@ -123,6 +129,8 @@ struct Shared {
     /// Frames written when the peak last reached `QUIET_PEAK`.
     loud: AtomicU64,
     stop_reason: OnceLock<StopReason>,
+    /// Waiting for the record to start.
+    armed: AtomicBool,
     glitches: Arc<Glitches>,
     /// What the host's classifier has yet to take.
     analysis: Mutex<Analysis>,
@@ -213,6 +221,7 @@ impl Ripper {
             monitor: Arc::default(),
             stop_after_silence: AtomicU32::new(20),
             sample_rate: AtomicU32::new(48_000),
+            auto_start: AtomicBool::new(false),
             clean_names: AtomicBool::new(true),
         })
     }
@@ -231,6 +240,13 @@ impl Ripper {
     /// the nearest it has, which `Status` gives.
     pub fn set_sample_rate(&self, hz: u32) {
         self.sample_rate.store(hz, Ordering::Relaxed);
+    }
+
+    /// Whether the next recording waits for the record to start: its input open, nothing is written until the level
+    /// stays above the surface noise for half a second, or the host's classifier hears music; the take then starts
+    /// with the `PRE_ROLL_SECONDS` before.
+    pub fn set_auto_start(&self, on: bool) {
+        self.auto_start.store(on, Ordering::Relaxed);
     }
 
     /// Whether the names photos are read with are cleaned before they fill the album.
@@ -486,7 +502,7 @@ impl Ripper {
             let _ = ended.writer.join();
         }
         ensure!(recording.is_none(), "already recording");
-        let mut record = self.store.album(album)?;
+        let record = self.store.album(album)?;
         let file = (0..SIDES)
             .map(|i| format!("side-{}.wav", side_name(i).to_lowercase()))
             .find(|f| record.sides.iter().all(|s| s.file != *f))
@@ -503,24 +519,22 @@ impl Ripper {
             Arc::clone(&self.monitor),
             Arc::clone(&shared.glitches),
         )?;
-        let take = self.store.record(album, &file, opened.rate)?;
-        // Kept in the album from the start: should the app be killed, the take is found again.
-        record.sides.push(Side {
-            file: file.clone(),
-            rate: opened.rate,
-            frames: 0,
-            tracks: Vec::new(),
-            speed: None,
-            music: Vec::new(),
-        });
-        self.store.save(&record)?;
         let factor = (opened.rate / ANALYSIS_RATE).max(1);
         shared.analysis.lock().unwrap().rate = opened.rate / factor;
+        let state = match self.auto_start.load(Ordering::Relaxed) {
+            true => State::Armed(Armed::new(opened.rate)),
+            false => {
+                let take = begin(self.store.as_ref(), album, &file, opened.rate)?;
+                State::Recording(Recorded::new(take, opened.rate, 0))
+            }
+        };
+        shared
+            .armed
+            .store(matches!(state, State::Armed(_)), Ordering::Release);
         let writer = Writer {
             stream: Some(opened.stream),
             frames: consumer,
-            take,
-            meter: Meter::new(opened.rate),
+            state,
             store: Arc::clone(&self.store),
             album: album.to_string(),
             file,
@@ -566,6 +580,7 @@ impl Ripper {
             // Its writer ends early only on an error, which `stop` returns, or on its silence.
             recording: !r.writer.is_finished(),
             stop_reason: r.shared.stop_reason.get().copied(),
+            armed: r.shared.armed.load(Ordering::Acquire),
             rate: r.rate,
             frames,
             left_db,
@@ -1155,12 +1170,12 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Vec<i16> {
         .collect()
 }
 
-/// Writes the take as the callback captures it, until stopped or failing, then saves its side.
+/// Writes the take as the callback captures it, until stopped or failing, then saves its side; armed, it first waits
+/// for the record to start.
 struct Writer {
     stream: Option<Box<dyn Any + Send>>,
     frames: Consumer<[f32; 2]>,
-    take: Box<dyn TakeWriter>,
-    meter: Meter,
+    state: State,
     store: Arc<dyn Store>,
     album: String,
     file: String,
@@ -1171,12 +1186,13 @@ struct Writer {
     shared: Arc<Shared>,
 }
 
+enum State {
+    Armed(Armed),
+    Recording(Recorded),
+}
+
 impl Writer {
     fn run(mut self) -> Result<Album> {
-        let mut levels = Vec::new();
-        let mut silence = Silence::default();
-        let mut groove = LockedGroove::default();
-        let mut taken = 0;
         let mut flushed = Instant::now();
         let window = levels::window(self.rate) as usize;
         let written = (|| -> Result<()> {
@@ -1191,31 +1207,36 @@ impl Writer {
                     let (first, second) = chunk.as_slices();
                     // A level at a time: a recording stopping on silence ends right at it.
                     for part in first.chunks(window).chain(second.chunks(window)) {
-                        let from = levels.len();
-                        self.meter.push(part, &mut levels);
-                        self.take.write(part, &levels[from..])?;
                         self.mono.push(part, &self.shared.analysis);
-                        let peaks = self.meter.take_peaks();
-                        for (peak, loudest) in self.shared.peaks.iter().zip(peaks) {
-                            peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
-                        }
-                        taken += part.len() as u64;
-                        if peaks.into_iter().any(|p| p >= QUIET_PEAK) {
-                            self.shared.loud.store(taken, Ordering::Relaxed);
-                        }
-                        // Released after `loud`: a status reading these frames reads it as of them.
-                        self.shared.frames.store(taken, Ordering::Release);
-                        let silent = levels[from..].iter().map(|&l| silence.push(l)).max();
-                        let music = self.shared.music.lock().unwrap();
-                        let locked = (from + 1..=levels.len())
-                            .any(|n| groove.push(&levels[..n], &music).is_some());
-                        let reason = match locked {
-                            true => Some(StopReason::LockedGroove),
-                            false => ended(&music, self.stop_after_silence, silent, levels.len())
-                                .then_some(StopReason::Silence),
+                        let reason = match &mut self.state {
+                            State::Recording(recorded) => {
+                                recorded.write(part, &self.shared, self.stop_after_silence)?
+                            }
+                            State::Armed(armed) => {
+                                let Some(head) = armed.push(part, &self.shared) else {
+                                    continue;
+                                };
+                                let preroll = std::mem::take(&mut armed.preroll);
+                                let take =
+                                    begin(self.store.as_ref(), &self.album, &self.file, self.rate)?;
+                                let mut recorded = Recorded::new(take, self.rate, head);
+                                self.shared.armed.store(false, Ordering::Release);
+                                let (a, b) = preroll.as_slices();
+                                let reason = (a.chunks(window).chain(b.chunks(window)))
+                                    .find_map(|part| {
+                                        (recorded.write(
+                                            part,
+                                            &self.shared,
+                                            self.stop_after_silence,
+                                        ))
+                                        .transpose()
+                                    })
+                                    .transpose()?;
+                                self.state = State::Recording(recorded);
+                                reason
+                            }
                         };
-                        drop(music);
-                        if let Some(reason) = reason.filter(|_| self.stop_after_silence > 0) {
+                        if let Some(reason) = reason {
                             let _ = self.shared.stop_reason.set(reason);
                             return Ok(());
                         }
@@ -1226,7 +1247,9 @@ impl Writer {
                     return Ok(());
                 }
                 if flushed.elapsed() >= FLUSH_EVERY {
-                    self.take.flush()?;
+                    if let State::Recording(recorded) = &mut self.state {
+                        recorded.take.flush()?;
+                    }
                     flushed = Instant::now();
                 }
                 if available == 0 {
@@ -1235,18 +1258,23 @@ impl Writer {
             }
         })();
         self.stream = None;
-        let finished = self.take.finish();
-        let frames = self.shared.frames.load(Ordering::Relaxed);
+        let State::Recording(recorded) = self.state else {
+            // Stopped before the record started: no side was made of it.
+            written?;
+            return self.store.album(&self.album);
+        };
+        let finished = recorded.take.finish();
         let mut album = self.store.album(&self.album)?;
         let side = (album.sides.iter_mut())
             .find(|s| s.file == self.file)
             .context("the side was deleted")?;
-        side.frames = frames;
-        side.music = std::mem::take(&mut self.shared.music.lock().unwrap());
+        side.frames = recorded.taken;
+        let mut music = std::mem::take(&mut *self.shared.music.lock().unwrap());
+        side.music = music.split_off(recorded.head.min(music.len()));
         side.tracks = split::tracks(
-            &levels,
+            &recorded.levels,
             levels::window(self.rate),
-            frames,
+            side.frames,
             None,
             &side.music,
         );
@@ -1255,6 +1283,140 @@ impl Writer {
             .and(finished)
             .context("the side is kept up to the failure")?;
         Ok(album)
+    }
+}
+
+/// Makes the take of `album`'s new side `file`, which is kept in the album from the start: should the app be killed,
+/// the take is found again.
+fn begin(store: &dyn Store, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>> {
+    let take = store.record(album, file, rate)?;
+    let mut record = store.album(album)?;
+    record.sides.push(Side {
+        file: file.to_string(),
+        rate,
+        frames: 0,
+        tracks: Vec::new(),
+        speed: None,
+        music: Vec::new(),
+    });
+    store.save(&record)?;
+    Ok(take)
+}
+
+/// Turns `part` into levels, and hands each channel's peak to the meters.
+fn measure(
+    meter: &mut Meter,
+    part: &[[f32; 2]],
+    levels: &mut Vec<Level>,
+    shared: &Shared,
+) -> [f32; 2] {
+    meter.push(part, levels);
+    let peaks = meter.take_peaks();
+    for (peak, loudest) in shared.peaks.iter().zip(peaks) {
+        peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
+    }
+    peaks
+}
+
+/// Waits for the record to start, keeping what the input heard last from a whole second of it.
+struct Armed {
+    rate: u32,
+    meter: Meter,
+    /// `PRE_ROLL_SECONDS` to a second more.
+    preroll: VecDeque<[f32; 2]>,
+    /// The input's second the pre-roll starts on.
+    second: usize,
+    /// Levels above the surface noise in a row.
+    loud: u32,
+}
+
+impl Armed {
+    fn new(rate: u32) -> Self {
+        Self {
+            rate,
+            meter: Meter::new(rate),
+            preroll: VecDeque::new(),
+            second: 0,
+            loud: 0,
+        }
+    }
+
+    /// Hears `part`: once the record started, the input's second its pre-roll starts on.
+    fn push(&mut self, part: &[[f32; 2]], shared: &Shared) -> Option<usize> {
+        let second = self.rate as usize;
+        self.preroll.extend(part);
+        while self.preroll.len() >= (PRE_ROLL_SECONDS + 1) * second {
+            self.preroll.drain(..second);
+            self.second += 1;
+        }
+        let mut heard = Vec::new();
+        measure(&mut self.meter, part, &mut heard, shared);
+        for level in heard {
+            let above = 20.0 * level.rms.max(1e-9).log10() >= levels::SILENCE_DB;
+            self.loud = if above { self.loud + 1 } else { 0 };
+        }
+        let music = shared.music.lock().unwrap();
+        let started =
+            self.loud >= LEVELS_PER_SECOND / 2 || music.last().is_some_and(|&p| p >= MUSIC);
+        started.then_some(self.second)
+    }
+}
+
+/// A take as it is written, and what its levels tell of its end.
+struct Recorded {
+    take: Box<dyn TakeWriter>,
+    meter: Meter,
+    levels: Vec<Level>,
+    silence: Silence,
+    groove: LockedGroove,
+    taken: u64,
+    /// The input's second the take starts on: the classifier's probabilities count from the input's opening.
+    head: usize,
+}
+
+impl Recorded {
+    fn new(take: Box<dyn TakeWriter>, rate: u32, head: usize) -> Self {
+        Self {
+            take,
+            meter: Meter::new(rate),
+            levels: Vec::new(),
+            silence: Silence::default(),
+            groove: LockedGroove::default(),
+            taken: 0,
+            head,
+        }
+    }
+
+    /// Writes `part`, a level's frames at most: why the recording ends right after it, when it does.
+    fn write(
+        &mut self,
+        part: &[[f32; 2]],
+        shared: &Shared,
+        stop_after_silence: u32,
+    ) -> Result<Option<StopReason>> {
+        let from = self.levels.len();
+        let peaks = measure(&mut self.meter, part, &mut self.levels, shared);
+        self.take.write(part, &self.levels[from..])?;
+        self.taken += part.len() as u64;
+        if peaks.into_iter().any(|p| p >= QUIET_PEAK) {
+            shared.loud.store(self.taken, Ordering::Relaxed);
+        }
+        // Released after `loud`: a status reading these frames reads it as of them.
+        shared.frames.store(self.taken, Ordering::Release);
+        let silent = self.levels[from..]
+            .iter()
+            .map(|&l| self.silence.push(l))
+            .max();
+        let music = shared.music.lock().unwrap();
+        let music = &music[self.head.min(music.len())..];
+        let locked = (from + 1..=self.levels.len())
+            .any(|n| self.groove.push(&self.levels[..n], music).is_some());
+        let reason = match locked {
+            true => Some(StopReason::LockedGroove),
+            false => ended(music, stop_after_silence, silent, self.levels.len())
+                .then_some(StopReason::Silence),
+        };
+        Ok(reason.filter(|_| stop_after_silence > 0))
     }
 }
 

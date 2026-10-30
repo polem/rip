@@ -44,6 +44,13 @@ import Observation
             ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
         }
     }
+    /// Recordings wait for the record to start.
+    var autoStart = UserDefaults.standard.bool(forKey: "autoStart") {
+        didSet {
+            UserDefaults.standard.set(autoStart, forKey: "autoStart")
+            ripper.setAutoStart(on: autoStart)
+        }
+    }
     /// The rate recordings are asked at, 0 for the input's best up to 96 kHz.
     var sampleRate = UserDefaults.standard.object(forKey: "sampleRate") as? Int ?? 48_000 {
         didSet {
@@ -98,6 +105,7 @@ import Observation
         ripper.setMonitor(on: listen)
         ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
         ripper.setSampleRate(hz: UInt32(sampleRate))
+        ripper.setAutoStart(on: autoStart)
     }
 
     func isChosen(_ folder: Folder) -> Bool { UserDefaults.standard.data(forKey: folder.rawValue) != nil }

@@ -366,7 +366,13 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             Switch(library.listen, library::listenWhileRecording)
         }
         Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-        status?.let {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Auto-start", Modifier.weight(1f))
+            Switch(library.autoStart, library::startAutomatically, enabled = !recording)
+        }
+        Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        if (status?.armed == true) Text("Waiting for the record…")
+        status?.takeIf { !it.armed }?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
             if (library.sampleRate != 0 && it.rate != library.sampleRate.toUInt()) {
                 Text("The input has no ${library.sampleRate} Hz: recording at its nearest, ${it.rate} Hz", color = MaterialTheme.colorScheme.onSurfaceVariant)

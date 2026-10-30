@@ -140,6 +140,18 @@ fn record_classified(
     music: &[f32],
 ) -> (Status, Album, Vec<[f32; 2]>) {
     let count = frames.len() as u64;
+    recording(frames, pair, music, false, count)
+}
+
+/// Records `frames` as `record_classified` does, waiting for the record to start when `auto_start`, until `count`
+/// frames are written.
+fn recording(
+    frames: Vec<[f32; 6]>,
+    pair: usize,
+    music: &[f32],
+    auto_start: bool,
+    count: u64,
+) -> (Status, Album, Vec<[f32; 2]>) {
     let store = Arc::new(Memory::default());
     let playing = Arc::new(AtomicBool::new(false));
     let interface = Interface {
@@ -147,6 +159,7 @@ fn record_classified(
         playing: Arc::clone(&playing),
     };
     let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
+    ripper.set_auto_start(auto_start);
     ripper.start("1", None, pair).unwrap();
     for (second, &probability) in music.iter().enumerate() {
         ripper.push_music(second as f64 + 0.5, probability);
@@ -271,4 +284,19 @@ fn a_classified_recording_keeps_on_through_a_silent_passage_heard_as_music() {
 
     assert_eq!(status.stop_reason, None);
     assert_eq!(take.len(), 80_000);
+}
+
+#[test]
+fn an_armed_recording_starts_at_the_needle_drop_with_the_ten_seconds_before() {
+    let before = groove(30.3);
+    let frames = [before.clone(), held(40.0, 0.5)].concat();
+
+    let (_, album, take) = recording(frames, 0, &[], true, 50_300);
+
+    assert_eq!(take[..10_300], stereo_of(&before[20_000..]));
+    assert_eq!(album.sides[0].tracks[0].start, 9_800);
+}
+
+fn stereo_of(frames: &[[f32; 6]]) -> Vec<[f32; 2]> {
+    frames.iter().map(|f| stereo(f, 0)).collect()
 }

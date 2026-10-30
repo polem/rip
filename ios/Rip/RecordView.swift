@@ -45,7 +45,14 @@ struct RecordView: View {
                 } footer: {
                     Text("Plays the input in wired or USB headphones while recording.")
                 }
-                if let status {
+                Section {
+                    Toggle("Auto-start", isOn: $library.autoStart).disabled(recording)
+                } footer: {
+                    Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.")
+                }
+                if let status, status.armed {
+                    Label("Waiting for the record…", systemImage: "hourglass")
+                } else if let status {
                     LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
                     LabeledContent("Rate", value: "\(status.rate) Hz · 24-bit")
                     if library.sampleRate != 0, status.rate != UInt32(library.sampleRate) {

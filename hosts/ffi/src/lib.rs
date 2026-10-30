@@ -197,6 +197,7 @@ pub struct Input {
 #[uniffi::remote(Record)]
 pub struct Status {
     pub recording: bool,
+    pub armed: bool,
     pub rate: u32,
     pub frames: u64,
     pub left_db: f32,
@@ -485,6 +486,11 @@ impl Ripper {
     /// Plays the recording's input on the output, for headphones: on iOS, under a `.playAndRecord` session.
     pub fn set_monitor(&self, on: bool) {
         self.ripper.set_monitor(on);
+    }
+
+    /// Whether the next recording waits for the record to start, the 10 s before it kept at the head of the take.
+    pub fn set_auto_start(&self, on: bool) {
+        self.ripper.set_auto_start(on);
     }
 
     /// The rate the next recording is asked at, 0 for the input's best up to 96 kHz; `Status` gives the one used.
