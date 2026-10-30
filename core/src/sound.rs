@@ -288,6 +288,9 @@ struct Declicker {
     decided: usize,
     coefficients: [[f32; ORDER]; 2],
     mean: [f32; 2],
+    /// Per channel, the first frame decided whose prediction reads no repaired frame: judged against a repair, its
+    /// edge looks like a click, and repairs of repairs grow without bound.
+    clear: [usize; 2],
     clicks: usize,
 }
 
@@ -303,6 +306,7 @@ impl Declicker {
             decided: 0,
             coefficients: [[0.0; ORDER]; 2],
             mean: [0.0; 2],
+            clear: [context.max(ORDER); 2],
             clicks: 0,
         }
     }
@@ -348,15 +352,15 @@ impl Declicker {
         let n = self.next;
         let base = self.mean[c].max(FLOOR);
         let mut residual = self.residual(c, n).abs();
-        if self.decided >= self.context && residual > ONSET * base {
+        if self.decided >= self.clear[c] && residual > ONSET * base {
             let end = (n..n + self.gap)
                 .rev()
                 .find(|&i| self.residual(c, i).abs() > END * base)
                 .unwrap_or(n);
             let after = end + 1 + ORDER..end + 1 + ORDER + self.gap;
             let settled = after.map(|i| self.residual(c, i).abs()).sum::<f32>() / self.gap as f32;
-            if settled < SETTLED * base {
-                self.repair(c, n, end);
+            if settled < SETTLED * base && self.repair(c, n, end) {
+                self.clear[c] = self.decided + end + 1 + ORDER - n;
                 self.clicks += 1;
                 residual = self.residual(c, n).abs();
             }
@@ -369,8 +373,9 @@ impl Declicker {
         self.frames[i][c] - past.sum::<f32>()
     }
 
-    /// Fills frames `from..=to` by predicting forward from before them and backward from after, cross-faded.
-    fn repair(&mut self, c: usize, from: usize, to: usize) {
+    /// Fills frames `from..=to` by predicting forward from before them and backward from after, cross-faded, unless
+    /// the fill would be louder than the click: a worse guess than the click itself.
+    fn repair(&mut self, c: usize, from: usize, to: usize) -> bool {
         let a = self.coefficients[c];
         let mut forward = Vec::with_capacity(to + 1 - from);
         for i in from..=to {
@@ -389,10 +394,22 @@ impl Declicker {
             backward[i - from] = (1..=ORDER).map(|k| a[k - 1] * future(k)).sum::<f32>();
         }
         let length = (to + 2 - from) as f32;
-        for (i, (f, b)) in forward.into_iter().zip(backward).enumerate() {
-            let w = (i + 1) as f32 / length;
-            self.frames[from + i][c] = (1.0 - w) * f + w * b;
+        let fill: Vec<f32> = (forward.into_iter().zip(backward).enumerate())
+            .map(|(i, (f, b))| {
+                let w = (i + 1) as f32 / length;
+                (1.0 - w) * f + w * b
+            })
+            .collect();
+        let peak =
+            |samples: &mut dyn Iterator<Item = f32>| samples.fold(0f32, |p, x| p.max(x.abs()));
+        if peak(&mut fill.iter().copied()) > peak(&mut self.frames[from..=to].iter().map(|f| f[c]))
+        {
+            return false;
         }
+        for (frame, x) in self.frames[from..=to].iter_mut().zip(fill) {
+            frame[c] = x;
+        }
+        true
     }
 
     /// The predictor of the last `context` decided frames, by Levinson-Durbin on their autocorrelation.

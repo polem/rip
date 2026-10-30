@@ -140,6 +140,25 @@ fn a_click_in_a_sine_is_repaired() {
 }
 
 #[test]
+fn clicks_in_a_low_tone_are_each_repaired_once_and_never_louder() {
+    let mut clicked = sine(400.0, 0.2, 2.0);
+    for frame in clicked.iter_mut().skip(2205).step_by(4410) {
+        frame[0] += 0.3;
+        frame[1] += 0.3;
+    }
+    let declick = Sound {
+        declick: true,
+        ..NOTHING
+    };
+
+    let (out, clicks) = process(&declick, &clicked);
+
+    assert_eq!(clicks, 40);
+    let peak = (out.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    assert!(peak < 0.21, "peak {peak}");
+}
+
+#[test]
 fn a_drum_hit_is_left_untouched() {
     let mut state = 0x9e37_79b9_u32;
     let mut drum = sine(200.0, 0.2, 1.0);
