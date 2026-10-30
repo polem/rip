@@ -36,6 +36,14 @@ pub struct Candidate {
     /// As the catalogue words it, e.g. `Vinyl, 12", 33 ⅓ RPM`.
     pub format: String,
     pub thumbnail: Option<String>,
+    /// Empty until known: Discogs' searches leave it out, its releases have it.
+    pub barcode: String,
+    /// The matrix and runout etchings the catalogue lists, once its release is fetched.
+    pub runouts: Vec<String>,
+    /// How well it matches the album, as `pressing::rank` scores it: 0 until ranked.
+    pub score: u32,
+    /// What it shares with the album: `catalogue number and runout match`.
+    pub reason: String,
 }
 
 /// A pressing, whole.
@@ -49,6 +57,8 @@ pub struct Release {
     pub label: String,
     pub catalogue_number: String,
     pub barcode: String,
+    /// The matrix and runout etchings.
+    pub runouts: Vec<String>,
     pub country: String,
     /// Discs in the set: two for a double album.
     pub discs: u32,

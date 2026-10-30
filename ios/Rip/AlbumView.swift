@@ -39,6 +39,7 @@ struct AlbumView: View {
                 DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
                 DetailField(album: album, field: .barcode, name: "Barcode")
                 SleevePhotos(id: id) { if !library.sources.isEmpty { search() } }
+                RunoutPhoto(album: album)
                 if !library.sources.isEmpty {
                     Button(searching ? "Searching…" : "Search releases", systemImage: "magnifyingglass") { search() }
                         .disabled(searching)

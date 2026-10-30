@@ -24,6 +24,11 @@
       "value": "5012394144777"
     },
     {
+      "type": "Matrix / Runout",
+      "value": "PB 41447 A-1",
+      "description": "Side A"
+    },
+    {
       "type": "Label Code",
       "value": "LC 0316"
     },

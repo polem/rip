@@ -44,6 +44,7 @@ pub struct Album {
     pub typed: Vec<Field>,
     pub photos: Vec<Photo>,
     pub reading: Reading,
+    pub runout: Vec<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -206,6 +207,10 @@ pub struct Candidate {
     pub country: String,
     pub format: String,
     pub thumbnail: Option<String>,
+    pub barcode: String,
+    pub runouts: Vec<String>,
+    pub score: u32,
+    pub reason: String,
 }
 
 /// A Discogs request token, and the page where the user authorises it.
@@ -358,6 +363,14 @@ impl Ripper {
     }
 
     /// Blocks: call it off the main thread.
+    pub fn apply_runout(&self, album: String, photo: Photo) -> Result<Album> {
+        Ok(self.ripper.apply_runout(&album, photo)?)
+    }
+
+    pub fn clear_runout(&self, album: String) -> Result<Album> {
+        Ok(self.ripper.clear_runout(&album)?)
+    }
+
     pub fn search_album(&self, album: String) -> Result<Vec<Candidate>> {
         Ok(self.ripper.search_album(&album)?)
     }

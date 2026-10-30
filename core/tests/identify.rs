@@ -158,6 +158,10 @@ fn candidate(id: &str) -> Candidate {
         country: String::new(),
         format: String::new(),
         thumbnail: None,
+        barcode: String::new(),
+        runouts: Vec::new(),
+        score: 0,
+        reason: String::new(),
     }
 }
 

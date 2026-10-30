@@ -1,3 +1,4 @@
+import FoundationModels
 import PhotosUI
 import SwiftUI
 import Vision
@@ -74,10 +75,61 @@ struct SleevePhotos: View {
     }
 }
 
+/// A photo of the run-out groove read into the album's runout, which ranks the releases found, and the lines read.
+struct RunoutPhoto: View {
+    @Environment(Library.self) private var library
+    let album: Album
+    @State private var picked: PhotosPickerItem?
+    @State private var camera = false
+    @State private var reading = false
+
+    var body: some View {
+        if !album.runout.isEmpty {
+            LabeledContent("Runout") {
+                Text(album.runout.joined(separator: "\n")).font(.caption.monospaced()).multilineTextAlignment(.trailing)
+            }
+            .swipeActions { Button("Clear", role: .destructive) { library.change { try $0.clearRunout(album: album.id) } } }
+        }
+        PhotosPicker(selection: $picked, matching: .images) {
+            Label(reading ? "Reading…" : "Read the runout", systemImage: "circle.dashed")
+        }
+        .disabled(reading)
+        .onChange(of: picked) {
+            if let item = picked { add { try await item.loadTransferable(type: Data.self) } }
+            picked = nil
+        }
+        #if os(iOS)
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            Button("Photograph the runout", systemImage: "camera") { camera = true }
+                .sheet(isPresented: $camera) {
+                    Camera { jpeg in add { jpeg } }.ignoresSafeArea()
+                }
+        }
+        #endif
+    }
+
+    private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
+        reading = true
+        Task { [id = album.id] in
+            do {
+                if let photo = try await photo() {
+                    // Etchings are codes, which language correction turns into words.
+                    let recognised = try await Task.detached { try recognise(photo, correcting: false) }.value
+                    library.change { try $0.applyRunout(album: id, photo: recognised) }
+                }
+            } catch {
+                library.error = "\(error)"
+            }
+            reading = false
+        }
+    }
+}
+
 /// The photo's text, line by line with each one's height, and its EAN and UPC barcodes.
-private func recognise(_ photo: Data) throws -> Photo {
+private func recognise(_ photo: Data, correcting: Bool = true) throws -> Photo {
     let text = VNRecognizeTextRequest()
     text.recognitionLevel = .accurate
+    text.usesLanguageCorrection = correcting
     let barcodes = VNDetectBarcodesRequest()
     barcodes.symbologies = [.ean13, .upce]
     // Vision reads pixels as stored: a phone's photo is stored sideways, its EXIF orientation saying so.
@@ -115,13 +167,15 @@ struct SoundMatchView: View {
     }
 }
 
-/// Releases found: picking one names the album and its tracks after it.
+/// Releases found, best match first: picking one names the album and its tracks after it.
 struct CandidatesSection: View {
     @Environment(Library.self) private var library
     let id: String
     let candidates: [Candidate]
     let applied: () -> Void
     @State private var applying = false
+    /// The best match's reason, as the on-device language model words it.
+    @State private var bestReason: String?
 
     var body: some View {
         Section(applying ? "Applying…" : "Releases") {
@@ -129,14 +183,20 @@ struct CandidatesSection: View {
                 Text("Nothing found").foregroundStyle(.secondary)
             }
             ForEach(candidates, id: \.self) { candidate in
-                Button { apply(candidate) } label: { row(candidate) }
+                let best = candidate == candidates.first && candidate.score > 0
+                Button { apply(candidate) } label: { row(candidate, best: best) }
                     .tint(.primary)
                     .disabled(applying)
+                    .listRowBackground(best ? Color.accentColor.opacity(0.12) : nil)
             }
+        }
+        .task(id: candidates.first) {
+            guard let best = candidates.first, best.score > 0, let album = library.album(id) else { return }
+            bestReason = try? await modelReason(album: album, candidate: best)
         }
     }
 
-    private func row(_ candidate: Candidate) -> some View {
+    private func row(_ candidate: Candidate, best: Bool) -> some View {
         HStack {
             AsyncImage(url: candidate.thumbnail.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() } placeholder: {
                 Color.secondary.opacity(0.2)
@@ -147,10 +207,16 @@ struct CandidatesSection: View {
                 Text("\(candidate.artist) – \(candidate.title)").font(.headline)
                 Group {
                     Text([candidate.year, candidate.label, candidate.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " · "))
-                    Text([candidate.format, candidate.source == .discogs ? "Discogs" : "MusicBrainz"].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([candidate.country, candidate.format, candidate.source == .discogs ? "Discogs" : "MusicBrainz"].filter { !$0.isEmpty }.joined(separator: " · "))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                let reason = best ? bestReason ?? candidate.reason : candidate.reason
+                if !reason.isEmpty {
+                    Label(reason, systemImage: best ? "star.fill" : "checkmark")
+                        .font(.caption)
+                        .foregroundStyle(best ? Color.accentColor : .secondary)
+                }
             }
         }
     }
@@ -163,6 +229,23 @@ struct CandidatesSection: View {
             applied()
         }
     }
+}
+
+/// Why the candidate matches the album, in one line the on-device language model words from what the core compared:
+/// nil without Apple Intelligence. The score stays the core's.
+private func modelReason(album: Album, candidate: Candidate) async throws -> String? {
+    guard #available(iOS 26, macOS 26, *), SystemLanguageModel.default.availability == .available else { return nil }
+    let session = LanguageModelSession(instructions: """
+        You tell a record collector, in one short sentence, why a catalogue's release is likely the pressing they hold.
+        Use only the facts given: never invent a detail nor judge beyond them.
+        """)
+    let facts = """
+        Matching details: \(candidate.reason)
+        Release: \(candidate.artist) – \(candidate.title), \(candidate.year), \(candidate.country), \(candidate.label) \(candidate.catalogueNumber), \(candidate.format)
+        Its runout: \(candidate.runouts.joined(separator: " / "))
+        The record's catalogue number: \(album.catalogueNumber); its runout: \(album.runout.joined(separator: " / "))
+        """
+    return try await session.respond(to: facts).content
 }
 
 #if os(iOS)

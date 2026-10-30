@@ -17,6 +17,7 @@ fn a_release_maps_to_the_domain() {
             label: "RCA".into(),
             catalogue_number: "PB 41447".into(),
             barcode: "5012394144777".into(),
+            runouts: vec!["PB 41447 A-1".into()],
             country: "UK".into(),
             discs: 1,
             size: "7\"".into(),
@@ -126,6 +127,10 @@ fn search_results_split_artist_from_title_and_put_vinyl_first() {
             country: "UK".into(),
             format: "Vinyl, 7\", 45 RPM, Single, Stereo".into(),
             thumbnail: Some("https://i.discogs.com/R-249504-thumb.jpeg".into()),
+            barcode: String::new(),
+            runouts: Vec::new(),
+            score: 0,
+            reason: String::new(),
         }
     );
     assert_eq!(candidates[1].id, "1424543");

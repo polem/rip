@@ -22,7 +22,7 @@ use crate::ports::{
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
 use crate::sound::Sound;
-use crate::{contributions, speed, split};
+use crate::{contributions, pressing, speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
 const BUFFER_FRAMES: usize = 4 * 96_000;
@@ -40,6 +40,9 @@ const QUIET_PEAK: f32 = 0.01;
 const QUIET_SECONDS: u64 = 10;
 /// How much of a track its fingerprint hears.
 const FINGERPRINT_SECONDS: u64 = 120;
+/// The best candidates whose Discogs release is fetched for its barcode and runouts: Discogs allows 25 requests a
+/// minute without an account.
+const DETAILED: usize = 3;
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
@@ -248,7 +251,27 @@ impl Ripper {
         Ok(album)
     }
 
-    /// The album's releases, searched by its barcode or catalogue number when known, else by its artist and title.
+    /// Adds the lines a photo of the run-out groove shows to the album's runout, which ranks pressings.
+    pub fn apply_runout(&self, album: &str, photo: Photo) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        for line in pressing::runout(&photo) {
+            if !album.runout.contains(&line) {
+                album.runout.push(line);
+            }
+        }
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
+    pub fn clear_runout(&self, album: &str) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        album.runout.clear();
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
+    /// The album's releases, searched by its barcode or catalogue number when known, else by its artist and title,
+    /// best match first.
     pub fn search_album(&self, album: &str) -> Result<Vec<Candidate>> {
         let album = self.store.album(album)?;
         let known = |field| Some(album.field(field).trim().to_string()).filter(|v| !v.is_empty());
@@ -263,7 +286,35 @@ impl Ripper {
         if criteria == Criteria::default() {
             return Ok(Vec::new());
         }
-        self.search(&criteria)
+        Ok(self.ranked(&album, self.search(&criteria)?))
+    }
+
+    /// The candidates best matching the album first: the best few on Discogs are fetched whole for their barcode and
+    /// runouts when the album has some to compare with.
+    fn ranked(&self, album: &Album, mut candidates: Vec<Candidate>) -> Vec<Candidate> {
+        pressing::rank(album, &mut candidates);
+        let discogs = self.catalogs.iter().find(|c| c.source() == Source::Discogs);
+        let Some(discogs) =
+            discogs.filter(|_| !album.runout.is_empty() || !album.barcode.is_empty())
+        else {
+            return candidates;
+        };
+        std::thread::scope(|scope| {
+            let best = candidates
+                .iter_mut()
+                .filter(|c| c.source == Source::Discogs);
+            for candidate in best.take(DETAILED) {
+                scope.spawn(move || {
+                    // Its details only sharpen its rank: without them it is ranked on what the search gave.
+                    if let Ok(release) = discogs.release(&candidate.id) {
+                        candidate.barcode = release.barcode;
+                        candidate.runouts = release.runouts;
+                    }
+                });
+            }
+        });
+        pressing::rank(album, &mut candidates);
+        candidates
     }
 
     /// Values the catalogues know for `field` that hold `typed`, as the user types it.
@@ -655,7 +706,7 @@ impl Ripper {
         }
     }
 
-    /// The releases holding the track, found by its sound.
+    /// The releases holding the track, found by its sound, best match first.
     pub fn identify_by_sound(
         &self,
         album: &str,
@@ -670,7 +721,7 @@ impl Ripper {
         let side = album.sides.get(side).context("no such side")?;
         let track = side.tracks.get(track).context("no such track")?;
         let (mono, seconds) = self.fingerprint_sound(&album.id, side, track)?;
-        fingerprints.releases(&mono, seconds)
+        Ok(self.ranked(&album, fingerprints.releases(&mono, seconds)?))
     }
 
     /// Names the album and its tracks after a catalogue's release, but for the fields the user typed: a side whose
