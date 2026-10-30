@@ -1,6 +1,7 @@
 package local.rip
 
 import android.Manifest
+import android.content.Context
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
 import android.os.Build
@@ -64,9 +65,12 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Format
+import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.Playhead
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
+import uniffi.rip_ffi.inputPairs
+import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
 
 private sealed interface Screen {
@@ -272,18 +276,31 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val inputs = remember { library.run { library.ripper.inputs() } ?: emptyList() }
-    var input by remember { mutableStateOf<String?>(null) }
+    var input by remember { mutableStateOf<Input?>(null) }
+    val pairs = input?.let { inputPairs(it.name, it.channels) } ?: emptyList()
+    var pair by remember { mutableIntStateOf(0) }
+    // Each interface's pair last recorded, by its name.
+    val pairChoices = remember { context.getSharedPreferences("pairs", Context.MODE_PRIVATE) }
     var recording by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<Status?>(null) }
     // Leaving while stopping would drop the album the stop returns.
     BackHandler(recording || busy) {}
 
+    fun choose(chosen: Input?) {
+        input = chosen
+        pair = chosen?.let { pairChoices.getInt(it.name, 0).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
+        if (chosen != null && phonoInput(chosen.name, 0u) != null) Traktor.askPermission(context)
+    }
+
     fun start() {
         busy = true
         RecordingService.start(context)
         scope.launch {
-            recording = library.background { it.start(id, input) } != null
+            recording = library.background {
+                input?.let { input -> phonoInput(input.name, pair.toUShort())?.let { Traktor.setPhono(context, pair) } }
+                it.start(id, input?.id, pair.toUShort())
+            } != null
             if (!recording) RecordingService.stop(context)
             busy = false
         }
@@ -318,13 +335,26 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     Page("Record side") {
         Text("Input", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(input == null, { input = null }, enabled = !recording)
+            RadioButton(input == null, { choose(null) }, enabled = !recording)
             Text("Default")
         }
         inputs.forEach {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(input == it.id, { input = it.id }, enabled = !recording)
+                RadioButton(input == it, { choose(it) }, enabled = !recording)
                 Text("${it.name} (${it.channels} ch)")
+            }
+        }
+        if (pairs.size > 1) {
+            Spacer(Modifier.height(16.dp))
+            Text("Channels", style = MaterialTheme.typography.titleMedium)
+            pairs.forEachIndexed { i, name ->
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    RadioButton(pair == i, {
+                        pair = i
+                        pairChoices.edit().putInt(input!!.name, i).apply()
+                    }, enabled = !recording)
+                    Text(name)
+                }
             }
         }
         Spacer(Modifier.height(16.dp))
@@ -336,6 +366,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             if (it.dropped > 0u || it.errors > 0u) {
                 Text("${it.dropped} frames lost, ${it.errors} errors: this take has gaps", color = Color.Red)
             }
+            if (it.quiet) Text("Very low level: is the input set to Phono?", color = Color.Red)
         }
         Spacer(Modifier.height(16.dp))
         Button(enabled = !busy, onClick = {

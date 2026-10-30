@@ -20,6 +20,7 @@ impl Capture for Turntable {
     fn open(
         &self,
         _: Option<&str>,
+        _: usize,
         mut frames: Producer<[f32; 2]>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened> {
@@ -69,7 +70,7 @@ fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
         .set_details(&id, "Artist".into(), "Record".into(), "1977".into())
         .unwrap();
 
-    ripper.start(&id, None).unwrap();
+    ripper.start(&id, None, 0).unwrap();
     while ripper.status().frames < 79 * 8000 {
         std::thread::yield_now();
     }
@@ -119,7 +120,7 @@ fn a_side_left_by_a_killed_app_is_found_again() {
     )
     .unwrap();
     let album = killed.create_album().unwrap();
-    killed.start(&album.id, None).unwrap();
+    killed.start(&album.id, None, 0).unwrap();
     while killed.status().frames < 79 * 8000 {
         std::thread::yield_now();
     }

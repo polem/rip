@@ -6,9 +6,10 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::sync::mpsc;
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use cpal::{Device, SampleFormat, StreamConfig, SupportedStreamConfigRange};
+use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened};
 use rtrb::Producer;
 
@@ -38,11 +39,12 @@ impl Capture for Cpal {
     fn open(
         &self,
         input: Option<&str>,
+        pair: usize,
         frames: Producer<[f32; 2]>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened> {
         let input = input.map(str::to_string);
-        on_own_thread(move || open_stream(input.as_deref(), frames, glitches))
+        on_own_thread(move || open_stream(input.as_deref(), pair, frames, glitches))
     }
 }
 
@@ -98,26 +100,39 @@ fn find_device(id: Option<&str>) -> Result<Device> {
     }
 }
 
-/// Stereo when there is, at the device's highest rate up to `MAX_RATE`: Android resamples any other.
-fn input_config(ranges: impl Iterator<Item = SupportedStreamConfigRange>) -> Result<StreamConfig> {
+/// Enough channels for the pair `pair` when there are, at the device's highest rate up to `MAX_RATE`: Android
+/// resamples any other.
+fn input_config(
+    ranges: impl Iterator<Item = SupportedStreamConfigRange>,
+    pair: usize,
+) -> Result<StreamConfig> {
+    let needed = 2 * pair as u16 + 2;
     let rate =
         |r: &SupportedStreamConfigRange| r.max_sample_rate().min(MAX_RATE).max(r.min_sample_rate());
     let range = ranges
         // AAudio converts floats for any device, even one that lists 16-bit only.
         .filter(|r| r.sample_format() == SampleFormat::F32 || cfg!(target_os = "android"))
-        .max_by_key(|r| (r.channels().min(2), rate(r)))
+        // Core Audio lists each rate as a range of its own: those above `MAX_RATE` come last.
+        .max_by_key(|r| (r.channels().min(needed), rate(r) <= MAX_RATE, rate(r)))
         .context("no f32 input config")?;
+    ensure!(
+        range.channels() >= needed || (pair == 0 && range.channels() == 1),
+        "the input has no channels {}–{}",
+        needed - 1,
+        needed
+    );
     let rate = rate(&range);
     Ok(range.with_sample_rate(rate).config())
 }
 
 fn open_stream(
     input: Option<&str>,
+    pair: usize,
     mut frames: Producer<[f32; 2]>,
     glitches: Arc<Glitches>,
 ) -> Result<(cpal::Stream, u32)> {
     let device = find_device(input)?;
-    let config = input_config(device.supported_input_configs()?)?;
+    let config = input_config(device.supported_input_configs()?, pair)?;
     let (channels, rate) = (usize::from(config.channels), config.sample_rate);
     let errors = Arc::clone(&glitches);
     let stream = device.build_input_stream(
@@ -126,11 +141,7 @@ fn open_stream(
             let count = data.len() / channels;
             let room = count.min(frames.slots());
             let chunk = frames.write_chunk_uninit(room).unwrap();
-            if channels == 1 {
-                chunk.fill_from_iter(data.iter().map(|&s| [s; 2]));
-            } else {
-                chunk.fill_from_iter(data.chunks_exact(channels).map(|f| [f[0], f[1]]));
-            }
+            chunk.fill_from_iter(data.chunks_exact(channels).map(|f| stereo(f, pair)));
             if room < count {
                 (glitches.dropped).fetch_add((count - room) as u64, Ordering::Relaxed);
             }

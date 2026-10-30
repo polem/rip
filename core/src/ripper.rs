@@ -34,6 +34,9 @@ const SIDES: usize = 26;
 const FLOOR_DB: f32 = -90.0;
 /// How fast a held peak falls back.
 const DECAY_DB_PER_SECOND: f32 = 30.0;
+/// Below this peak for `QUIET_SECONDS`, a recording's input is likely a turntable on a line input.
+const QUIET_PEAK: f32 = 0.01;
+const QUIET_SECONDS: u64 = 10;
 /// How much of a track its fingerprint hears.
 const FINGERPRINT_SECONDS: u64 = 120;
 
@@ -61,6 +64,8 @@ pub struct Status {
     pub right_db: f32,
     pub dropped: u64,
     pub errors: u64,
+    /// The peak stayed below −40 dBFS for the last `QUIET_SECONDS`.
+    pub quiet: bool,
 }
 
 struct Recording {
@@ -79,6 +84,8 @@ struct Shared {
     frames: AtomicU64,
     /// f32 bits: for positive floats their order is the integers'.
     peaks: [AtomicU32; 2],
+    /// Frames written when the peak last reached `QUIET_PEAK`.
+    loud: AtomicU64,
     glitches: Arc<Glitches>,
 }
 
@@ -189,8 +196,8 @@ impl Ripper {
         self.store.delete(id)
     }
 
-    /// Records a new side of `album` from `input`, the system's default when `None`.
-    pub fn start(&self, album: &str, input: Option<&str>) -> Result<()> {
+    /// Records a new side of `album` from the stereo pair `pair` of `input`, the system's default when `None`.
+    pub fn start(&self, album: &str, input: Option<&str>, pair: usize) -> Result<()> {
         let mut recording = self.recording.lock().unwrap();
         self.stop_playback()?;
         if let Some(ended) = recording.take_if(|r| r.writer.is_finished()) {
@@ -208,7 +215,7 @@ impl Ripper {
         let shared = Arc::new(Shared::default());
         let opened = self
             .capture
-            .open(input, producer, Arc::clone(&shared.glitches))?;
+            .open(input, pair, producer, Arc::clone(&shared.glitches))?;
         let take = self.store.record(album, &file, opened.rate)?;
         // Kept in the album from the start: should the app be killed, the take is found again.
         record.sides.push(Side {
@@ -257,15 +264,18 @@ impl Ripper {
             *held = db.max(*held - fallen).max(FLOOR_DB);
         }
         let [left_db, right_db] = r.held;
+        let frames = r.shared.frames.load(Ordering::Acquire);
+        let loud = r.shared.loud.load(Ordering::Relaxed);
         Status {
             // Its writer ends early only on an error, which `stop` returns.
             recording: !r.writer.is_finished(),
             rate: r.rate,
-            frames: r.shared.frames.load(Ordering::Relaxed),
+            frames,
             left_db,
             right_db,
             dropped: r.shared.glitches.dropped.load(Ordering::Relaxed),
             errors: r.shared.glitches.errors.load(Ordering::Relaxed),
+            quiet: frames.saturating_sub(loud) >= QUIET_SECONDS * u64::from(r.rate),
         }
     }
 
@@ -730,6 +740,7 @@ struct Writer {
 impl Writer {
     fn run(mut self) -> Result<Album> {
         let mut levels = Vec::new();
+        let mut taken = 0;
         let mut flushed = Instant::now();
         let written = (|| -> Result<()> {
             loop {
@@ -745,12 +756,18 @@ impl Writer {
                         let from = levels.len();
                         self.meter.push(part, &mut levels);
                         self.take.write(part, &levels[from..])?;
-                        (self.shared.frames).fetch_add(part.len() as u64, Ordering::Relaxed);
+                        let peaks = self.meter.take_peaks();
+                        for (peak, loudest) in self.shared.peaks.iter().zip(peaks) {
+                            peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
+                        }
+                        taken += part.len() as u64;
+                        if peaks.into_iter().any(|p| p >= QUIET_PEAK) {
+                            self.shared.loud.store(taken, Ordering::Relaxed);
+                        }
+                        // Released after `loud`: a status reading these frames reads it as of them.
+                        self.shared.frames.store(taken, Ordering::Release);
                     }
                     chunk.commit_all();
-                    for (peak, loudest) in self.shared.peaks.iter().zip(self.meter.take_peaks()) {
-                        peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
-                    }
                 }
                 if self.stream.is_none() {
                     return Ok(());

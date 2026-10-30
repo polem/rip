@@ -2,6 +2,7 @@
 
 pub mod album;
 pub mod contributions;
+pub mod inputs;
 pub mod levels;
 pub mod photo;
 pub mod player;

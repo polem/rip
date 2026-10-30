@@ -18,7 +18,13 @@ impl Capture for NoCapture {
         unreachable!()
     }
 
-    fn open(&self, _: Option<&str>, _: Producer<[f32; 2]>, _: Arc<Glitches>) -> Result<Opened> {
+    fn open(
+        &self,
+        _: Option<&str>,
+        _: usize,
+        _: Producer<[f32; 2]>,
+        _: Arc<Glitches>,
+    ) -> Result<Opened> {
         unreachable!()
     }
 }

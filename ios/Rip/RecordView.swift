@@ -6,6 +6,8 @@ struct RecordView: View {
     let id: String
     @State private var inputs: [InputChoice] = []
     @State private var input: String?
+    @State private var pairs: [String] = []
+    @State private var pair = 0
     @State private var recording = false
     @State private var busy = false
     @State private var status: Status?
@@ -18,6 +20,15 @@ struct RecordView: View {
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
                 }
                 .disabled(recording)
+                if pairs.count > 1 {
+                    Picker("Channels", selection: $pair) {
+                        ForEach(pairs.indices, id: \.self) { Text(pairs[$0]).tag($0) }
+                    }
+                    .disabled(recording)
+                }
+                if let choice, let letter = phonoInput(name: choice.name, pair: UInt16(pair)) {
+                    Label("Set input \(letter) to Phono in the interface's settings", systemImage: "info.circle")
+                }
                 Section {
                     meter("L", status?.leftDb ?? -90)
                     meter("R", status?.rightDb ?? -90)
@@ -30,6 +41,10 @@ struct RecordView: View {
                     if status.dropped > 0 || status.errors > 0 {
                         Label("\(status.dropped) frames lost, \(status.errors) errors: this take has gaps", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
+                    }
+                    if status.quiet {
+                        Label("Very low level: is the input set to Phono?", systemImage: "speaker.slash")
+                            .foregroundStyle(.orange)
                     }
                 }
                 Button(recording ? "Stop" : "Record", systemImage: recording ? "stop.fill" : "record.circle") {
@@ -45,6 +60,9 @@ struct RecordView: View {
         }
         .interactiveDismissDisabled(recording || busy)
         .onAppear { inputs = AudioSession.inputs(library.ripper) }
+        .onDisappear { if !recording { AudioSession.end() } }
+        .onChange(of: input) { choosePair() }
+        .onChange(of: pair) { if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) } }
         .task(id: recording) {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
@@ -53,6 +71,24 @@ struct RecordView: View {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
+    }
+
+    private var choice: InputChoice? { inputs.first { $0.id == input } }
+
+    /// Each interface's pair last recorded, by its name.
+    private static func pairKey(_ input: InputChoice) -> String { "pair.\(input.name)" }
+
+    private func choosePair() {
+        pairs = []
+        pair = 0
+        guard let choice else { return }
+        do {
+            pairs = inputPairs(name: choice.name, channels: UInt16(try AudioSession.channels(choice)))
+        } catch {
+            library.error = "\(error)"
+            return
+        }
+        pair = min(UserDefaults.standard.integer(forKey: Self.pairKey(choice)), pairs.count - 1)
     }
 
     private func meter(_ name: String, _ db: Float) -> some View {
@@ -71,11 +107,11 @@ struct RecordView: View {
 
     private func start() {
         busy = true
-        Task { [id, ripper = library.ripper] in
+        Task { [id, pair, ripper = library.ripper] in
             defer { busy = false }
             do {
                 let device = try await AudioSession.prepare(input)
-                try await Task.detached { try ripper.start(album: id, input: device) }.value
+                try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
                 recording = true
                 setIdleTimer(disabled: true)
             } catch {

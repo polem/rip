@@ -1321,6 +1321,7 @@ dependencies = [
  "fingerprints-acoustid",
  "hound",
  "jni-sys 0.4.1",
+ "libc",
  "ndk-context",
  "rip-core",
  "store-files",

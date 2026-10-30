@@ -119,6 +119,7 @@ pub struct Status {
     pub right_db: f32,
     pub dropped: u64,
     pub errors: u64,
+    pub quiet: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -330,8 +331,11 @@ impl Ripper {
         Ok(self.ripper.delete_album(&id)?)
     }
 
-    pub fn start(&self, album: String, input: Option<String>) -> Result<()> {
-        Ok(self.ripper.start(&album, input.as_deref())?)
+    /// Records the input's stereo pair `pair`, one of `input_pairs`.
+    pub fn start(&self, album: String, input: Option<String>, pair: u16) -> Result<()> {
+        Ok(self
+            .ripper
+            .start(&album, input.as_deref(), usize::from(pair))?)
     }
 
     pub fn status(&self) -> Status {
@@ -519,6 +523,18 @@ pub fn criteria(texts: Vec<String>, barcodes: Vec<String>) -> Criteria {
 #[uniffi::export]
 pub fn speed_warns(check: SpeedCheck) -> bool {
     check.warns()
+}
+
+/// The names of the stereo pairs of an input of `channels` named `name`.
+#[uniffi::export]
+pub fn input_pairs(name: String, channels: u16) -> Vec<String> {
+    rip_core::inputs::pairs(&name, channels)
+}
+
+/// The letter of the input pair `pair` of an interface with a phono switch, which the user may have to set.
+#[uniffi::export]
+pub fn phono_input(name: String, pair: u16) -> Option<String> {
+    rip_core::inputs::phono_input(&name, pair).map(String::from)
 }
 
 /// A, B, C… for side `index`.

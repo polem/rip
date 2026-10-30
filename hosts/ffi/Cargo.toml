@@ -26,4 +26,5 @@ uniffi = { version = "0.32.2", features = ["cli"] }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni-sys = "0.4.1"
+libc = "0.2.191"
 ndk-context = "0.1.1"
