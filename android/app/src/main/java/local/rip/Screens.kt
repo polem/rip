@@ -3,6 +3,7 @@ package local.rip
 import android.Manifest
 import android.content.pm.PackageManager
 import android.graphics.BitmapFactory
+import android.os.Build
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -298,8 +299,11 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
     }
 
-    val permission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
-        if (granted) start() else library.error = "Rip may not use the microphone: allow it in Settings."
+    fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
+
+    // Recording goes on without the notification, which only shows the foreground service.
+    val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
+        if (granted(Manifest.permission.RECORD_AUDIO)) start() else library.error = "Rip may not use the microphone: allow it in Settings."
     }
 
     LaunchedEffect(recording) {
@@ -335,10 +339,14 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
         Spacer(Modifier.height(16.dp))
         Button(enabled = !busy, onClick = {
+            val needed = listOfNotNull(
+                Manifest.permission.RECORD_AUDIO,
+                Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
+            ).filterNot(::granted)
             when {
                 recording -> stop()
-                ContextCompat.checkSelfPermission(context, Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED -> start()
-                else -> permission.launch(Manifest.permission.RECORD_AUDIO)
+                needed.isEmpty() -> start()
+                else -> permissions.launch(needed.toTypedArray())
             }
         }) { Text(if (recording) "Stop" else "Record") }
     }
