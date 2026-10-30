@@ -3,6 +3,11 @@ use rip_core::ports::Store;
 use rip_core::{Export, Format, Sound};
 use store_files::Files;
 
+fn exported(files: &Files, export: &Export) {
+    let processed = files.process("1", export, &mut |_| {}).unwrap();
+    processed.export(export, &mut |_| {}).unwrap();
+}
+
 #[test]
 fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
     let library = tempfile::tempdir().unwrap();
@@ -15,23 +20,19 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
         .save_image("1", "cover.jpg", &[0xFF, 0xD8, 0xFF, 0xE0])
         .unwrap();
 
-    files
-        .export(
-            "1",
-            &Export {
-                file: "side-a.wav".to_string(),
-                start: 0,
-                end: 8000,
-                folder: "Artist/Record".to_string(),
-                name: "A - Song.flac".to_string(),
-                tags: Vec::new(),
-                cover: Some("cover.jpg".to_string()),
-                sound: Sound::default(),
-                gain: 1.0,
-                format: Format::Flac,
-            },
-        )
-        .unwrap();
+    let export = Export {
+        file: "side-a.wav".to_string(),
+        start: 0,
+        end: 8000,
+        folder: "Artist/Record".to_string(),
+        name: "A - Song.flac".to_string(),
+        tags: Vec::new(),
+        cover: Some("cover.jpg".to_string()),
+        sound: Sound::default(),
+        gain: 1.0,
+        format: Format::Flac,
+    };
+    exported(&files, &export);
 
     let tag =
         metaflac::Tag::read_from_path(music.path().join("Artist/Record/A - Song.flac")).unwrap();
@@ -53,23 +54,19 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
         .save_image("1", "cover.jpg", &[0xFF, 0xD8, 0xFF, 0xE0])
         .unwrap();
 
-    files
-        .export(
-            "1",
-            &Export {
-                file: "side-a.wav".to_string(),
-                start: 0,
-                end: 8000,
-                folder: "Artist/Record".to_string(),
-                name: "A - Song.m4a".to_string(),
-                tags: Vec::new(),
-                cover: Some("cover.jpg".to_string()),
-                sound: Sound::default(),
-                gain: 1.0,
-                format: Format::Alac,
-            },
-        )
-        .unwrap();
+    let export = Export {
+        file: "side-a.wav".to_string(),
+        start: 0,
+        end: 8000,
+        folder: "Artist/Record".to_string(),
+        name: "A - Song.m4a".to_string(),
+        tags: Vec::new(),
+        cover: Some("cover.jpg".to_string()),
+        sound: Sound::default(),
+        gain: 1.0,
+        format: Format::Alac,
+    };
+    exported(&files, &export);
 
     let tag =
         mp4ameta::Tag::read_from_path(music.path().join("Artist/Record/A - Song.m4a")).unwrap();

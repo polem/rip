@@ -85,7 +85,8 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   when known; warning above 0.5 % and for 33/45 (×1.35), per side with a confidence. Not genre-specific.
 - **Export**: FLAC or ALAC, 24-bit at the capture rate, through an `Encoder` port (AudioToolbox on Apple
   systems, Rust on Android); tags and cover written by one Rust tagger. ReplayGain 2 track and album gain and peak
-  (BS.1770 loudness, −18 LUFS reference) from the measuring pass, scaled by the gain applied.
+  (BS.1770 loudness, −18 LUFS reference) from the measuring pass, scaled by the gain applied. Each track is
+  processed once, kept as f32 until the album's gain is known, then encoded times it; per-track progress and ETA.
 - **Tags**: artist, album artist, album, title, year, label, catalogue number, barcode, `MEDIA=Vinyl`,
   disc number and total, position (`A1`), MusicBrainz and Discogs ids, BPM, key, colour, embedded cover (Discogs
   image, else the user's photo).

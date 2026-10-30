@@ -3,7 +3,8 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
-use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
+use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
+use rip_core::sound::Processor;
 use rip_core::{Album, Colour, Export, Level, Ripper, Second, Side, Sound, Track};
 use rtrb::Producer;
 
@@ -96,9 +97,21 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn export(&self, _: &str, export: &Export) -> Result<()> {
-        self.exported.lock().unwrap().push(export.clone());
-        Ok(())
+    fn process<'a>(
+        &'a self,
+        _: &str,
+        export: &Export,
+        measure: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<Box<dyn Processed + 'a>> {
+        let mut processor = Processor::new(RATE, &export.sound);
+        let mut out = Vec::new();
+        processor.process(
+            &self.take[export.start as usize..export.end as usize],
+            &mut out,
+        );
+        processor.finish(&mut out);
+        measure(&out);
+        Ok(Box::new(Kept(&self.exported)))
     }
 
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
@@ -110,6 +123,16 @@ impl Store for Memory {
     }
 }
 
+struct Kept<'a>(&'a Mutex<Vec<Export>>);
+
+impl Processed for Kept<'_> {
+    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
+        progress(1.0);
+        self.0.lock().unwrap().push(export.clone());
+        Ok(())
+    }
+}
+
 /// Five seconds of a 997 Hz sine at `amplitude` on both channels.
 fn sine(amplitude: f32) -> Vec<[f32; 2]> {
     (0..5 * RATE)
@@ -117,8 +140,8 @@ fn sine(amplitude: f32) -> Vec<[f32; 2]> {
         .collect()
 }
 
-/// Exports a side of two five-second tracks, `first` then `second`, through `sound`: what each export was asked.
-fn export(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> Vec<Export> {
+/// A side of two five-second tracks, `first` then `second`, through `sound`.
+fn ripper(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> (Ripper, Arc<Memory>) {
     let track = |start| Track {
         start,
         end: start + u64::from(5 * RATE),
@@ -143,6 +166,12 @@ fn export(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> Vec<Expo
         exported: Mutex::default(),
     });
     let ripper = Ripper::new(Arc::new(NoCapture), store.clone(), Vec::new(), None).unwrap();
+    (ripper, store)
+}
+
+/// What each export of `ripper`'s side was asked.
+fn export(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> Vec<Export> {
+    let (ripper, store) = ripper(first, second, sound);
 
     ripper.export("1").unwrap();
 
@@ -191,4 +220,16 @@ fn replaygain_brings_a_minus_18_lufs_sine_to_0_db_a_louder_one_down_by_its_exces
     assert!((db(&exported[1], "REPLAYGAIN_TRACK_GAIN") + 11.98).abs() < 0.05);
     assert!((db(&exported[0], "REPLAYGAIN_ALBUM_GAIN") + 9.23).abs() < 0.05);
     assert_eq!(tag(&exported[1], "REPLAYGAIN_TRACK_PEAK"), "0.500000");
+}
+
+#[test]
+fn an_export_s_progress_ends_with_every_track_done_and_no_time_left() {
+    let (ripper, _) = ripper(sine(0.125), sine(0.5), chain(true));
+    assert_eq!(ripper.export_progress(), None);
+
+    ripper.export("1").unwrap();
+
+    let progress = ripper.export_progress().unwrap();
+    assert_eq!(progress.tracks, [1.0, 1.0]);
+    assert_eq!(progress.seconds_left, Some(0.0));
 }

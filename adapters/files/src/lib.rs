@@ -5,20 +5,23 @@ mod levels;
 mod tags;
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Write};
+use std::io::{BufReader, BufWriter, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
-use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
-use rip_core::ports::{Encoder, Pcm, Store, TakeWriter};
+use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
 use rip_core::{Album, Export, Level, Second};
+use tempfile::NamedTempFile;
 
 pub use tags::tag;
 
 const BITS: u16 = 24;
 const FULL_SCALE: f32 = ((1 << (BITS - 1)) - 1) as f32;
+/// The prefix of the temporary files holding processed tracks until they are exported.
+const PROCESSED: &str = ".processed-";
 /// Frames handed at a time by `read`.
 const CHUNK_FRAMES: usize = 4096;
 
@@ -40,8 +43,17 @@ impl Files {
         music: impl Into<PathBuf>,
         encoder: Box<dyn Encoder>,
     ) -> Self {
+        let library = library.into();
+        // Left by an export the app was killed in: nothing else would ever remove them.
+        for album in fs::read_dir(&library).into_iter().flatten().flatten() {
+            for file in fs::read_dir(album.path()).into_iter().flatten().flatten() {
+                if file.file_name().to_string_lossy().starts_with(PROCESSED) {
+                    let _ = fs::remove_file(file.path());
+                }
+            }
+        }
         Self {
-            library: library.into(),
+            library,
             music: music.into(),
             encoder,
             measuring: Mutex::new(()),
@@ -127,20 +139,12 @@ impl Store for Files {
         frames: u64,
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
-        let mut reader = WavReader::open(self.folder(album)?.join(file))?;
-        reader.seek(u32::try_from(start)?)?;
-        let mut samples = reader.samples::<i32>().take(2 * usize::try_from(frames)?);
-        let mut buffer = Vec::with_capacity(2 * CHUNK_FRAMES);
-        loop {
-            buffer.clear();
-            for sample in samples.by_ref().take(2 * CHUNK_FRAMES) {
-                buffer.push(sample? as f32 / FULL_SCALE);
-            }
-            if buffer.is_empty() {
-                return Ok(());
-            }
-            chunk(buffer.as_chunks::<2>().0);
-        }
+        let take = self.folder(album)?.join(file);
+        read_take(&take, start, frames, CHUNK_FRAMES, &mut |frames| {
+            chunk(frames);
+            Ok(())
+        })?;
+        Ok(())
     }
 
     fn remove_take(&self, album: &str, file: &str) -> Result<()> {
@@ -154,20 +158,49 @@ impl Store for Files {
         Ok(())
     }
 
-    fn export(&self, album: &str, export: &Export) -> Result<()> {
-        let take = self.folder(album)?.join(&export.file);
+    fn process<'a>(
+        &'a self,
+        album: &str,
+        export: &Export,
+        measure: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<Box<dyn Processed + 'a>> {
+        let folder = self.folder(album)?;
+        let take = folder.join(&export.file);
         let rate = WavReader::open(&take)?.spec().sample_rate;
-        let processor = Processor::new(rate, &export.sound).with_gain(export.gain);
-        let mut source = Frames::open(&take, export, processor)?;
-        let encoded = self.encoder.encode(export.format, rate, &mut source)?;
-        let cover = match &export.cover {
-            Some(cover) => Some(fs::read(self.folder(album)?.join(cover))?),
-            None => None,
+        let mut processor = Processor::new(rate, &export.sound);
+        // As the chain leaves them, f32: times the gain later, they are to the bit what the chain with it gives.
+        let mut kept = BufWriter::new(
+            tempfile::Builder::new()
+                .prefix(PROCESSED)
+                .tempfile_in(&folder)?,
+        );
+        let mut out = Vec::new();
+        let mut keep = |out: &mut Vec<[f32; 2]>| -> Result<()> {
+            measure(out);
+            for sample in out.as_flattened() {
+                kept.write_all(&sample.to_le_bytes())?;
+            }
+            out.clear();
+            Ok(())
         };
-        let tagged = tag(export.format, encoded, &export.tags, cover)?;
-        let folder = self.music.join(&export.folder);
-        fs::create_dir_all(&folder)?;
-        Ok(fs::write(folder.join(&export.name), tagged)?)
+        let frames = export.end - export.start;
+        // A second at a time: the declickers start their second channel's thread once per push, not per window.
+        let read = read_take(&take, export.start, frames, rate as usize, &mut |frames| {
+            processor.process(frames, &mut out);
+            keep(&mut out)
+        })?;
+        ensure!(read == frames, "the take ends before the track");
+        processor.finish(&mut out);
+        keep(&mut out)?;
+        let mut kept = kept.into_inner()?;
+        kept.rewind()?;
+        Ok(Box::new(Kept {
+            files: self,
+            folder,
+            rate,
+            kept: BufReader::new(kept),
+            frames: usize::try_from(frames)?,
+        }))
     }
 
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()> {
@@ -206,59 +239,88 @@ impl TakeWriter for Take {
     }
 }
 
-/// A track's processed frames, read from its take as they are asked for: the take is never loaded whole.
-struct Frames {
-    samples: WavIntoSamples<BufReader<File>, i32>,
+/// Hands `frames` of `take` from frame `start` to `chunk`, `at_once` at a time: how many there were.
+fn read_take(
+    take: &Path,
+    start: u64,
+    frames: u64,
+    at_once: usize,
+    chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
+) -> Result<u64> {
+    let mut reader = WavReader::open(take)?;
+    reader.seek(u32::try_from(start)?)?;
+    let mut samples = reader.samples::<i32>().take(2 * usize::try_from(frames)?);
+    let mut buffer = Vec::with_capacity(2 * at_once);
+    let mut read = 0;
+    loop {
+        buffer.clear();
+        for sample in samples.by_ref().take(2 * at_once) {
+            buffer.push(sample? as f32 / FULL_SCALE);
+        }
+        if buffer.is_empty() {
+            return Ok(read);
+        }
+        let frames = buffer.as_chunks::<2>().0;
+        read += frames.len() as u64;
+        chunk(frames)?;
+    }
+}
+
+/// A processed track, kept in a temporary file of the album's folder until exported.
+struct Kept<'a> {
+    files: &'a Files,
+    folder: PathBuf,
+    rate: u32,
+    kept: BufReader<NamedTempFile>,
+    frames: usize,
+}
+
+impl Processed for Kept<'_> {
+    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
+        let mut source = Gained {
+            kept: self.kept,
+            gain: export.gain,
+            frames: self.frames,
+            left: self.frames,
+            progress,
+            bytes: Vec::new(),
+            quantised: Vec::new(),
+        };
+        let encoded = (self.files.encoder).encode(export.format, self.rate, &mut source)?;
+        let cover = match &export.cover {
+            Some(cover) => Some(fs::read(self.folder.join(cover))?),
+            None => None,
+        };
+        let tagged = tag(export.format, encoded, &export.tags, cover)?;
+        let folder = self.files.music.join(&export.folder);
+        fs::create_dir_all(&folder)?;
+        Ok(fs::write(folder.join(&export.name), tagged)?)
+    }
+}
+
+/// A kept track's frames times its gain, read as they are asked for.
+struct Gained<'a> {
+    kept: BufReader<NamedTempFile>,
+    gain: f32,
+    frames: usize,
     left: usize,
-    processor: Processor,
-    read: Vec<[f32; 2]>,
-    processed: Vec<[f32; 2]>,
-    taken: usize,
+    progress: &'a mut dyn FnMut(f32),
+    bytes: Vec<u8>,
     quantised: Vec<[i32; 2]>,
 }
 
-impl Frames {
-    fn open(take: &Path, export: &Export, processor: Processor) -> Result<Self> {
-        let mut reader = WavReader::open(take)?;
-        reader.seek(u32::try_from(export.start)?)?;
-        Ok(Self {
-            samples: reader.into_samples(),
-            left: usize::try_from(export.end - export.start)?,
-            processor,
-            read: Vec::new(),
-            processed: Vec::new(),
-            taken: 0,
-            quantised: Vec::new(),
-        })
-    }
-
-    /// Up to `frames` next processed frames: none once the track is over.
-    fn next_processed(&mut self, frames: usize) -> Result<&[[f32; 2]]> {
-        self.processed.drain(..self.taken);
-        while self.processed.len() < frames && self.left > 0 {
-            self.read.clear();
-            let mut samples = self.samples.by_ref().take(2 * CHUNK_FRAMES.min(self.left));
-            while let (Some(l), Some(r)) = (samples.next(), samples.next()) {
-                self.read
-                    .push([l? as f32 / FULL_SCALE, r? as f32 / FULL_SCALE]);
-            }
-            ensure!(!self.read.is_empty(), "the take ends before the track");
-            self.left -= self.read.len();
-            self.processor.process(&self.read, &mut self.processed);
-            if self.left == 0 {
-                self.processor.finish(&mut self.processed);
-            }
-        }
-        self.taken = frames.min(self.processed.len());
-        Ok(&self.processed[..self.taken])
-    }
-}
-
-impl Pcm for Frames {
+impl Pcm for Gained<'_> {
     fn next(&mut self, frames: usize) -> Result<&[[i32; 2]]> {
-        self.next_processed(frames)?;
+        let frames = frames.min(self.left);
+        self.bytes.resize(8 * frames, 0);
+        self.kept.read_exact(&mut self.bytes)?;
+        self.left -= frames;
+        let gained = |b: &[u8]| quantise(f32::from_le_bytes(b.try_into().unwrap()) * self.gain);
         self.quantised.clear();
-        (self.quantised).extend(self.processed[..self.taken].iter().map(|f| f.map(quantise)));
+        (self.quantised).extend(
+            (self.bytes.as_chunks::<8>().0.iter()).map(|f| [gained(&f[..4]), gained(&f[4..])]),
+        );
+        (self.progress)(1.0 - self.left as f32 / self.frames.max(1) as f32);
         Ok(&self.quantised)
     }
 }

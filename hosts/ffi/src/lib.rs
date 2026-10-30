@@ -16,9 +16,9 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Analysis, BeatGrid, Candidate, Colour, Exported, Field, Format, LevelAdvice, Line,
-    Photo, PhotoKind, Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status,
-    StopReason, Track,
+    Album, Analysis, BeatGrid, Candidate, Colour, ExportProgress, Exported, Field, Format,
+    LevelAdvice, Line, Photo, PhotoKind, Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound,
+    Source, Status, StopReason, Track,
 };
 use store_files::Files;
 
@@ -183,6 +183,12 @@ pub struct Track {
     pub grid: Option<BeatGrid>,
     pub remixer: String,
     pub producer: String,
+}
+
+#[uniffi::remote(Record)]
+pub struct ExportProgress {
+    pub tracks: Vec<f32>,
+    pub seconds_left: Option<f64>,
 }
 
 #[uniffi::remote(Record)]
@@ -645,6 +651,11 @@ impl Ripper {
     /// Blocks until every track is encoded: call it off the main thread.
     pub fn export(&self, album: String) -> Result<Vec<Exported>> {
         Ok(self.ripper.export(&album)?)
+    }
+
+    /// The running export's progress, polled from another thread while `export` blocks.
+    pub fn export_progress(&self) -> Option<ExportProgress> {
+        self.ripper.export_progress()
     }
 
     pub fn identify_by_sound(

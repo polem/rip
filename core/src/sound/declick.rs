@@ -19,9 +19,15 @@ const LEFT: usize = RECEPTIVE / 2;
 const WINDOW: usize = 4096;
 const LOGITS: usize = WINDOW - RECEPTIVE + 1;
 
-/// A one-dimensional convolution without padding.
+/// Samples computed together per output channel, kept in registers.
+const TILE: usize = 16;
+/// Each channel's room in a run of the detector: its front end's samples, rounded up to whole tiles, which also
+/// holds every read of a layer's last tile.
+const STRIDE: usize = (WINDOW - WIDE).next_multiple_of(TILE);
+
+/// A one-dimensional convolution without padding, over channels `STRIDE` apart.
 struct Conv {
-    /// By output, input, then tap.
+    /// By block of `outputs_per_block` outputs, input, tap, then output in the block.
     weights: Vec<f32>,
     biases: Vec<f32>,
     inputs: usize,
@@ -30,22 +36,90 @@ struct Conv {
 }
 
 impl Conv {
-    fn run(&self, input: &[Vec<f32>]) -> Vec<Vec<f32>> {
-        let n = input[0].len() - (self.kernel - 1) * self.dilation;
-        (self.biases.iter().enumerate())
-            .map(|(o, &bias)| {
-                let mut out = vec![bias; n];
-                for (c, x) in input.iter().enumerate() {
+    /// From `weights` by output, input, then tap.
+    fn new(
+        weights: &[f32],
+        biases: Vec<f32>,
+        inputs: usize,
+        kernel: usize,
+        dilation: usize,
+    ) -> Self {
+        let block = Self::block(biases.len());
+        let weights = (0..biases.len() / block)
+            .flat_map(|o| (0..inputs).flat_map(move |c| (0..kernel).map(move |k| (o, c, k))))
+            .flat_map(|(o, c, k)| {
+                (0..block).map(move |b| ((o * block + b) * inputs + c) * kernel + k)
+            })
+            .map(|i| weights[i])
+            .collect();
+        Self {
+            weights,
+            biases,
+            inputs,
+            kernel,
+            dilation,
+        }
+    }
+
+    fn block(outputs: usize) -> usize {
+        if outputs.is_multiple_of(4) { 4 } else { 1 }
+    }
+
+    /// The first `n` samples of each channel of `input` through the layer: as many less its reach.
+    fn run(&self, input: &[f32], n: usize, rectify: bool) -> (Vec<f32>, usize) {
+        let n = n - (self.kernel - 1) * self.dilation;
+        let mut out = vec![0.0; self.biases.len() * STRIDE];
+        match Self::block(self.biases.len()) {
+            4 => self.tiles::<4>(input, n, rectify, &mut out),
+            _ => self.tiles::<1>(input, n, rectify, &mut out),
+        }
+        (out, n)
+    }
+
+    /// Each sum taken in the order of a plain convolution, bias first then by input and tap, each product rounded
+    /// apart: its outputs are the same to the bit.
+    fn tiles<const B: usize>(&self, input: &[f32], n: usize, rectify: bool, out: &mut [f32]) {
+        let input = input.as_chunks::<STRIDE>().0;
+        let per_block = self.inputs * self.kernel * B;
+        let blocks = (out
+            .as_chunks_mut::<STRIDE>()
+            .0
+            .as_chunks_mut::<B>()
+            .0
+            .iter_mut())
+        .zip(self.weights.chunks_exact(per_block))
+        .zip(self.biases.as_chunks::<B>().0);
+        for ((out, weights), biases) in blocks {
+            let weights = weights.as_chunks::<B>().0;
+            for t in (0..n).step_by(TILE) {
+                let mut sums = [[0f32; TILE]; B];
+                for b in 0..B {
+                    sums[b] = [biases[b]; TILE];
+                }
+                for c in 0..self.inputs {
                     for k in 0..self.kernel {
-                        let w = self.weights[(o * self.inputs + c) * self.kernel + k];
-                        for (y, x) in out.iter_mut().zip(&x[k * self.dilation..]) {
-                            *y += w * x;
+                        let x: &[f32; TILE] =
+                            input[c][t + k * self.dilation..].first_chunk().unwrap();
+                        let w = &weights[c * self.kernel + k];
+                        for b in 0..B {
+                            for i in 0..TILE {
+                                sums[b][i] += w[b] * x[i];
+                            }
                         }
                     }
                 }
-                out
-            })
-            .collect()
+                for b in 0..B {
+                    let out: &mut [f32; TILE] = out[b][t..].first_chunk_mut().unwrap();
+                    for i in 0..TILE {
+                        out[i] = if rectify {
+                            sums[b][i].max(0.0)
+                        } else {
+                            sums[b][i]
+                        };
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -58,12 +132,10 @@ struct Detector {
 impl Detector {
     fn new(weights: &[u8], channels: usize) -> Self {
         let mut weights = (weights.as_chunks().0.iter()).map(|b| f32::from_le_bytes(*b));
-        let mut layer = |inputs: usize, outputs: usize, kernel: usize, dilation: usize| Conv {
-            weights: weights.by_ref().take(outputs * inputs * kernel).collect(),
-            biases: weights.by_ref().take(outputs).collect(),
-            inputs,
-            kernel,
-            dilation,
+        let mut layer = |inputs: usize, outputs: usize, kernel: usize, dilation: usize| {
+            let taps: Vec<f32> = weights.by_ref().take(outputs * inputs * kernel).collect();
+            let biases = weights.by_ref().take(outputs).collect();
+            Conv::new(&taps, biases, inputs, kernel, dilation)
         };
         let mut layers = vec![layer(2, channels, 7, 1)];
         layers.extend(DILATIONS.map(|d| layer(channels, channels, 5, d)));
@@ -77,33 +149,38 @@ impl Detector {
 
     /// The logits of samples `LEFT..LEFT + LOGITS` of `x`, `WINDOW` long.
     fn run(&self, x: &[f32]) -> Vec<f32> {
-        let steps: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
-        let mut energy = vec![0f64];
-        for step in &steps {
-            energy.push(energy.last().unwrap() + f64::from(step * step));
-        }
-        let sum = |from: usize, n: usize| (energy[from + n] - energy[from]) as f32;
-        let squash = |h: f32| h / (1.0 + h.abs() / 16.0);
-        let crop = (WIDE - NARROW) / 2;
-        let mut h = vec![Vec::new(), Vec::new()];
-        for i in 0..steps.len() + 1 - WIDE {
-            let narrow = sum(i + crop, NARROW);
-            // The level around a sample but not of it: a click must not hide in its own loudness.
-            let around = sum(i, crop) + sum(i + crop + NARROW, WIDE - crop - NARROW);
-            let background = (around / (WIDE - NARROW) as f32 + FLOOR * FLOOR).sqrt();
-            h[0].push(squash(steps[i + WIDE / 2] / background));
-            h[1].push(squash(
-                (narrow / NARROW as f32 + FLOOR * FLOOR).sqrt() / background,
-            ));
-        }
+        let (mut h, mut n) = features(x);
         for (i, layer) in self.layers.iter().enumerate() {
-            h = layer.run(&h);
-            if i + 1 < self.layers.len() {
-                h.iter_mut().flatten().for_each(|x| *x = x.max(0.0));
-            }
+            (h, n) = layer.run(&h, n, i + 1 < self.layers.len());
         }
-        h.pop().unwrap()
+        h.truncate(n);
+        h
     }
+}
+
+/// The detector's two inputs of `x`, `STRIDE` apart, each sample's step and the level about it relative to the
+/// level around, and how many samples they have.
+fn features(x: &[f32]) -> (Vec<f32>, usize) {
+    let steps: Vec<f32> = x.windows(2).map(|w| w[1] - w[0]).collect();
+    let mut energy = vec![0f64];
+    for step in &steps {
+        energy.push(energy.last().unwrap() + f64::from(step * step));
+    }
+    let sum = |from: usize, n: usize| (energy[from + n] - energy[from]) as f32;
+    let squash = |h: f32| h / (1.0 + h.abs() / 16.0);
+    let crop = (WIDE - NARROW) / 2;
+    let n = steps.len() + 1 - WIDE;
+    let mut h = vec![0.0; 2 * STRIDE];
+    let (step, level) = h.split_at_mut(STRIDE);
+    for i in 0..n {
+        let narrow = sum(i + crop, NARROW);
+        // The level around a sample but not of it: a click must not hide in its own loudness.
+        let around = sum(i, crop) + sum(i + crop + NARROW, WIDE - crop - NARROW);
+        let background = (around / (WIDE - NARROW) as f32 + FLOOR * FLOOR).sqrt();
+        step[i] = squash(steps[i + WIDE / 2] / background);
+        level[i] = squash((narrow / NARROW as f32 + FLOOR * FLOOR).sqrt() / background);
+    }
+    (h, n)
 }
 
 #[derive(Clone, Copy)]
@@ -235,15 +312,28 @@ impl Declicker {
                 .fold([0.0; 2], |s, f| [s[0] + f[0], s[1] + f[1]]);
             self.samples.push(sum.map(|s| s / self.factor as f32));
         }
-        while self.first + self.samples.len() >= self.detected - LEFT + WINDOW {
-            let from = self.detected - LEFT - self.first;
-            let window = &self.samples[from..from + WINDOW];
-            let logits = [0, 1].map(|c| {
-                self.detector
-                    .run(&window.iter().map(|s| s[c]).collect::<Vec<_>>())
-            });
+        let windows = (self.first + self.samples.len() + LEFT + LOGITS)
+            .saturating_sub(self.detected + WINDOW)
+            / LOGITS;
+        let logits = |c: usize| {
+            (0..windows)
+                .map(|w| {
+                    let from = self.detected + w * LOGITS - LEFT - self.first;
+                    let window = &self.samples[from..from + WINDOW];
+                    (self.detector).run(&window.iter().map(|s| s[c]).collect::<Vec<_>>())
+                })
+                .collect::<Vec<_>>()
+        };
+        let logits = match windows {
+            0 => [Vec::new(), Vec::new()],
+            _ => std::thread::scope(|scope| {
+                let right = scope.spawn(|| logits(1));
+                [logits(0), right.join().unwrap()]
+            }),
+        };
+        for w in 0..windows {
             for (c, logits) in logits.iter().enumerate() {
-                for (i, &logit) in logits.iter().enumerate() {
+                for (i, &logit) in logits[w].iter().enumerate() {
                     self.decide(c, self.detected + i, logit > self.threshold);
                 }
             }
@@ -385,4 +475,61 @@ fn fit(frames: &[[f32; 2]], c: usize) -> [f32; ORDER] {
         error *= 1.0 - k * k;
     }
     a.map(|a| a as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The detector as first written, a plain convolution per layer over a vector per channel.
+    fn plain(model: &Model, x: &[f32]) -> Vec<f32> {
+        let mut weights = (model.weights.as_chunks().0.iter()).map(|b| f32::from_le_bytes(*b));
+        let (h, n) = features(x);
+        let mut h: Vec<Vec<f32>> = h.chunks(STRIDE).map(|c| c[..n].to_vec()).collect();
+        let c = model.channels;
+        let shapes = [(2, c, 7, 1)]
+            .into_iter()
+            .chain(DILATIONS.map(|d| (c, c, 5, d)));
+        for (inputs, outputs, kernel, dilation) in shapes.chain([(c, 1, 1, 1)]) {
+            let w: Vec<f32> = weights.by_ref().take(outputs * inputs * kernel).collect();
+            let n = h[0].len() - (kernel - 1) * dilation;
+            h = (weights.by_ref().take(outputs).enumerate())
+                .map(|(o, bias)| {
+                    let mut out = vec![bias; n];
+                    for (c, x) in h.iter().enumerate() {
+                        for k in 0..kernel {
+                            let w = w[(o * inputs + c) * kernel + k];
+                            for (y, x) in out.iter_mut().zip(&x[k * dilation..]) {
+                                *y += w * x;
+                            }
+                        }
+                    }
+                    if outputs > 1 {
+                        out.iter_mut().for_each(|x| *x = x.max(0.0));
+                    }
+                    out
+                })
+                .collect();
+        }
+        h.pop().unwrap()
+    }
+
+    #[test]
+    fn the_tiled_detectors_give_the_plain_convolutions_logits_to_the_bit() {
+        let mut seed = 1u32;
+        let x: Vec<f32> = (0..WINDOW)
+            .map(|i| {
+                seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                let click = if i % 997 == 0 { 0.5 } else { 0.0 };
+                0.3 * (i as f32 * 0.05).sin()
+                    + 0.01 * (seed as i32 as f32 / i32::MAX as f32)
+                    + click
+            })
+            .collect();
+        for model in [CLICKS, crackle(0.5)] {
+            let logits = Detector::new(model.weights, model.channels).run(&x);
+            assert_eq!(logits.len(), LOGITS);
+            assert_eq!(logits, plain(&model, &x));
+        }
+    }
 }

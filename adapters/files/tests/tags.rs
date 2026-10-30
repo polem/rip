@@ -3,6 +3,11 @@ use rip_core::ports::Store;
 use rip_core::{Export, Format, Sound};
 use store_files::Files;
 
+fn exported(files: &Files, export: &Export) {
+    let processed = files.process("1", export, &mut |_| {}).unwrap();
+    processed.export(export, &mut |_| {}).unwrap();
+}
+
 #[test]
 fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
     let library = tempfile::tempdir().unwrap();
@@ -31,23 +36,19 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
         ("REPLAYGAIN_TRACK_GAIN", "-3.20 dB"),
     ];
 
-    files
-        .export(
-            "1",
-            &Export {
-                file: "side-a.wav".to_string(),
-                start: 0,
-                end: 8000,
-                folder: "Band/Record".to_string(),
-                name: "A2 - Song.m4a".to_string(),
-                tags: tags.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
-                cover: None,
-                sound: Sound::default(),
-                gain: 1.0,
-                format: Format::Alac,
-            },
-        )
-        .unwrap();
+    let export = Export {
+        file: "side-a.wav".to_string(),
+        start: 0,
+        end: 8000,
+        folder: "Band/Record".to_string(),
+        name: "A2 - Song.m4a".to_string(),
+        tags: tags.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
+        cover: None,
+        sound: Sound::default(),
+        gain: 1.0,
+        format: Format::Alac,
+    };
+    exported(&files, &export);
 
     let tag =
         mp4ameta::Tag::read_from_path(music.path().join("Band/Record/A2 - Song.m4a")).unwrap();

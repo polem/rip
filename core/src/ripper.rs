@@ -3,7 +3,7 @@
 
 use std::any::Any;
 use std::collections::{HashMap, VecDeque};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
@@ -110,7 +110,27 @@ pub struct Ripper {
     /// Held while the album is read then saved by a photo's reading or a recording's side, lest one save drop what
     /// the other added: an armed recording begins its side while a label photographed meanwhile is read.
     edits: Arc<Mutex<()>>,
+    /// The last export's, from its start.
+    exporting: Mutex<Option<Exporting>>,
 }
+
+struct Exporting {
+    started: Instant,
+    frames: Vec<u64>,
+    done: Vec<f32>,
+}
+
+/// How far an export is, polled while it runs.
+#[derive(Clone, Debug, PartialEq)]
+pub struct ExportProgress {
+    /// Each track's share done, 0 to 1, in the album's order.
+    pub tracks: Vec<f32>,
+    /// None until some of it is done.
+    pub seconds_left: Option<f64>,
+}
+
+/// The share of a track's export taken by its processing, the rest by its encoding.
+const PROCESSING: f32 = 0.8;
 
 /// What a recording screen shows, polled a few times a second.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -293,6 +313,7 @@ impl Ripper {
             auto_start: AtomicBool::new(false),
             clean_names: AtomicBool::new(true),
             edits: Arc::default(),
+            exporting: Mutex::new(None),
         })
     }
 
@@ -925,27 +946,37 @@ impl Ripper {
         self.edit(album, side, |_, _, side| side.remove_track(track))
     }
 
-    /// Encodes every track into the music folder, in parallel, once all are measured through their chains: those
+    /// Encodes every track into the music folder, a few in parallel, once all are processed and measured: those
     /// normalised share the gain bringing the loudest one's peak to −1 dBFS, and each is tagged with its ReplayGain
     /// and the album's.
     pub fn export(&self, album: &str) -> Result<Vec<Exported>> {
         let album = self.store.album(album)?;
         let mut exports = album.exports();
         let rate = |file: &str| album.sides.iter().find(|s| s.file == file).unwrap().rate;
-        let measured = in_parallel(&exports, |e| {
-            let range = e.start..e.end;
-            let stop = AtomicBool::new(false);
-            let store = self.store.as_ref();
-            loudness::processed(
-                store,
-                &album.id,
-                &e.file,
-                rate(&e.file),
-                range,
-                &e.sound,
-                &stop,
-            )
-        })?;
+        *self.exporting.lock().unwrap() = Some(Exporting {
+            started: Instant::now(),
+            frames: exports.iter().map(|e| e.end - e.start).collect(),
+            done: vec![0.0; exports.len()],
+        });
+        let done = |track: usize, share: f32| {
+            if let Some(exporting) = &mut *self.exporting.lock().unwrap() {
+                exporting.done[track] = share;
+            }
+        };
+        let (measured, processed): (Vec<_>, Vec<_>) = in_parallel(&exports, |track, e| {
+            let mut loudness = Loudness::new(rate(&e.file));
+            let mut frames = 0;
+            let processed = self.store.process(&album.id, e, &mut |chunk| {
+                loudness.push(chunk);
+                frames += chunk.len();
+                done(track, PROCESSING * frames as f32 / (e.end - e.start) as f32);
+            })?;
+            // An unbounded peak would normalise the album to silence without a word.
+            ensure!(loudness.peak.is_finite(), "the sound processing diverged");
+            Ok((loudness, Mutex::new(Some(processed))))
+        })?
+        .into_iter()
+        .unzip();
         let measures = || exports.iter().zip(&measured);
         let peak = (measures().filter(|(e, _)| e.sound.normalise))
             .fold(0f32, |peak, (_, l)| peak.max(l.peak));
@@ -982,7 +1013,12 @@ impl Ripper {
                 }
             }
         }
-        in_parallel(&exports, |e| self.store.export(&album.id, e))?;
+        in_parallel(&exports, |track, e| {
+            let processed = processed[track].lock().unwrap().take().unwrap();
+            processed.export(e, &mut |share| {
+                done(track, PROCESSING + (1.0 - PROCESSING) * share);
+            })
+        })?;
         Ok(exports
             .into_iter()
             .map(|e| Exported {
@@ -990,6 +1026,22 @@ impl Ripper {
                 name: e.name,
             })
             .collect())
+    }
+
+    /// The running export's progress, or the last one's: none before any.
+    pub fn export_progress(&self) -> Option<ExportProgress> {
+        let exporting = self.exporting.lock().unwrap();
+        let exporting = exporting.as_ref()?;
+        let total: u64 = exporting.frames.iter().sum();
+        let done = (exporting.frames.iter().zip(&exporting.done))
+            .map(|(&frames, &done)| frames as f64 * f64::from(done))
+            .sum::<f64>()
+            / total.max(1) as f64;
+        let elapsed = exporting.started.elapsed().as_secs_f64();
+        Some(ExportProgress {
+            tracks: exporting.done.clone(),
+            seconds_left: (done > 0.0).then(|| elapsed * (1.0 - done) / done),
+        })
     }
 
     /// Every track's tempo, key and tuning, in parallel, and each side's speed from them.
@@ -1694,17 +1746,31 @@ impl Writer {
     }
 }
 
-/// `f` of every export, each on its own thread.
+/// `f` of each export and its index, on as many threads as the cores can run beside each one's second channel
+/// thread, lest an iPhone's two performance cores be fought over by more.
 fn in_parallel<T: Send>(
     exports: &[Export],
-    f: impl Fn(&Export) -> Result<T> + Sync,
+    f: impl Fn(usize, &Export) -> Result<T> + Sync,
 ) -> Result<Vec<T>> {
+    let cores = std::thread::available_parallelism().map_or(1, usize::from);
+    let next = AtomicUsize::new(0);
+    let results: Vec<_> = (0..exports.len()).map(|_| Mutex::new(None)).collect();
     std::thread::scope(|scope| {
-        let threads: Vec<_> = (exports.iter())
-            .map(|e| scope.spawn(|| f(e).with_context(|| format!("{}/{}", e.folder, e.name))))
-            .collect();
-        threads.into_iter().map(|t| t.join().unwrap()).collect()
-    })
+        for _ in 0..(cores / 2).clamp(1, exports.len().max(1)) {
+            scope.spawn(|| {
+                loop {
+                    let i = next.fetch_add(1, Ordering::Relaxed);
+                    let Some(e) = exports.get(i) else { break };
+                    let result = f(i, e).with_context(|| format!("{}/{}", e.folder, e.name));
+                    *results[i].lock().unwrap() = Some(result);
+                }
+            });
+        }
+    });
+    results
+        .into_iter()
+        .map(|r| r.into_inner().unwrap().unwrap())
+        .collect()
 }
 
 /// Turns `part` into levels, and hands each channel's peak to the meters.

@@ -4,8 +4,8 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
 use rip_core::ports::{
-    Capture, Catalog, Fingerprints, Glitches, Input, Opened, Store, Submission, SubmissionStatus,
-    TakeWriter,
+    Capture, Catalog, Fingerprints, Glitches, Input, Opened, Processed, Store, Submission,
+    SubmissionStatus, TakeWriter,
 };
 use rip_core::{
     Album, Candidate, Criteria, Export, Field, Level, Line, Photo, PhotoKind, Reading, Release,
@@ -87,7 +87,12 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn export(&self, _: &str, _: &Export) -> Result<()> {
+    fn process<'a>(
+        &'a self,
+        _: &str,
+        _: &Export,
+        _: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<Box<dyn Processed + 'a>> {
         unreachable!()
     }
 

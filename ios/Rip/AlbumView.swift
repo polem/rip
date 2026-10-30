@@ -7,6 +7,7 @@ struct AlbumView: View {
     @State private var recording = false
     @State private var exporting = false
     @State private var exported: [Exported]?
+    @State private var progress: ExportProgress?
     @State private var analysing = false
     @State private var confirmingSubmission = false
     @State private var submitting = false
@@ -98,6 +99,17 @@ struct AlbumView: View {
                 .pickerStyle(.segmented)
                 Button(exporting ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { export() }
                     .disabled(exporting || album.sides.isEmpty)
+                if exporting, let progress {
+                    let names = album.sides.enumerated().flatMap { s, side in
+                        side.tracks.enumerated().map { t, track in "\(sideName(index: UInt32(s)))\(t + 1) \(track.title)" }
+                    }
+                    ForEach(Array(zip(names, progress.tracks).enumerated()), id: \.offset) { _, track in
+                        ProgressView(value: track.1) { Text(track.0).font(.caption) }
+                    }
+                    if let left = progress.secondsLeft {
+                        Text("About \(duration(frames: UInt64(left), rate: 1)) left").font(.caption).foregroundStyle(.secondary)
+                    }
+                }
             } footer: {
                 Text("Into \(library.exports.path(percentEncoded: false))")
             }
@@ -121,6 +133,13 @@ struct AlbumView: View {
                 }
                 .navigationTitle("Releases")
                 .toolbar { Button("Cancel") { candidates = nil } }
+            }
+        }
+        .task(id: exporting) {
+            progress = nil
+            while exporting, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                progress = library.ripper.exportProgress()
             }
         }
         .alert("Exported", isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {

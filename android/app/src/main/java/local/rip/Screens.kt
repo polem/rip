@@ -59,6 +59,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.rip_ffi.ExportProgress
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
@@ -150,6 +151,14 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
+    var progress by remember { mutableStateOf<ExportProgress?>(null) }
+    LaunchedEffect(exporting) {
+        progress = null
+        while (exporting) {
+            delay(250)
+            progress = library.ripper.exportProgress()
+        }
+    }
     var analysing by remember { mutableStateOf(false) }
     var confirmingSubmission by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
@@ -191,7 +200,18 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
                     enabled = !exporting && album.sides.isNotEmpty(),
                 ) { Text(if (exporting) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
             }
-            if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            if (exporting) {
+                val names = album.sides.flatMapIndexed { s, side ->
+                    side.tracks.mapIndexed { t, track -> "${sideName(s.toUInt())}${t + 1} ${track.title}" }
+                }
+                progress?.let { progress ->
+                    progress.tracks.zip(names).forEach { (done, name) ->
+                        Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                        LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
+                    }
+                    progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
+                } ?: LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            }
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
                 {

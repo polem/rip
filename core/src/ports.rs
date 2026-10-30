@@ -75,11 +75,24 @@ pub trait Store: Send + Sync {
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()>;
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
-    fn export(&self, album: &str, export: &Export) -> Result<()>;
+    /// Runs the track of `export` through its chain, before any gain, handing its frames to `measure` as they come:
+    /// they are kept until exported.
+    fn process<'a>(
+        &'a self,
+        album: &str,
+        export: &Export,
+        measure: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<Box<dyn Processed + 'a>>;
     /// Keeps a JPEG, a cover or a photo, as `file` in the album's folder.
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()>;
     /// Keeps what the recording of the take `file` heard and decided each second, beside it.
     fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()>;
+}
+
+/// A track's processed frames, kept until exported, then dropped.
+pub trait Processed: Send {
+    /// Encodes the frames times `export.gain` into the music folder, tagged: `progress` gets the share encoded so far.
+    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()>;
 }
 
 /// Encodes tracks into files of a lossless format, untagged: the store tags them after.
