@@ -131,7 +131,7 @@ class Library(private val context: Context) {
             )
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, file.name)
-                put(MediaStore.MediaColumns.MIME_TYPE, "audio/flac")
+                put(MediaStore.MediaColumns.MIME_TYPE, if (file.extension == "m4a") "audio/mp4" else "audio/flac")
                 put(MediaStore.MediaColumns.RELATIVE_PATH, folder)
             }
             val uri = resolver.insert(collection, values) ?: error("MediaStore refused ${file.name}")

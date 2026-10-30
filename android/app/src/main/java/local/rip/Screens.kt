@@ -61,6 +61,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Playhead
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
@@ -166,6 +167,11 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
             }
             Spacer(Modifier.height(16.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(Format.FLAC to "FLAC", Format.ALAC to "ALAC").forEach { (format, label) ->
+                    FilterChip(album.format == format, { library.change { it.setFormat(id, format) } }, { Text(label) })
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
                 OutlinedButton(
                     {
@@ -176,7 +182,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                         }
                     },
                     enabled = !exporting && album.sides.isNotEmpty(),
-                ) { Text(if (exporting) "Exporting…" else "Export FLAC") }
+                ) { Text(if (exporting) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
             }
             if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
             Spacer(Modifier.height(16.dp))

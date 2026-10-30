@@ -78,7 +78,14 @@ struct AlbumView: View {
                 Text("Measures each track's tempo and key, and checks each side's speed.")
             }
             Section {
-                Button(exporting ? "Exporting…" : "Export FLAC", systemImage: "square.and.arrow.down") { export() }
+                Picker("Format", selection: Binding(get: { album.format }, set: { format in
+                    library.change { try $0.setFormat(album: id, format: format) }
+                })) {
+                    Text("FLAC").tag(Format.flac)
+                    Text("ALAC").tag(Format.alac)
+                }
+                .pickerStyle(.segmented)
+                Button(exporting ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { export() }
                     .disabled(exporting || album.sides.isEmpty)
             } footer: {
                 Text("Into \(Library.folder.appending(path: "Music").path(percentEncoded: false))")
