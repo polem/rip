@@ -196,6 +196,7 @@ fn recorded(sides: &[&[(usize, f32)]]) -> Memory {
                 end: frames,
                 ..Track::default()
             }],
+            speed: None,
         });
         takes.insert(file, levels(stretches));
     }
@@ -326,6 +327,7 @@ fn a_track_is_heard_in_mono_at_the_fingerprint_rate() {
                 end: 192_000,
                 ..Track::default()
             }],
+            speed: None,
         }],
         ..Album::default()
     };

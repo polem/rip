@@ -1,0 +1,8 @@
+[package]
+name = "rip-analysis"
+version = "0.1.0"
+edition = "2024"
+description = "A track's tempo, key and tuning from its frames, as they stream"
+
+[dependencies]
+rustfft = "6.4.1"

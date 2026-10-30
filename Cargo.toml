@@ -1,5 +1,6 @@
 [workspace]
 members = [
+    "analysis",
     "core",
     "adapters/acoustid",
     "adapters/capture-cpal",

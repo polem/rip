@@ -6,6 +6,7 @@ fn side(file: &str, track: Track) -> Side {
         rate: 8000,
         frames: 8000,
         tracks: vec![track],
+        speed: None,
     }
 }
 
@@ -70,4 +71,29 @@ fn a_track_of_a_double_album_is_tagged_with_its_disc_release_and_position() {
     );
     assert_eq!(third.name, "C - Third.flac");
     assert_eq!(third.cover.as_deref(), Some("cover.jpg"));
+}
+
+#[test]
+fn a_track_is_tagged_with_its_rounded_tempo_and_its_key() {
+    let album = Album {
+        sides: vec![side(
+            "side-a.wav",
+            Track {
+                bpm: Some(123.6),
+                key: Some("Am".to_string()),
+                ..Track::default()
+            },
+        )],
+        ..Album::default()
+    };
+
+    let tags = &album.exports()[0].tags;
+
+    assert_eq!(
+        tags[tags.len() - 2..],
+        [
+            ("BPM".to_string(), "124".to_string()),
+            ("INITIALKEY".to_string(), "Am".to_string())
+        ]
+    );
 }
