@@ -1,7 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
-use crate::photo::Photo;
+use crate::photo::{Photo, Reading};
 use crate::sound::Sound;
 use crate::speed::SpeedCheck;
 
@@ -29,8 +29,10 @@ pub struct Album {
     pub format: Format,
     /// The fields the user typed, which neither photos nor releases overwrite.
     pub typed: Vec<Field>,
-    /// The sleeve's and labels' photos, as read.
+    /// The sleeve's and labels' photos, as recognised.
     pub photos: Vec<Photo>,
+    /// The photos' last reading: what the album holds of it is the next reading's to replace.
+    pub reading: Reading,
 }
 
 /// An album's details the user types, photos and releases fill.

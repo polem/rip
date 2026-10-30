@@ -16,8 +16,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Side, Sound, Source,
-    Status, Track,
+    Album, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Reading,
+    ReleaseTrack, Side, Sound, Source, Status, Track,
 };
 use store_files::Files;
 
@@ -43,6 +43,27 @@ pub struct Album {
     pub format: Format,
     pub typed: Vec<Field>,
     pub photos: Vec<Photo>,
+    pub reading: Reading,
+}
+
+#[uniffi::remote(Record)]
+pub struct Reading {
+    pub artist: String,
+    pub title: String,
+    pub year: String,
+    pub label: String,
+    pub catalogue_number: String,
+    pub barcode: String,
+    pub tracks: Vec<ReleaseTrack>,
+}
+
+#[uniffi::remote(Record)]
+pub struct ReleaseTrack {
+    pub position: String,
+    pub title: String,
+    pub artist: String,
+    pub seconds: Option<u32>,
+    pub musicbrainz_recording: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -329,6 +350,10 @@ impl Ripper {
 
     pub fn apply_photos(&self, album: String, photos: Vec<Photo>) -> Result<Album> {
         Ok(self.ripper.apply_photos(&album, photos)?)
+    }
+
+    pub fn apply_reading(&self, album: String, reading: Reading) -> Result<Album> {
+        Ok(self.ripper.apply_reading(&album, reading)?)
     }
 
     /// Blocks: call it off the main thread.

@@ -5,7 +5,7 @@ use std::cmp::Reverse;
 use serde::{Deserialize, Serialize};
 
 use crate::album::Field;
-use crate::release::{Criteria, Release, ReleaseTrack};
+use crate::release::{Criteria, ReleaseTrack};
 
 /// Words printed beside numbers on sleeves and labels that are no catalogue number's prefix.
 const NOT_PREFIXES: [&str; 18] = [
@@ -31,15 +31,52 @@ pub struct Line {
     pub height: f32,
 }
 
+/// What the photos show of their release, as the heuristics here or a host's language model read it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Reading {
+    pub artist: String,
+    pub title: String,
+    pub year: String,
+    pub label: String,
+    pub catalogue_number: String,
+    pub barcode: String,
+    pub tracks: Vec<ReleaseTrack>,
+}
+
+impl Reading {
+    pub fn field(&self, field: Field) -> &str {
+        match field {
+            Field::Artist => &self.artist,
+            Field::Title => &self.title,
+            Field::Year => &self.year,
+            Field::Label => &self.label,
+            Field::CatalogueNumber => &self.catalogue_number,
+            Field::Barcode => &self.barcode,
+        }
+    }
+
+    pub fn field_mut(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::Artist => &mut self.artist,
+            Field::Title => &mut self.title,
+            Field::Year => &mut self.year,
+            Field::Label => &mut self.label,
+            Field::CatalogueNumber => &mut self.catalogue_number,
+            Field::Barcode => &mut self.barcode,
+        }
+    }
+}
+
 /// The release as far as the photos show it: the two biggest names as artist and title, the one printed first
 /// being the artist, and the longest tracklist one of them lists.
-pub fn read(photos: &[Photo]) -> Release {
+pub fn read(photos: &[Photo]) -> Reading {
     let found = criteria(photos);
     let mut names = names(photos);
     names.truncate(2);
     names.sort_by_key(|(order, _)| *order);
     let mut names = names.into_iter().map(|(_, name)| name);
-    Release {
+    Reading {
         artist: names.next().unwrap_or_default(),
         title: names.next().unwrap_or_default(),
         year: found.year.unwrap_or_default(),
@@ -50,7 +87,6 @@ pub fn read(photos: &[Photo]) -> Release {
             .map(|p| tracklist(&p.lines))
             .max_by_key(Vec::len)
             .unwrap_or_default(),
-        ..Release::default()
     }
 }
 

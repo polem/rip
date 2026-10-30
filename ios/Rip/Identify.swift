@@ -2,7 +2,8 @@ import PhotosUI
 import SwiftUI
 import Vision
 
-/// Buttons reading photos of the sleeve and labels into the album: `read` comes once every photo picked is.
+/// Buttons reading photos of the sleeve and labels into the album, then all its photos together: `read` comes once
+/// they are.
 struct SleevePhotos: View {
     @Environment(Library.self) private var library
     let id: String
@@ -10,13 +11,14 @@ struct SleevePhotos: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
     @State private var reading = 0
+    @State private var readingSleeve = false
 
     var body: some View {
-        let title = reading > 0 ? "Reading…" : "Read photos of the sleeve"
+        let title = reading > 0 ? "Reading…" : readingSleeve ? "Reading the sleeve…" : "Read photos of the sleeve"
         PhotosPicker(selection: $picked, matching: .images) {
             Label(title, systemImage: "text.viewfinder")
         }
-        .disabled(reading > 0)
+        .disabled(reading > 0 || readingSleeve)
         .onChange(of: picked) {
             for item in picked {
                 add { try await item.loadTransferable(type: Data.self) }
@@ -31,6 +33,10 @@ struct SleevePhotos: View {
                 }
         }
         #endif
+        if library.album(id)?.photos.isEmpty == false {
+            Button("Read the photos again", systemImage: "arrow.clockwise") { readSleeve() }
+                .disabled(reading > 0 || readingSleeve)
+        }
     }
 
     private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
@@ -45,7 +51,25 @@ struct SleevePhotos: View {
                 library.error = "\(error)"
             }
             reading -= 1
-            if reading == 0 { read() }
+            if reading == 0 { readSleeve() }
+        }
+    }
+
+    /// With the on-device language model when there is one, else with the core's heuristics.
+    private func readSleeve() {
+        readingSleeve = true
+        Task { [id] in
+            do {
+                let photos = library.album(id)?.photos ?? []
+                let reading = try await Task.detached { try await modelReading(photos) }.value
+                await library.changeDetached { ripper in
+                    try reading.map { try ripper.applyReading(album: id, reading: $0) } ?? ripper.applyPhotos(album: id, photos: [])
+                }
+            } catch {
+                library.error = "\(error)"
+            }
+            readingSleeve = false
+            read()
         }
     }
 }

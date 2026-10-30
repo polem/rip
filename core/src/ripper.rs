@@ -14,7 +14,7 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Field, Format, Side, Track, side_name};
 use crate::levels::{self, Meter};
-use crate::photo::{self, Photo};
+use crate::photo::{self, Photo, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, Submission,
@@ -189,26 +189,42 @@ impl Ripper {
         *self.sources.lock().unwrap() = sources;
     }
 
-    /// Fills the album from what the photos show, with those it had: a field is filled when the user typed nothing
-    /// into it and it holds nothing but what the photos showed before. A tracklist names the sides whose tracks are
-    /// all untitled, of a record no release named yet.
+    /// Adds photos to the album and fills it from what all its photos show, as `apply_reading` does.
     pub fn apply_photos(&self, album: &str, photos: Vec<Photo>) -> Result<Album> {
         let mut album = self.store.album(album)?;
-        let before = photo::read(&album.photos);
         album.photos.extend(photos);
-        let read = photo::read(&album.photos);
+        let reading = photo::read(&album.photos);
+        self.read_into(album, reading)
+    }
+
+    /// Fills the album from a reading of its photos: a field is filled when the user typed nothing into it and it
+    /// holds nothing but what the last reading gave. The tracklist names the sides whose tracks are all untitled or
+    /// titled as the last reading named them, of a record no release named yet.
+    pub fn apply_reading(&self, album: &str, reading: Reading) -> Result<Album> {
+        let album = self.store.album(album)?;
+        self.read_into(album, reading)
+    }
+
+    fn read_into(&self, mut album: Album, mut reading: Reading) -> Result<Album> {
+        let before = std::mem::take(&mut album.reading);
         for field in Field::ALL {
-            let value = read.field(field);
-            if !value.is_empty()
-                && !album.typed.contains(&field)
+            let value = reading.field(field);
+            if value.is_empty() {
+                // Still what the album holds from the photos, for the next reading to replace.
+                *reading.field_mut(field) = before.field(field).to_string();
+            } else if !album.typed.contains(&field)
                 && ["", before.field(field)].contains(&album.field(field))
             {
                 *album.field_mut(field) = value.to_string();
             }
         }
-        if album.discogs_id.is_none() && album.musicbrainz_id.is_none() {
-            self.name_tracks(&mut album, &read.tracks, true)?;
+        if reading.tracks.is_empty() {
+            reading.tracks = before.tracks.clone();
         }
+        if album.discogs_id.is_none() && album.musicbrainz_id.is_none() {
+            self.name_tracks(&mut album, &reading.tracks, Some(&before.tracks))?;
+        }
+        album.reading = reading;
         self.store.save(&album)?;
         Ok(album)
     }
@@ -616,7 +632,7 @@ impl Ripper {
             Source::Discogs => (Some(id.to_string()), release.musicbrainz_id),
             Source::MusicBrainz => (release.discogs_id, Some(id.to_string())),
         };
-        self.name_tracks(&mut album, &release.tracks, false)?;
+        self.name_tracks(&mut album, &release.tracks, None)?;
         // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
         if let Some(cover) = release.cover.and_then(|url| {
             (catalog.image(&url))
@@ -638,17 +654,22 @@ impl Ripper {
         Ok(before)
     }
 
-    /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ.
+    /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ; with a
+    /// `previous` tracklist, only the sides untitled or titled after it.
     fn name_tracks(
         &self,
         album: &mut Album,
         tracklist: &[ReleaseTrack],
-        untitled_only: bool,
+        previous: Option<&[ReleaseTrack]>,
     ) -> Result<()> {
         let by_side = tracks_by_side(tracklist, &album.sides);
-        for (side, tracks) in album.sides.iter_mut().zip(by_side) {
-            let titled = side.tracks.iter().any(|t| !t.title.is_empty());
-            if side.frames == 0 || tracks.is_empty() || (untitled_only && titled) {
+        let previous = previous.map(|p| tracks_by_side(p, &album.sides));
+        for (s, (side, tracks)) in album.sides.iter_mut().zip(by_side).enumerate() {
+            let titles = || side.tracks.iter().map(|t| t.title.as_str());
+            let renamable = previous.as_ref().is_none_or(|p| {
+                titles().all(str::is_empty) || titles().eq(p[s].iter().map(|t| t.title.as_str()))
+            });
+            if side.frames == 0 || tracks.is_empty() || !renamable {
                 continue;
             }
             if side.tracks.len() != tracks.len() {

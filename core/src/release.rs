@@ -74,7 +74,8 @@ impl Release {
     }
 }
 
-#[derive(Clone, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct ReleaseTrack {
     /// As printed: `A1`, `B`, `C2`…
     pub position: String,

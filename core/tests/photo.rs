@@ -1,5 +1,5 @@
 use rip_core::photo::{criteria, read, tracklist};
-use rip_core::{Criteria, Line, Photo, ReleaseTrack};
+use rip_core::{Criteria, Line, Photo, Reading, ReleaseTrack};
 
 /// A photo whose lines all have the same height.
 fn photo(text: &str) -> Photo {
@@ -117,6 +117,34 @@ fn the_two_biggest_names_are_the_artist_and_the_title_in_the_order_printed() {
     assert_eq!(
         (found.artist.as_str(), found.title.as_str()),
         ("DAFT PUNK", "Discovery")
+    );
+}
+
+#[test]
+fn a_sleeve_s_front_and_back_read_as_a_whole_reading() {
+    let front = sized(&[("DAFT PUNK", 0.12), ("Discovery", 0.10)]);
+    let back = photo(
+        "A1 One More Time 5:20\n\
+         A2. Aerodynamic\n\
+         Cat. No.: STR-12345\n\
+         ℗ 2001 Virgin Records Ltd.\n\
+         5 099749 123458",
+    );
+
+    assert_eq!(
+        read(&[front, back]),
+        Reading {
+            artist: "DAFT PUNK".to_string(),
+            title: "Discovery".to_string(),
+            year: "2001".to_string(),
+            label: "Virgin Records".to_string(),
+            catalogue_number: "STR-12345".to_string(),
+            barcode: "5099749123458".to_string(),
+            tracks: vec![
+                track("A1", "One More Time", Some(320)),
+                track("A2", "Aerodynamic", None),
+            ],
+        }
     );
 }
 

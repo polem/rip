@@ -7,8 +7,8 @@ use rip_core::ports::{
     TakeWriter,
 };
 use rip_core::{
-    Album, Candidate, Criteria, Export, Field, Level, Line, Photo, Release, ReleaseTrack, Ripper,
-    Side, Source, Track,
+    Album, Candidate, Criteria, Export, Field, Level, Line, Photo, Reading, Release, ReleaseTrack,
+    Ripper, Side, Source, Track,
 };
 use rtrb::Producer;
 
@@ -471,4 +471,108 @@ fn a_search_skips_the_catalogues_switched_off() {
 
     let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["m1"]);
+}
+
+fn read_track(position: &str, title: &str, seconds: Option<u32>) -> ReleaseTrack {
+    ReleaseTrack {
+        seconds,
+        ..release_track(position, title)
+    }
+}
+
+fn titles(album: &Album, side: usize) -> Vec<&str> {
+    (album.sides[side].tracks.iter())
+        .map(|t| t.title.as_str())
+        .collect()
+}
+
+#[test]
+fn a_reading_replaces_what_photos_read_and_names_each_side_by_position_but_keeps_what_the_user_typed()
+ {
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)], &[(90, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+    let front = photo(&[("Artsit", 0.1), ("Recrod", 0.08)]);
+    let back = photo(&[("A1 Frist 1:00", 0.02), ("A2 Secnod 0:50", 0.02)]);
+    ripper.apply_photos("1", vec![front, back]).unwrap();
+    ripper
+        .set_field("1", Field::Title, "Typed Title".to_string())
+        .unwrap();
+    let reading = Reading {
+        artist: "Artist".to_string(),
+        title: "Record".to_string(),
+        label: "Label".to_string(),
+        tracks: vec![
+            ReleaseTrack {
+                artist: "Guest".to_string(),
+                ..read_track("A1", "First", Some(60))
+            },
+            read_track("A2", "Second", Some(50)),
+            read_track("B", "Third", Some(90)),
+        ],
+        ..Reading::default()
+    };
+
+    let album = ripper.apply_reading("1", reading).unwrap();
+
+    assert_eq!(
+        (
+            album.artist.as_str(),
+            album.title.as_str(),
+            album.label.as_str()
+        ),
+        ("Artist", "Typed Title", "Label")
+    );
+    assert_eq!(titles(&album, 0), ["First", "Second"]);
+    assert_eq!(titles(&album, 1), ["Third"]);
+    assert_eq!(album.sides[0].tracks[0].artist, "Guest");
+    let seconds: Vec<_> = (album.sides.iter().flat_map(|s| &s.tracks))
+        .map(|t| t.release_seconds)
+        .collect();
+    assert_eq!(seconds, [Some(60), Some(50), Some(90)]);
+}
+
+#[test]
+fn a_new_reading_renames_the_sides_the_last_one_named_but_not_a_side_the_user_retitled() {
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)], &[(90, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+    let first = Reading {
+        tracks: vec![
+            read_track("A1", "First", None),
+            read_track("A2", "Second", None),
+            read_track("B", "Tird", None),
+        ],
+        ..Reading::default()
+    };
+    ripper.apply_reading("1", first).unwrap();
+    ripper
+        .set_track_title("1", 0, 1, "Mine".to_string())
+        .unwrap();
+    let again = Reading {
+        tracks: vec![
+            read_track("A1", "Uno", None),
+            read_track("A2", "Dos", None),
+            read_track("B", "Third", None),
+        ],
+        ..Reading::default()
+    };
+
+    let album = ripper.apply_reading("1", again).unwrap();
+
+    assert_eq!(titles(&album, 0), ["First", "Mine"]);
+    assert_eq!(titles(&album, 1), ["Third"]);
+}
+
+#[test]
+fn a_field_a_reading_leaves_empty_stays_the_next_reading_s_to_replace() {
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+    let artist = |artist: &str| Reading {
+        artist: artist.to_string(),
+        ..Reading::default()
+    };
+    ripper.apply_reading("1", artist("Artsit")).unwrap();
+    ripper.apply_reading("1", artist("")).unwrap();
+
+    let album = ripper.apply_reading("1", artist("Artist")).unwrap();
+
+    assert_eq!(album.artist, "Artist");
 }
