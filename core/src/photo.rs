@@ -1,27 +1,273 @@
-//! Search criteria read off the text and barcodes recognised in a sleeve's and its labels' photos.
+//! What a sleeve's and its labels' photos tell of their release, read off the text and barcodes recognised in them.
 
-use crate::release::Criteria;
+use std::cmp::Reverse;
+
+use serde::{Deserialize, Serialize};
+
+use crate::album::Field;
+use crate::release::{Criteria, Release, ReleaseTrack};
 
 /// Words printed beside numbers on sleeves and labels that are no catalogue number's prefix.
 const NOT_PREFIXES: [&str; 18] = [
     "SIDE", "LC", "LP", "EP", "CD", "RPM", "STEREO", "MONO", "CAT", "NO", "VOL", "DISC", "TRACK",
     "PART", "ISBN", "ISRC", "UPC", "EAN",
 ];
+/// The most suggestions a field gets from the photos.
+pub(crate) const SUGGESTIONS: usize = 8;
 
-/// `texts` one per photo, `barcodes` as the scanner decoded them: only what is plainly there is kept, the label,
-/// artist and title are left to the search.
-pub fn criteria(texts: &[String], barcodes: &[String]) -> Criteria {
+/// A photo's recognised text, line by line in reading order, and the barcodes decoded in it.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Photo {
+    pub lines: Vec<Line>,
+    pub barcodes: Vec<String>,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Line {
+    pub text: String,
+    /// Its bounding box's height, relative to the photo's.
+    pub height: f32,
+}
+
+/// The release as far as the photos show it: the two biggest names as artist and title, the one printed first
+/// being the artist, and the longest tracklist one of them lists.
+pub fn read(photos: &[Photo]) -> Release {
+    let found = criteria(photos);
+    let mut names = names(photos);
+    names.truncate(2);
+    names.sort_by_key(|(order, _)| *order);
+    let mut names = names.into_iter().map(|(_, name)| name);
+    Release {
+        artist: names.next().unwrap_or_default(),
+        title: names.next().unwrap_or_default(),
+        year: found.year.unwrap_or_default(),
+        label: found.label.unwrap_or_default(),
+        catalogue_number: found.catalogue_number.unwrap_or_default(),
+        barcode: found.barcode.unwrap_or_default(),
+        tracks: (photos.iter())
+            .map(|p| tracklist(&p.lines))
+            .max_by_key(Vec::len)
+            .unwrap_or_default(),
+        ..Release::default()
+    }
+}
+
+/// What is plainly printed: the catalogue number after `Cat. No.` first, then one on a label's photo, then the
+/// first found; the year after ℗ or © first; the scanned barcode first.
+pub fn criteria(photos: &[Photo]) -> Criteria {
+    let texts = texts(photos);
     Criteria {
-        barcode: barcodes
-            .iter()
-            .map(|b| b.trim())
-            .find(|b| b.bytes().all(|c| c.is_ascii_digit()) && is_ean(b))
-            .map(str::to_string)
-            .or_else(|| texts.iter().flat_map(|t| t.lines()).find_map(barcode)),
-        catalogue_number: catalogue_number(texts),
-        year: year(texts),
+        barcode: barcodes(photos).into_iter().next(),
+        catalogue_number: codes(&texts)
+            .min_by_key(|(score, _)| Reverse(*score))
+            .map(|(_, code)| code),
+        label: lines(&texts).find_map(label),
+        year: years(&texts)
+            .min_by_key(|(marked, _)| !marked)
+            .map(|(_, year)| year),
         ..Criteria::default()
     }
+}
+
+/// What the photos show that could fill `field`, likeliest first.
+pub fn suggestions(photos: &[Photo], field: Field) -> Vec<String> {
+    let texts = texts(photos);
+    let names = || names(photos).into_iter().map(|(_, name)| name);
+    let found: Vec<String> = match field {
+        Field::Artist | Field::Title => names().collect(),
+        Field::Label => lines(&texts).filter_map(label).chain(names()).collect(),
+        Field::Year => years(&texts).map(|(_, year)| year).collect(),
+        Field::CatalogueNumber => codes(&texts).map(|(_, code)| code).collect(),
+        Field::Barcode => barcodes(photos),
+    };
+    let mut unique = Vec::new();
+    for found in found {
+        if unique.len() < SUGGESTIONS && !unique.contains(&found) {
+            unique.push(found);
+        }
+    }
+    unique
+}
+
+/// One text per photo, its lines joined.
+fn texts(photos: &[Photo]) -> Vec<String> {
+    (photos.iter())
+        .map(|p| {
+            (p.lines.iter().map(|l| l.text.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .collect()
+}
+
+fn lines(texts: &[String]) -> impl Iterator<Item = &str> {
+    texts.iter().flat_map(|t| t.lines())
+}
+
+/// The scanned ones first, then those printed under their bars.
+fn barcodes(photos: &[Photo]) -> Vec<String> {
+    let scanned = (photos.iter().flat_map(|p| &p.barcodes))
+        .map(|b| b.trim())
+        .filter(|b| b.bytes().all(|c| c.is_ascii_digit()) && is_ean(b))
+        .map(str::to_string);
+    let printed = (photos.iter().flat_map(|p| &p.lines)).filter_map(|l| barcode(&l.text));
+    scanned.chain(printed).collect()
+}
+
+/// The lines that may name the artist, the title or the label, biggest first, each with its rank in reading order
+/// across the photos.
+fn names(photos: &[Photo]) -> Vec<(usize, String)> {
+    let mut lines: Vec<(usize, &Line)> = (photos.iter().flat_map(|p| &p.lines))
+        .enumerate()
+        .filter(|(_, l)| is_name(l.text.trim()))
+        .collect();
+    lines.sort_by(|(_, a), (_, b)| b.height.total_cmp(&a.height));
+    let mut names: Vec<(usize, String)> = Vec::new();
+    for (order, line) in lines {
+        let name = line.text.trim();
+        if !names.iter().any(|(_, n)| n.eq_ignore_ascii_case(name)) {
+            names.push((order, name.to_string()));
+        }
+    }
+    names
+}
+
+/// Words, not a side, a track, a code, a year nor a format.
+fn is_name(line: &str) -> bool {
+    let tokens: Vec<&str> = line.split_whitespace().map(trim).collect();
+    line.chars().filter(|c| c.is_alphabetic()).count() >= 2
+        && side_header(line).is_none()
+        && position(line, None).is_none()
+        && (0..tokens.len()).all(|i| {
+            as_year(tokens[i]).is_none()
+                && !NOT_PREFIXES.contains(&tokens[i].to_uppercase().as_str())
+                && code_at(&tokens[i..]).is_none()
+        })
+}
+
+/// The label a line credits: `Strictly Records` in `℗ 1994 Strictly Records Ltd.`.
+fn label(line: &str) -> Option<String> {
+    let tokens: Vec<&str> = line.split_whitespace().map(trim).collect();
+    let end = (tokens.iter())
+        .position(|t| t.eq_ignore_ascii_case("records") || t.eq_ignore_ascii_case("recordings"))?;
+    let start = (0..end)
+        .rev()
+        .take_while(|&i| tokens[i].starts_with(char::is_uppercase))
+        .last()?;
+    Some(tokens[start..=end].join(" "))
+}
+
+/// The tracks a sleeve or label lists, in order: `A1 Title 5:32`, `A1. Title`, `B2 - Title (4:10)`, or numbered
+/// under a `Side A`. A line is a track only when its position follows the last one's, so stray numbers are not.
+pub fn tracklist(lines: &[Line]) -> Vec<ReleaseTrack> {
+    let mut tracks = Vec::new();
+    let mut side = None;
+    let mut last = None;
+    for line in lines {
+        let text = line.text.trim();
+        if let Some(letter) = side_header(text) {
+            side = Some(letter);
+            continue;
+        }
+        let Some((printed, at, rest)) = position(text, side) else {
+            continue;
+        };
+        let (title, seconds) = duration(rest);
+        if !follows(last, at) || !title.chars().any(char::is_alphabetic) {
+            continue;
+        }
+        last = Some(at);
+        tracks.push(ReleaseTrack {
+            position: printed,
+            title,
+            seconds,
+            ..ReleaseTrack::default()
+        });
+    }
+    tracks
+}
+
+/// A side and a number on it, either missing.
+type At = (Option<char>, Option<u32>);
+
+/// The record's first track, the next side's first, or the side's next.
+fn follows(last: Option<At>, (side, number): At) -> bool {
+    let first = matches!(number, None | Some(1));
+    let Some((last_side, last_number)) = last else {
+        return first;
+    };
+    let next_side = last_side.and_then(|s| char::from_u32(u32::from(s) + 1));
+    (side == last_side && number.is_some() && number == last_number.map(|n| n + 1))
+        || (first && side.is_some() && side == next_side)
+}
+
+/// `Side A`, `Side 2`, `Side One`: the side's letter.
+fn side_header(line: &str) -> Option<char> {
+    let tokens: Vec<&str> = line.split_whitespace().map(trim).collect();
+    let [word, name] = tokens[..] else {
+        return None;
+    };
+    if !word.eq_ignore_ascii_case("side") {
+        return None;
+    }
+    if let [letter @ b'A'..=b'Z'] = name.to_ascii_uppercase().as_bytes() {
+        return Some(char::from(*letter));
+    }
+    let words = ["one", "two", "three", "four", "five", "six"];
+    let number = match words.iter().position(|w| name.eq_ignore_ascii_case(w)) {
+        Some(i) => i as u8 + 1,
+        None => name.parse::<u8>().ok().filter(|n| (1..=26).contains(n))?,
+    };
+    Some(char::from(b'A' + number - 1))
+}
+
+/// The track position starting the line, as printed and as a side and number, and the rest of the line: `A1`, a
+/// letter or a number followed by `.`, `)` or ` - `, or a bare number under a side's header.
+fn position(line: &str, side: Option<char>) -> Option<(String, At, &str)> {
+    let (first, rest) = line.split_once(char::is_whitespace)?;
+    let token = first.trim_end_matches(['.', ')', ':']);
+    let (dashed, rest) = match rest.trim_start().strip_prefix(['-', '–']) {
+        Some(after) => (true, after.trim_start()),
+        None => (false, rest.trim_start()),
+    };
+    let separated = dashed || token.len() < first.len();
+    let split = (token.find(|c: char| !c.is_ascii_uppercase())).unwrap_or(token.len());
+    let (letters, digits) = token.split_at(split);
+    let number: Option<u32> = match digits {
+        "" => None,
+        _ if digits.len() <= 2 && digits.bytes().all(|c| c.is_ascii_digit()) => {
+            Some(digits.parse().unwrap())
+        }
+        _ => return None,
+    };
+    let at = match (letters, number) {
+        ("AA", _) if number.is_some() || separated => (Some('B'), number),
+        (letter, _) if letter.len() == 1 && (number.is_some() || separated) => {
+            (letter.chars().next(), number)
+        }
+        ("", Some(n)) if separated || side.is_some() => {
+            let printed = side.map_or(n.to_string(), |s| format!("{s}{n}"));
+            return Some((printed, (side, number), rest));
+        }
+        _ => return None,
+    };
+    Some((token.to_string(), at, rest))
+}
+
+/// The title without the length ending it, `5:32` or `(4:10)`, and that length in seconds.
+fn duration(rest: &str) -> (String, Option<u32>) {
+    let (title, last) = rest.rsplit_once(char::is_whitespace).unwrap_or(("", rest));
+    let seconds = (last.trim_matches(['(', ')', '[', ']']).split_once(':'))
+        .filter(|(m, s)| {
+            (1..=2).contains(&m.len())
+                && s.len() == 2
+                && m.bytes().chain(s.bytes()).all(|c| c.is_ascii_digit())
+        })
+        .map(|(m, s)| m.parse::<u32>().unwrap() * 60 + s.parse::<u32>().unwrap());
+    let title = if seconds.is_some() { title } else { rest };
+    (title.trim_end_matches([' ', '-', '–']).to_string(), seconds)
 }
 
 /// An EAN-13 or UPC-A of 12 or 13 digits whose last is their check digit.
@@ -59,35 +305,30 @@ fn barcode(line: &str) -> Option<String> {
     })
 }
 
-/// The likeliest label-style code, `STR 12345`, `XL-123`, `ZTT 12IS 1`: one after `Cat. No.` first, then one on a
-/// label's photo, then the first found.
-fn catalogue_number(texts: &[String]) -> Option<String> {
-    let mut best: Option<(u8, String)> = None;
-    for text in texts {
+/// Every label-style code, `STR 12345`, `XL-123`, `ZTT 12IS 1`, scored: higher after `Cat. No.`, and on a label's
+/// photo.
+fn codes(texts: &[String]) -> impl Iterator<Item = (u8, String)> {
+    texts.iter().flat_map(|text| {
         // Labels print their speed; sleeves' tracklists print side names too.
         let label = text
             .split_whitespace()
             .any(|t| trim(t).eq_ignore_ascii_case("RPM"));
-        for line in text.lines() {
+        text.lines().flat_map(move |line| {
             let tokens: Vec<&str> = line.split_whitespace().map(trim).collect();
             let mut after_keyword = false;
-            for i in 0..tokens.len() {
-                let keyword = matches!(
-                    tokens[i].to_lowercase().as_str(),
-                    "cat" | "cat.no" | "catalogue" | "catalog" | "no" | "nr" | "ref"
-                );
-                after_keyword |= keyword;
-                let Some(code) = code_at(&tokens[i..]) else {
-                    continue;
-                };
-                let score = 2 * u8::from(after_keyword) + u8::from(label);
-                if best.as_ref().is_none_or(|(s, _)| score > *s) {
-                    best = Some((score, code));
-                }
-            }
-        }
-    }
-    best.map(|(_, code)| code)
+            (0..tokens.len())
+                .filter_map(|i| {
+                    let keyword = matches!(
+                        tokens[i].to_lowercase().as_str(),
+                        "cat" | "cat.no" | "catalogue" | "catalog" | "no" | "nr" | "ref"
+                    );
+                    after_keyword |= keyword;
+                    let code = code_at(&tokens[i..])?;
+                    Some((2 * u8::from(after_keyword) + u8::from(label), code))
+                })
+                .collect::<Vec<_>>()
+        })
+    })
 }
 
 /// The code starting `tokens`: `XL-123` in one token, else letters, an optional `12IS`, then digits.
@@ -130,26 +371,21 @@ fn is_number(token: &str) -> bool {
         && as_year(token).is_none()
 }
 
-/// A year after ℗ or ©, else the first standing alone.
-fn year(texts: &[String]) -> Option<String> {
-    let mut alone = None;
-    for line in texts.iter().flat_map(|t| t.lines()) {
+/// Every year standing alone, and whether ℗ or © marks it.
+fn years(texts: &[String]) -> impl Iterator<Item = (bool, String)> {
+    lines(texts).flat_map(|line| {
         let tokens: Vec<&str> = line.split_whitespace().collect();
-        for (i, token) in tokens.iter().enumerate() {
-            let Some(year) = as_year(trim(token.trim_start_matches(['℗', '©']))) else {
-                continue;
-            };
-            let marked = tokens[i.saturating_sub(2)..=i].iter().any(|t| {
-                let t = t.to_lowercase();
-                t.contains(['℗', '©']) || t.contains("(p)") || t.contains("(c)")
-            });
-            if marked {
-                return Some(year.to_string());
-            }
-            alone.get_or_insert(year.to_string());
-        }
-    }
-    alone
+        (0..tokens.len())
+            .filter_map(|i| {
+                let year = as_year(trim(tokens[i].trim_start_matches(['℗', '©'])))?;
+                let marked = tokens[i.saturating_sub(2)..=i].iter().any(|t| {
+                    let t = t.to_lowercase();
+                    t.contains(['℗', '©']) || t.contains("(p)") || t.contains("(c)")
+                });
+                Some((marked, year.to_string()))
+            })
+            .collect::<Vec<_>>()
+    })
 }
 
 fn as_year(token: &str) -> Option<&str> {

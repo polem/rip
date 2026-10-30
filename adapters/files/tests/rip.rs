@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use anyhow::Result;
-use rip_core::Ripper;
 use rip_core::ports::{Capture, Glitches, Input, Opened};
+use rip_core::{Field, Ripper};
 use rtrb::Producer;
 use store_files::Files;
 
@@ -66,9 +66,13 @@ fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
     )
     .unwrap();
     let id = ripper.create_album().unwrap().id;
-    ripper
-        .set_details(&id, "Artist".into(), "Record".into(), "1977".into())
-        .unwrap();
+    for (field, value) in [
+        (Field::Artist, "Artist"),
+        (Field::Title, "Record"),
+        (Field::Year, "1977"),
+    ] {
+        ripper.set_field(&id, field, value.into()).unwrap();
+    }
 
     ripper.start(&id, None, 0).unwrap();
     while ripper.status().frames < 79 * 8000 {

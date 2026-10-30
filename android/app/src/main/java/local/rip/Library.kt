@@ -19,6 +19,7 @@ import uniffi.rip_ffi.DiscogsAuthorization
 import uniffi.rip_ffi.DiscogsToken
 import uniffi.rip_ffi.Ripper
 import uniffi.rip_ffi.Side
+import uniffi.rip_ffi.Source
 import uniffi.rip_ffi.servePage
 import uniffi.rip_ffi.sideName
 import uniffi.rip_ffi.speedWarns
@@ -28,6 +29,7 @@ class Library(private val context: Context) {
     private val music = File(context.filesDir, "Music")
     private val takes = File(context.filesDir, "Takes")
     private val secrets = Secrets(context)
+    private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val ripper = Ripper(takes.path, music.path, null)
     var error by mutableStateOf<String?>(null)
     var albums by mutableStateOf(emptyList<Album>())
@@ -36,6 +38,13 @@ class Library(private val context: Context) {
         private set
     var acoustidKey by mutableStateOf<String?>(null)
         private set
+    var searchDiscogs by mutableStateOf(settings.getBoolean(SEARCH_DISCOGS, true))
+        private set
+    var searchMusicBrainz by mutableStateOf(settings.getBoolean(SEARCH_MUSICBRAINZ, true))
+        private set
+
+    /** Discogs searches only as a signed-in user. */
+    val sources get() = listOfNotNull(Source.DISCOGS.takeIf { searchDiscogs && discogsConnected }, Source.MUSIC_BRAINZ.takeIf { searchMusicBrainz })
     private var discogsAuthorization: DiscogsAuthorization? = null
     private var seeded: String? = null
 
@@ -47,6 +56,7 @@ class Library(private val context: Context) {
         }
         acoustidKey = secrets.read(ACOUSTID)
         ripper.setAcoustidKey(acoustidKey)
+        ripper.setSources(sources)
     }
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
@@ -95,6 +105,14 @@ class Library(private val context: Context) {
         secrets.write(DISCOGS, token?.let { "${it.token}\n${it.secret}" })
         ripper.setDiscogsToken(token?.token, token?.secret)
         discogsConnected = token != null
+        ripper.setSources(sources)
+    }
+
+    fun setSearch(discogs: Boolean = searchDiscogs, musicBrainz: Boolean = searchMusicBrainz) {
+        settings.edit().putBoolean(SEARCH_DISCOGS, discogs).putBoolean(SEARCH_MUSICBRAINZ, musicBrainz).apply()
+        searchDiscogs = discogs
+        searchMusicBrainz = musicBrainz
+        ripper.setSources(sources)
     }
 
     fun saveAcoustidKey(key: String?) {
@@ -165,6 +183,8 @@ class Library(private val context: Context) {
 
 private const val DISCOGS = "discogs"
 private const val ACOUSTID = "acoustid"
+private const val SEARCH_DISCOGS = "searchDiscogs"
+private const val SEARCH_MUSICBRAINZ = "searchMusicBrainz"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())
 

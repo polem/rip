@@ -3,11 +3,13 @@ package local.rip
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -15,6 +17,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -27,6 +30,17 @@ fun SettingsScreen(library: Library) {
     val scope = rememberCoroutineScope()
     var connecting by remember { mutableStateOf(false) }
     Page("Settings") {
+        Text("Search", style = MaterialTheme.typography.titleMedium)
+        Text("Searched after reading photos, and for suggestions while typing. Discogs once connected.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Search Discogs", Modifier.weight(1f))
+            Switch(library.searchDiscogs, { library.setSearch(discogs = it) }, enabled = library.discogsConnected)
+        }
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Search MusicBrainz", Modifier.weight(1f))
+            Switch(library.searchMusicBrainz, { library.setSearch(musicBrainz = it) })
+        }
+        Spacer(Modifier.height(24.dp))
         Text("Discogs", style = MaterialTheme.typography.titleMedium)
         Text("Searches Discogs as you: with covers, and more searches a minute.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         if (library.discogsConnected) {

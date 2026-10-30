@@ -12,6 +12,9 @@ struct AlbumView: View {
     @State private var submitting = false
     @State private var submitted: Int?
     @State private var confirmingSeed = false
+    @State private var searching = false
+    @State private var candidates: [Candidate]?
+    @State private var undoable = false
     @Environment(\.webAuthenticationSession) private var session
 
     var body: some View {
@@ -21,14 +24,7 @@ struct AlbumView: View {
     }
 
     private func form(_ album: Album) -> some View {
-        let field = { (keyPath: WritableKeyPath<Album, String>) in
-            Binding(get: { album[keyPath: keyPath] }, set: { value in
-                var details = album
-                details[keyPath: keyPath] = value
-                library.change { try $0.setDetails(id: id, artist: details.artist, title: details.title, year: details.year) }
-            })
-        }
-        return Form {
+        Form {
             if let cover = library.cover(album) {
                 AsyncImage(url: cover) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
                     // Applying another release rewrites the same file.
@@ -36,13 +32,22 @@ struct AlbumView: View {
                     .frame(maxWidth: .infinity, maxHeight: 280)
             }
             Section("Record") {
-                TextField("Artist", text: field(\.artist))
-                TextField("Title", text: field(\.title))
-                TextField("Year", text: field(\.year))
-                NavigationLink {
-                    IdentifyView(id: id)
-                } label: {
-                    Label("Identify", systemImage: "text.viewfinder")
+                DetailField(album: album, field: .artist, name: "Artist")
+                DetailField(album: album, field: .title, name: "Title")
+                DetailField(album: album, field: .year, name: "Year")
+                DetailField(album: album, field: .label, name: "Label")
+                DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
+                DetailField(album: album, field: .barcode, name: "Barcode")
+                SleevePhotos(id: id) { if !library.sources.isEmpty { search() } }
+                if !library.sources.isEmpty {
+                    Button(searching ? "Searching…" : "Search releases", systemImage: "magnifyingglass") { search() }
+                        .disabled(searching)
+                }
+                if undoable {
+                    Button("Undo release", systemImage: "arrow.uturn.backward") {
+                        undoable = false
+                        library.change { try $0.undoRelease(album: id) }
+                    }
                 }
             }
             Section("Sides") {
@@ -106,6 +111,18 @@ struct AlbumView: View {
         }
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
         .sheet(isPresented: $recording) { RecordView(id: id) }
+        .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
+            NavigationStack {
+                Form {
+                    CandidatesSection(id: id, candidates: candidates ?? []) {
+                        candidates = nil
+                        undoable = true
+                    }
+                }
+                .navigationTitle("Releases")
+                .toolbar { Button("Cancel") { candidates = nil } }
+            }
+        }
         .alert("Exported", isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
         } message: {
             Text("\(exported?.count ?? 0) tracks")
@@ -125,6 +142,14 @@ struct AlbumView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.")
+        }
+    }
+
+    private func search() {
+        searching = true
+        Task { [id] in
+            candidates = await library.detached { try $0.searchAlbum(album: id) }
+            searching = false
         }
     }
 
@@ -166,6 +191,64 @@ struct AlbumView: View {
         Task { [id] in
             exported = await library.detached { try $0.export(album: id) }
             exporting = false
+        }
+    }
+}
+
+/// A field of the album, with what its photos show and, as it is typed, what the catalogues know, to tap in.
+private struct DetailField: View {
+    @Environment(Library.self) private var library
+    let album: Album
+    let field: Field
+    let name: String
+    @State private var typed: String?
+    @State private var online: [String] = []
+
+    var body: some View {
+        let value = album[keyPath: field.value]
+        var seen: Set<String> = [value]
+        let chips = (online + photoSuggestions(photos: album.photos, field: field)).filter { seen.insert($0).inserted }
+        VStack(alignment: .leading) {
+            TextField(name, text: Binding(get: { value }, set: { set($0); typed = $0 }))
+            if !chips.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(chips, id: \.self) { chip in
+                            Button(chip) {
+                                online = []
+                                set(chip)
+                            }
+                                .buttonStyle(.bordered)
+                                .controlSize(.small)
+                        }
+                    }
+                }
+            }
+        }
+        .task(id: typed) {
+            online = []
+            guard let typed, !typed.isEmpty, !library.sources.isEmpty,
+                  (try? await Task.sleep(for: .milliseconds(400))) != nil else { return }
+            let (ripper, field) = (library.ripper, field)
+            let found = await Task.detached { (try? ripper.suggest(field: field, typed: typed)) ?? [] }.value
+            if !Task.isCancelled { online = found }
+        }
+    }
+
+    private func set(_ value: String) {
+        library.change { try $0.setField(id: album.id, field: field, value: value) }
+    }
+}
+
+private extension Field {
+    var value: KeyPath<Album, String> {
+        switch self {
+        case .artist: \.artist
+        case .title: \.title
+        case .year: \.year
+        case .label: \.label
+        case .catalogueNumber: \.catalogueNumber
+        case .barcode: \.barcode
         }
     }
 }

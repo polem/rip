@@ -23,8 +23,11 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 ## Decisions
 
 - **Identification** at any time (before, during or after recording), automatic methods first, no fixed order:
-  - photos of sleeve and labels: on-device text and barcode reading (Vision, ML Kit), sent to Rust, which extracts
-    catalogue number, label, year and barcode and searches Discogs and MusicBrainz; the user picks a candidate;
+  - photos of sleeve and labels: on-device text and barcode reading (Vision, ML Kit), lines sent to Rust with their
+    height, which fills the album (the biggest lines as artist and title, label, catalogue number, year, barcode, a
+    back sleeve's tracklist) and searches the catalogues switched on in Settings; the user picks a candidate, whose
+    values replace what photos read but never what the user typed, and can undo it;
+  - while typing a detail, suggestions from the photos' lines and the active catalogues;
   - audio: Chromaprint fingerprint in Rust, looked up on AcoustID → MusicBrainz;
   - Shazam (ShazamKit, iOS and Android) as an optional adapter, once there is an Apple Developer account.
 - **Accounts**: Discogs through OAuth 1.0a (app registered on Discogs, `rip://discogs` callback); AcoustID user

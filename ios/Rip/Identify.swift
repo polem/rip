@@ -2,98 +2,56 @@ import PhotosUI
 import SwiftUI
 import Vision
 
-/// Reads the sleeve's and labels' photos into search criteria, searches the catalogues, and names the album after
-/// the release picked.
-struct IdentifyView: View {
+/// Buttons reading photos of the sleeve and labels into the album: `read` comes once every photo picked is.
+struct SleevePhotos: View {
     @Environment(Library.self) private var library
-    @Environment(\.dismiss) private var dismiss
     let id: String
+    let read: () -> Void
     @State private var picked: [PhotosPickerItem] = []
     @State private var camera = false
-    @State private var texts: [String] = []
-    @State private var barcodes: [String] = []
     @State private var reading = 0
-    @State private var search = Criteria(barcode: nil, catalogueNumber: nil, label: nil, year: nil, artist: nil, title: nil)
-    @State private var searching = false
-    @State private var candidates: [Candidate]?
 
     var body: some View {
-        Form {
-            Section {
-                PhotosPicker(selection: $picked, matching: .images) {
-                    Label("Choose photos", systemImage: "photo.on.rectangle")
-                }
-                #if os(iOS)
-                if UIImagePickerController.isSourceTypeAvailable(.camera) {
-                    Button("Take a photo", systemImage: "camera") { camera = true }
-                }
-                #endif
-            } header: {
-                Text("Sleeve and labels")
-            } footer: {
-                Text(reading > 0 ? "Reading…" : "\(texts.count) photos read")
-            }
-            Section("Search") {
-                field("Barcode", \.barcode)
-                field("Catalogue number", \.catalogueNumber)
-                field("Label", \.label)
-                field("Year", \.year)
-                field("Artist", \.artist)
-                field("Title", \.title)
-                Button(searching ? "Searching…" : "Search", systemImage: "magnifyingglass") { find() }
-                    .disabled(searching)
-            }
-            if let candidates {
-                CandidatesSection(id: id, candidates: candidates) { dismiss() }
-            }
+        let title = reading > 0 ? "Reading…" : "Read photos of the sleeve"
+        PhotosPicker(selection: $picked, matching: .images) {
+            Label(title, systemImage: "text.viewfinder")
         }
-        .navigationTitle("Identify")
+        .disabled(reading > 0)
         .onChange(of: picked) {
             for item in picked {
-                read { try await item.loadTransferable(type: Data.self) }
+                add { try await item.loadTransferable(type: Data.self) }
             }
             picked = []
         }
         #if os(iOS)
-        .sheet(isPresented: $camera) {
-            Camera { jpeg in read { jpeg } }.ignoresSafeArea()
+        if UIImagePickerController.isSourceTypeAvailable(.camera) {
+            Button("Take a photo", systemImage: "camera") { camera = true }
+                .sheet(isPresented: $camera) {
+                    Camera { jpeg in add { jpeg } }.ignoresSafeArea()
+                }
         }
         #endif
     }
 
-    private func field(_ name: String, _ keyPath: WritableKeyPath<Criteria, String?>) -> some View {
-        TextField(name, text: Binding(get: { search[keyPath: keyPath] ?? "" }, set: { search[keyPath: keyPath] = $0.isEmpty ? nil : $0 }))
-    }
-
-    private func read(_ photo: @escaping @Sendable () async throws -> Data?) {
+    private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
         reading += 1
-        Task {
+        Task { [id] in
             do {
                 if let photo = try await photo() {
-                    let (text, found) = try await Task.detached { try recognise(photo) }.value
-                    texts.append(text)
-                    barcodes += found
-                    let read = criteria(texts: texts, barcodes: barcodes)
-                    (search.barcode, search.catalogueNumber, search.year) = (read.barcode, read.catalogueNumber, read.year)
+                    let recognised = try await Task.detached { try recognise(photo) }.value
+                    library.change { try $0.applyPhotos(album: id, photos: [recognised]) }
                 }
             } catch {
                 library.error = "\(error)"
             }
             reading -= 1
-        }
-    }
-
-    private func find() {
-        searching = true
-        Task { [search] in
-            candidates = await library.detached { try $0.search(criteria: search) }
-            searching = false
+            if reading == 0 { read() }
         }
     }
 }
 
-/// The photo's text, its lines joined, and its EAN and UPC barcodes.
-private func recognise(_ photo: Data) throws -> (String, [String]) {
+/// The photo's text, line by line with each one's height, and its EAN and UPC barcodes.
+private func recognise(_ photo: Data) throws -> Photo {
     let text = VNRecognizeTextRequest()
     text.recognitionLevel = .accurate
     let barcodes = VNDetectBarcodesRequest()
@@ -102,8 +60,10 @@ private func recognise(_ photo: Data) throws -> (String, [String]) {
     let properties = CGImageSourceCreateWithData(photo as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
     let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
     try VNImageRequestHandler(data: photo, orientation: orientation).perform([text, barcodes])
-    return ((text.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n"),
-            (barcodes.results ?? []).compactMap(\.payloadStringValue))
+    return Photo(lines: (text.results ?? []).compactMap { line in
+                     line.topCandidates(1).first.map { Line(text: $0.string, height: Float(line.boundingBox.height)) }
+                 },
+                 barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue))
 }
 
 /// The releases holding a track, found by its sound.

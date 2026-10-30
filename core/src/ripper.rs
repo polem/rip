@@ -12,8 +12,9 @@ use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
-use crate::album::{Album, Exported, Format, Side, Track, side_name};
+use crate::album::{Album, Exported, Field, Format, Side, Track, side_name};
 use crate::levels::{self, Meter};
+use crate::photo::{self, Photo};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, Submission,
@@ -45,6 +46,10 @@ pub struct Ripper {
     store: Arc<dyn Store>,
     /// Searched in this order, their candidates interleaved.
     catalogs: Vec<Arc<dyn Catalog>>,
+    /// The catalogues searches go to, all at first.
+    sources: Mutex<Vec<Source>>,
+    /// The album as it was before a release was applied to it.
+    before_release: Mutex<Option<Album>>,
     fingerprints: Option<Arc<dyn Fingerprints>>,
     playback: Option<Arc<dyn Playback>>,
     recording: Mutex<Option<Recording>>,
@@ -118,6 +123,8 @@ impl Ripper {
         Ok(Self {
             capture,
             store,
+            sources: Mutex::new(catalogs.iter().map(|c| c.source()).collect()),
+            before_release: Mutex::new(None),
             catalogs,
             fingerprints,
             playback: None,
@@ -165,17 +172,95 @@ impl Ripper {
         Ok(album)
     }
 
-    pub fn set_details(
-        &self,
-        id: &str,
-        artist: String,
-        title: String,
-        year: String,
-    ) -> Result<Album> {
+    /// What the user typed into `field`, which photos and releases then leave alone, unless it is emptied.
+    pub fn set_field(&self, id: &str, field: Field, value: String) -> Result<Album> {
         let mut album = self.store.album(id)?;
-        (album.artist, album.title, album.year) = (artist, title, year);
+        album.typed.retain(|&f| f != field);
+        if !value.trim().is_empty() {
+            album.typed.push(field);
+        }
+        *album.field_mut(field) = value;
         self.store.save(&album)?;
         Ok(album)
+    }
+
+    /// The catalogues searches go to.
+    pub fn set_sources(&self, sources: Vec<Source>) {
+        *self.sources.lock().unwrap() = sources;
+    }
+
+    /// Fills the album from what the photos show, with those it had: a field is filled when the user typed nothing
+    /// into it and it holds nothing but what the photos showed before. A tracklist names the sides whose tracks are
+    /// all untitled, of a record no release named yet.
+    pub fn apply_photos(&self, album: &str, photos: Vec<Photo>) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        let before = photo::read(&album.photos);
+        album.photos.extend(photos);
+        let read = photo::read(&album.photos);
+        for field in Field::ALL {
+            let value = read.field(field);
+            if !value.is_empty()
+                && !album.typed.contains(&field)
+                && ["", before.field(field)].contains(&album.field(field))
+            {
+                *album.field_mut(field) = value.to_string();
+            }
+        }
+        if album.discogs_id.is_none() && album.musicbrainz_id.is_none() {
+            self.name_tracks(&mut album, &read.tracks, true)?;
+        }
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
+    /// The album's releases, searched by its barcode or catalogue number when known, else by its artist and title.
+    pub fn search_album(&self, album: &str) -> Result<Vec<Candidate>> {
+        let album = self.store.album(album)?;
+        let known = |field| Some(album.field(field).trim().to_string()).filter(|v| !v.is_empty());
+        let mut criteria = Criteria {
+            barcode: known(Field::Barcode),
+            catalogue_number: known(Field::CatalogueNumber),
+            ..Criteria::default()
+        };
+        if criteria.barcode.is_none() && criteria.catalogue_number.is_none() {
+            (criteria.artist, criteria.title) = (known(Field::Artist), known(Field::Title));
+        }
+        if criteria == Criteria::default() {
+            return Ok(Vec::new());
+        }
+        self.search(&criteria)
+    }
+
+    /// Values the catalogues know for `field` that hold `typed`, as the user types it.
+    pub fn suggest(&self, field: Field, typed: &str) -> Result<Vec<String>> {
+        let mut criteria = Criteria::default();
+        *match field {
+            Field::Artist => &mut criteria.artist,
+            Field::Title => &mut criteria.title,
+            Field::Year => &mut criteria.year,
+            Field::Label => &mut criteria.label,
+            Field::CatalogueNumber => &mut criteria.catalogue_number,
+            Field::Barcode => &mut criteria.barcode,
+        } = Some(typed.to_string());
+        let typed = typed.to_lowercase();
+        let mut suggestions = Vec::new();
+        for candidate in self.search(&criteria)? {
+            let value = match field {
+                Field::Artist => candidate.artist,
+                Field::Title => candidate.title,
+                Field::Year => candidate.year,
+                Field::Label => candidate.label,
+                Field::CatalogueNumber => candidate.catalogue_number,
+                Field::Barcode => continue,
+            };
+            if value.to_lowercase().contains(&typed)
+                && !suggestions.contains(&value)
+                && suggestions.len() < photo::SUGGESTIONS
+            {
+                suggestions.push(value);
+            }
+        }
+        Ok(suggestions)
     }
 
     pub fn set_track_title(
@@ -462,10 +547,12 @@ impl Ripper {
         Ok(album)
     }
 
-    /// Every catalogue's candidates, interleaved: one failing hides the others' only when all fail.
+    /// Every searched catalogue's candidates, interleaved: one failing hides the others' only when all fail.
     pub fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
+        let sources = self.sources.lock().unwrap().clone();
         let results: Vec<_> = std::thread::scope(|scope| {
             let searches: Vec<_> = (self.catalogs.iter())
+                .filter(|c| sources.contains(&c.source()))
                 .map(|c| scope.spawn(move || c.search(criteria)))
                 .collect();
             searches.into_iter().map(|s| s.join().unwrap()).collect()
@@ -507,20 +594,21 @@ impl Ripper {
         fingerprints.releases(&mono, seconds)
     }
 
-    /// Names the album and its tracks after a catalogue's release: a side whose track count differs from the
-    /// release's is split anew.
+    /// Names the album and its tracks after a catalogue's release, but for the fields the user typed: a side whose
+    /// track count differs from the release's is split anew. `undo` brings the album back as it was.
     pub fn apply_release(&self, album: &str, source: Source, id: &str) -> Result<Album> {
         let catalog = (self.catalogs.iter())
             .find(|c| c.source() == source)
             .with_context(|| format!("no {source:?} catalogue"))?;
         let release = catalog.release(id)?;
         let mut album = self.store.album(album)?;
-        album.artist = release.artist;
-        album.title = release.title;
-        album.year = release.year;
-        album.label = release.label;
-        album.catalogue_number = release.catalogue_number;
-        album.barcode = release.barcode;
+        *self.before_release.lock().unwrap() = Some(album.clone());
+        for field in Field::ALL {
+            let value = release.field(field);
+            if !value.is_empty() && !album.typed.contains(&field) {
+                *album.field_mut(field) = value.to_string();
+            }
+        }
         album.country = release.country;
         album.discs = release.discs;
         album.size = release.size;
@@ -528,9 +616,39 @@ impl Ripper {
             Source::Discogs => (Some(id.to_string()), release.musicbrainz_id),
             Source::MusicBrainz => (release.discogs_id, Some(id.to_string())),
         };
-        let by_side = tracks_by_side(&release.tracks, &album.sides);
+        self.name_tracks(&mut album, &release.tracks, false)?;
+        // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
+        if let Some(cover) = release.cover.and_then(|url| {
+            (catalog.image(&url))
+                .and_then(|jpeg| self.store.save_cover(&album.id, &jpeg))
+                .ok()
+        }) {
+            album.cover = Some(cover);
+        }
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
+    /// Brings the album back as it was before the last release was applied to it.
+    pub fn undo_release(&self, album: &str) -> Result<Album> {
+        let before = (self.before_release.lock().unwrap())
+            .take_if(|before| before.id == album)
+            .context("no release to undo")?;
+        self.store.save(&before)?;
+        Ok(before)
+    }
+
+    /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ.
+    fn name_tracks(
+        &self,
+        album: &mut Album,
+        tracklist: &[ReleaseTrack],
+        untitled_only: bool,
+    ) -> Result<()> {
+        let by_side = tracks_by_side(tracklist, &album.sides);
         for (side, tracks) in album.sides.iter_mut().zip(by_side) {
-            if side.frames == 0 || tracks.is_empty() {
+            let titled = side.tracks.iter().any(|t| !t.title.is_empty());
+            if side.frames == 0 || tracks.is_empty() || (untitled_only && titled) {
                 continue;
             }
             if side.tracks.len() != tracks.len() {
@@ -549,16 +667,7 @@ impl Ripper {
                 track.release_seconds = named.seconds;
             }
         }
-        // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
-        if let Some(cover) = release.cover.and_then(|url| {
-            (catalog.image(&url))
-                .and_then(|jpeg| self.store.save_cover(&album.id, &jpeg))
-                .ok()
-        }) {
-            album.cover = Some(cover);
-        }
-        self.store.save(&album)?;
-        Ok(album)
+        Ok(())
     }
 
     fn ensure_not_recording(&self, album: &str) -> Result<()> {

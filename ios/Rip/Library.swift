@@ -7,6 +7,18 @@ import Observation
     private(set) var albums: [Album] = []
     private(set) var discogsConnected = false
     private(set) var acoustidKey: String?
+    var searchDiscogs = UserDefaults.standard.object(forKey: "searchDiscogs") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(searchDiscogs, forKey: "searchDiscogs")
+            ripper.setSources(sources: sources)
+        }
+    }
+    var searchMusicBrainz = UserDefaults.standard.object(forKey: "searchMusicBrainz") as? Bool ?? true {
+        didSet {
+            UserDefaults.standard.set(searchMusicBrainz, forKey: "searchMusicBrainz")
+            ripper.setSources(sources: sources)
+        }
+    }
     var error: String?
 
     /// On a Mac, `~/Music/Rip`; on iOS, the app's Documents, which the Files app shows.
@@ -28,10 +40,16 @@ import Observation
         }
         acoustidKey = Keychain.read("acoustid")
         ripper.setAcoustidKey(key: acoustidKey)
+        ripper.setSources(sources: sources)
         Task { albums = await detached { try $0.albums() } ?? [] }
     }
 
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
+
+    /// Discogs searches only as a signed-in user.
+    var sources: [Source] {
+        (searchDiscogs && discogsConnected ? [.discogs] : []) + (searchMusicBrainz ? [.musicBrainz] : [])
+    }
 
     func cover(_ album: Album) -> URL? {
         album.cover.map { Self.takes.appending(path: album.id).appending(path: $0) }
@@ -41,6 +59,7 @@ import Observation
         try Keychain.write("discogs", token.map { "\($0.token)\n\($0.secret)" })
         ripper.setDiscogsToken(token: token?.token, secret: token?.secret)
         discogsConnected = token != nil
+        ripper.setSources(sources: sources)
     }
 
     func setAcoustidKey(_ key: String?) throws {
