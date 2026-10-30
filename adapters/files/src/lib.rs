@@ -175,6 +175,12 @@ impl Store for Files {
             loop {
                 let block = measured.next_processed(CHUNK_FRAMES)?;
                 if block.is_empty() {
+                    // An unbounded peak would normalise the track to silence without a word.
+                    ensure!(
+                        peak.is_finite(),
+                        "the sound processing diverged on {}",
+                        export.name
+                    );
                     break normalising_gain(peak);
                 }
                 peak = (block.as_flattened().iter()).fold(peak, |p, x| p.max(x.abs()));
