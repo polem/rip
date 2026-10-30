@@ -10,7 +10,8 @@ fn side(file: &str, track: Track) -> Side {
 }
 
 #[test]
-fn a_track_of_a_double_album_is_tagged_with_its_disc_release_and_position() {
+fn a_track_of_a_double_album_is_numbered_within_its_disc_and_tagged_with_its_release_and_position()
+{
     let album = Album {
         artist: "Artist".to_string(),
         title: "Record".to_string(),
@@ -52,8 +53,8 @@ fn a_track_of_a_double_album_is_tagged_with_its_disc_release_and_position() {
             ("ALBUMARTIST", "Artist"),
             ("ALBUM", "Record"),
             ("TITLE", "Third"),
-            ("TRACKNUMBER", "3"),
-            ("TRACKTOTAL", "4"),
+            ("TRACKNUMBER", "1"),
+            ("TRACKTOTAL", "2"),
             ("DISCNUMBER", "2"),
             ("DISCTOTAL", "2"),
             ("DATE", "1994"),
@@ -70,4 +71,26 @@ fn a_track_of_a_double_album_is_tagged_with_its_disc_release_and_position() {
     );
     assert_eq!(third.name, "C - Third.flac");
     assert_eq!(third.cover.as_deref(), Some("cover.jpg"));
+}
+
+#[test]
+fn the_tracks_of_a_single_disc_are_numbered_across_its_sides() {
+    let album = Album {
+        sides: vec![
+            side("side-a.wav", Track::default()),
+            side("side-b.wav", Track::default()),
+        ],
+        ..Album::default()
+    };
+
+    let second = &album.exports()[1];
+
+    let tag = |key: &str| {
+        (second.tags.iter())
+            .find(|(k, _)| k == key)
+            .map(|(_, v)| v.as_str())
+    };
+    assert_eq!(tag("TRACKNUMBER"), Some("2"));
+    assert_eq!(tag("TRACKTOTAL"), Some("2"));
+    assert_eq!(tag("DISCNUMBER"), None);
 }

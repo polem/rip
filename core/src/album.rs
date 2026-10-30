@@ -102,8 +102,8 @@ impl Side {
 }
 
 impl Album {
-    /// Every track of every side, numbered across the record, as `Artist/Album (Year)/A1 - Title.flac`: a side's
-    /// only track is `A`, without a number.
+    /// Every track of every side as `Artist/Album (Year)/A1 - Title.flac`, numbered across the record, or within
+    /// its disc when there are several, as Picard does: a side's only track is `A`, without a number.
     pub fn exports(&self) -> Vec<Export> {
         let artist = or(&self.artist, "Unknown Artist");
         let album = or(&self.title, "Unknown Album");
@@ -112,9 +112,6 @@ impl Album {
             "" => format!("{}/{}", file_name(artist), file_name(album)),
             year => format!("{}/{} ({year})", file_name(artist), file_name(album)),
         };
-        let total = (self.sides.iter().map(|s| s.tracks.len()))
-            .sum::<usize>()
-            .to_string();
         let discs = if self.discs > 1 {
             self.discs.to_string()
         } else {
@@ -123,17 +120,20 @@ impl Album {
         let id = |id: &Option<String>| id.clone().unwrap_or_default();
         (self.sides.iter().enumerate())
             .flat_map(|(s, side)| {
-                (side.tracks.iter().enumerate()).map(move |(t, track)| {
-                    let position = match side.tracks.len() {
-                        1 => side_name(s),
-                        _ => format!("{}{}", side_name(s), t + 1),
-                    };
-                    (s, side, position, track)
-                })
+                (side.tracks.iter().enumerate()).map(move |(t, track)| (s, side, t, track))
             })
-            .enumerate()
-            .map(|(i, (s, side, position, track))| {
-                let number = i + 1;
+            .map(|(s, side, t, track)| {
+                let position = match side.tracks.len() {
+                    1 => side_name(s),
+                    _ => format!("{}{}", side_name(s), t + 1),
+                };
+                let (first, last) = match self.discs > 1 {
+                    true => (s / 2 * 2, (s / 2 * 2 + 2).min(self.sides.len())),
+                    false => (0, self.sides.len()),
+                };
+                let tracks = |sides: &[Side]| sides.iter().map(|s| s.tracks.len()).sum::<usize>();
+                let number = tracks(&self.sides[first..s]) + t + 1;
+                let total = tracks(&self.sides[first..last]).to_string();
                 let title = match track.title.trim() {
                     "" => format!("Track {number}"),
                     title => title.to_string(),
