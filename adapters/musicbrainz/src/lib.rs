@@ -102,6 +102,7 @@ struct SearchResult {
     title: String,
     date: Option<String>,
     country: Option<String>,
+    barcode: Option<String>,
     #[serde(rename = "artist-credit", default)]
     artist_credit: Vec<Credit>,
     #[serde(rename = "label-info", default)]
@@ -173,6 +174,10 @@ pub fn candidates_from_json(json: &str) -> Result<Vec<Candidate>> {
                     .collect::<Vec<_>>()
                     .join(", "),
                 thumbnail: None,
+                barcode: r.barcode.unwrap_or_default(),
+                runouts: Vec::new(),
+                score: 0,
+                reason: String::new(),
             }
         })
         .collect();

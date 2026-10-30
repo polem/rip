@@ -167,7 +167,7 @@ pub fn runout(photos: &[Photo]) -> Vec<String> {
 }
 
 /// The photos of printed text: not of a run-out groove's etching.
-fn printed(photos: &[Photo]) -> impl Iterator<Item = &Photo> {
+pub(crate) fn printed(photos: &[Photo]) -> impl Iterator<Item = &Photo> {
     photos.iter().filter(|p| p.kind != PhotoKind::Runout)
 }
 

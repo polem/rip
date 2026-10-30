@@ -217,6 +217,10 @@ pub fn candidates_from_json(json: &str) -> Result<Vec<Candidate>> {
                 country: r.country.unwrap_or_default(),
                 format: r.format.join(", "),
                 thumbnail: r.thumb.filter(|t| !t.is_empty()),
+                barcode: String::new(),
+                runouts: Vec::new(),
+                score: 0,
+                reason: String::new(),
             }
         })
         .collect();
@@ -333,12 +337,14 @@ pub fn release_from_json(json: &str) -> Result<Release> {
             .unwrap_or_default(),
         label: label.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
         catalogue_number: label.map(|l| l.catno).unwrap_or_default(),
-        barcode: r
-            .identifiers
-            .into_iter()
+        barcode: (r.identifiers.iter())
             .find(|i| i.kind == "Barcode")
-            .map(|i| i.value)
+            .map(|i| i.value.clone())
             .unwrap_or_default(),
+        runouts: (r.identifiers.into_iter())
+            .filter(|i| i.kind == "Matrix / Runout")
+            .map(|i| i.value)
+            .collect(),
         country: r.country.unwrap_or_default(),
         discs: vinyls.max(1),
         size,

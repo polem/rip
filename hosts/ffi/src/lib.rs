@@ -244,6 +244,10 @@ pub struct Candidate {
     pub country: String,
     pub format: String,
     pub thumbnail: Option<String>,
+    pub barcode: String,
+    pub runouts: Vec<String>,
+    pub score: u32,
+    pub reason: String,
 }
 
 /// A Discogs request token, and the page where the user authorises it.

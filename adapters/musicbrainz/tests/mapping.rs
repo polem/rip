@@ -17,6 +17,7 @@ fn a_release_maps_to_the_domain() {
             label: "RCA".into(),
             catalogue_number: "PB 41447".into(),
             barcode: "5012394144777".into(),
+            runouts: Vec::new(),
             country: "GB".into(),
             discs: 1,
             size: "7\"".into(),
@@ -106,6 +107,10 @@ fn search_results_put_vinyl_first() {
             country: "GB".into(),
             format: "7\" Vinyl".into(),
             thumbnail: None,
+            barcode: "5012394144777".into(),
+            runouts: Vec::new(),
+            score: 0,
+            reason: String::new(),
         }
     );
     assert_eq!(candidates[1].id, "bd3aadde-cd1b-468d-b3e4-ec7ce00abd5e");

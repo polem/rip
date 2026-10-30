@@ -42,6 +42,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -216,7 +217,7 @@ fun SoundMatchScreen(library: Library, id: String, side: Int, track: Int, done: 
     }
 }
 
-/** Releases found: picking one names the album and its tracks after it. */
+/** Releases found, best match first and highlighted: picking one names the album and its tracks after it. */
 @Composable
 fun Candidates(library: Library, id: String, candidates: List<Candidate>, applied: () -> Unit) {
     val scope = rememberCoroutineScope()
@@ -224,9 +225,10 @@ fun Candidates(library: Library, id: String, candidates: List<Candidate>, applie
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     Text(if (applying) "Applying…" else "Releases", style = MaterialTheme.typography.titleMedium)
     if (candidates.isEmpty()) Text("Nothing found", color = secondary)
-    candidates.forEach { candidate ->
+    candidates.forEachIndexed { index, candidate ->
+        val best = index == 0 && candidate.score > 0u
         Row(
-            Modifier.fillMaxWidth().clickable(enabled = !applying) {
+            Modifier.fillMaxWidth().background(if (best) MaterialTheme.colorScheme.secondaryContainer else Color.Transparent).clickable(enabled = !applying) {
                 applying = true
                 scope.launch {
                     library.changeInBackground { it.applyRelease(id, candidate.source, candidate.id) }
@@ -240,8 +242,11 @@ fun Candidates(library: Library, id: String, candidates: List<Candidate>, applie
             Column {
                 Text("${candidate.artist} – ${candidate.title}", style = MaterialTheme.typography.titleMedium)
                 val source = if (candidate.source == Source.DISCOGS) "Discogs" else "MusicBrainz"
-                for (line in listOf(listOf(candidate.year, candidate.label, candidate.catalogueNumber), listOf(candidate.format, source))) {
+                for (line in listOf(listOf(candidate.year, candidate.label, candidate.catalogueNumber), listOf(candidate.country, candidate.format, source))) {
                     Text(line.filter { it.isNotEmpty() }.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = secondary)
+                }
+                if (candidate.reason.isNotEmpty()) {
+                    Text((if (best) "★ " else "✓ ") + candidate.reason, style = MaterialTheme.typography.bodySmall, color = if (best) MaterialTheme.colorScheme.primary else secondary)
                 }
             }
         }

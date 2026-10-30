@@ -203,6 +203,10 @@ fn candidate(recording: &Value, release: &Value) -> Candidate {
         country: text(&release["country"]),
         format: formats.join(", "),
         thumbnail: None,
+        barcode: String::new(),
+        runouts: Vec::new(),
+        score: 0,
+        reason: String::new(),
     }
 }
 
@@ -237,6 +241,10 @@ mod tests {
             country: country.into(),
             format: format.into(),
             thumbnail: None,
+            barcode: String::new(),
+            runouts: Vec::new(),
+            score: 0,
+            reason: String::new(),
         }
     }
 

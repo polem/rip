@@ -1,3 +1,4 @@
+import FoundationModels
 import PhotosUI
 import SwiftUI
 import Vision
@@ -75,18 +76,26 @@ private func recognise(_ photo: Data) throws -> (photo: Photo, jpeg: Data, cover
     guard let image = upright(photo, size: 4096), let kept = upright(photo, size: 2048).flatMap({ jpeg(CIImage(cgImage: $0)) }) else {
         throw CocoaError(.fileReadCorruptFile)
     }
-    let text = VNRecognizeTextRequest()
-    text.recognitionLevel = .accurate
+    func lines(correcting: Bool) throws -> [Line] {
+        let text = VNRecognizeTextRequest()
+        text.recognitionLevel = .accurate
+        text.usesLanguageCorrection = correcting
+        try VNImageRequestHandler(cgImage: image).perform([text])
+        return (text.results ?? []).compactMap { line in
+            line.topCandidates(1).first.map { Line(text: $0.string, height: Float(line.boundingBox.height)) }
+        }
+    }
     let barcodes = VNDetectBarcodesRequest()
     barcodes.symbologies = [.ean13, .upce]
-    try VNImageRequestHandler(cgImage: image).perform([text, barcodes])
-    var recognised = Photo(lines: (text.results ?? []).compactMap { line in
-                               line.topCandidates(1).first.map { Line(text: $0.string, height: Float(line.boundingBox.height)) }
-                           },
-                           barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil)
+    try VNImageRequestHandler(cgImage: image).perform([barcodes])
+    var recognised = Photo(lines: try lines(correcting: true), barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil)
     let round = try hasCircle(image)
     // Vision finds a rectangle around a round label too.
     recognised.kind = guessPhotoKind(photo: recognised, square: try !round && sleeve(in: image) != nil, round: round)
+    if recognised.kind == .runout {
+        // Etchings are codes, which language correction turns into words.
+        recognised.lines = try lines(correcting: false)
+    }
     return (recognised, kept, recognised.kind == .front ? try sleeveCover(CIImage(cgImage: image)) : nil)
 }
 
@@ -115,13 +124,15 @@ struct SoundMatchView: View {
     }
 }
 
-/// Releases found: picking one names the album and its tracks after it.
+/// Releases found, best match first: picking one names the album and its tracks after it.
 struct CandidatesSection: View {
     @Environment(Library.self) private var library
     let id: String
     let candidates: [Candidate]
     let applied: () -> Void
     @State private var applying = false
+    /// The best match's reason, as the on-device language model words it.
+    @State private var bestReason: String?
 
     var body: some View {
         Section(applying ? "Applying…" : "Releases") {
@@ -129,14 +140,21 @@ struct CandidatesSection: View {
                 Text("Nothing found").foregroundStyle(.secondary)
             }
             ForEach(candidates, id: \.self) { candidate in
-                Button { apply(candidate) } label: { row(candidate) }
+                let best = candidate == candidates.first && candidate.score > 0
+                Button { apply(candidate) } label: { row(candidate, best: best) }
                     .tint(.primary)
                     .disabled(applying)
+                    .listRowBackground(best ? Color.accentColor.opacity(0.12) : nil)
             }
+        }
+        .task(id: candidates.first) {
+            bestReason = nil
+            guard let best = candidates.first, best.score > 0, let album = library.album(id) else { return }
+            bestReason = try? await modelReason(album: album, candidate: best)
         }
     }
 
-    private func row(_ candidate: Candidate) -> some View {
+    private func row(_ candidate: Candidate, best: Bool) -> some View {
         HStack {
             AsyncImage(url: candidate.thumbnail.flatMap(URL.init(string:))) { $0.resizable().scaledToFill() } placeholder: {
                 Color.secondary.opacity(0.2)
@@ -147,10 +165,16 @@ struct CandidatesSection: View {
                 Text("\(candidate.artist) – \(candidate.title)").font(.headline)
                 Group {
                     Text([candidate.year, candidate.label, candidate.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " · "))
-                    Text([candidate.format, candidate.source == .discogs ? "Discogs" : "MusicBrainz"].filter { !$0.isEmpty }.joined(separator: " · "))
+                    Text([candidate.country, candidate.format, candidate.source == .discogs ? "Discogs" : "MusicBrainz"].filter { !$0.isEmpty }.joined(separator: " · "))
                 }
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                let reason = best ? bestReason ?? candidate.reason : candidate.reason
+                if !reason.isEmpty {
+                    Label(reason, systemImage: best ? "star.fill" : "checkmark")
+                        .font(.caption)
+                        .foregroundStyle(best ? Color.accentColor : .secondary)
+                }
             }
         }
     }
@@ -163,6 +187,23 @@ struct CandidatesSection: View {
             applied()
         }
     }
+}
+
+/// Why the candidate matches the album, in one line the on-device language model words from what the core compared:
+/// nil without Apple Intelligence. The score stays the core's.
+private func modelReason(album: Album, candidate: Candidate) async throws -> String? {
+    guard #available(iOS 26, macOS 26, *), SystemLanguageModel.default.availability == .available else { return nil }
+    let session = LanguageModelSession(instructions: """
+        You tell a record collector, in one short sentence, why a catalogue's release is likely the pressing they hold.
+        Use only the facts given: never invent a detail nor judge beyond them.
+        """)
+    let facts = """
+        Matching details: \(candidate.reason)
+        Release: \(candidate.artist) – \(candidate.title), \(candidate.year), \(candidate.country), \(candidate.label) \(candidate.catalogueNumber), \(candidate.format)
+        Its runout: \(candidate.runouts.joined(separator: " / "))
+        The record's catalogue number: \(album.catalogueNumber); its runout: \(album.runout.joined(separator: " / "))
+        """
+    return try await session.respond(to: facts).content
 }
 
 #if os(iOS)

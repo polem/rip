@@ -8,6 +8,7 @@ pub mod names;
 pub mod photo;
 pub mod player;
 pub mod ports;
+pub mod pressing;
 pub mod release;
 pub mod ripper;
 pub mod sound;
