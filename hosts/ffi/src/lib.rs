@@ -11,7 +11,7 @@ use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use rip_core::ports::{Catalog, Fingerprints, Input};
 use rip_core::speed::SpeedCheck;
-use rip_core::{Album, Candidate, Criteria, Exported, Side, Source, Status, Track};
+use rip_core::{Album, Candidate, Colour, Criteria, Exported, Side, Sound, Source, Status, Track};
 use store_files::Files;
 
 uniffi::setup_scaffolding!();
@@ -31,6 +31,24 @@ pub struct Album {
     pub musicbrainz_id: Option<String>,
     pub cover: Option<String>,
     pub sides: Vec<Side>,
+    pub sound: Sound,
+}
+
+#[uniffi::remote(Record)]
+pub struct Sound {
+    pub declick: bool,
+    pub rumble: bool,
+    pub normalise: bool,
+    pub colour: Colour,
+    pub intensity: f32,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Colour {
+    Neutral,
+    Warm,
+    Bright,
+    Club,
 }
 
 #[uniffi::remote(Record)]
@@ -60,6 +78,7 @@ pub struct Track {
     pub bpm: Option<f64>,
     pub key: Option<String>,
     pub tuning_cents: Option<f32>,
+    pub sound: Option<Sound>,
 }
 
 #[uniffi::remote(Record)]

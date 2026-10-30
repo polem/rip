@@ -1,6 +1,6 @@
 use metaflac::block::PictureType;
-use rip_core::Export;
 use rip_core::ports::Store;
+use rip_core::{Export, Sound};
 use store_files::Files;
 
 #[test]
@@ -24,6 +24,7 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
                 name: "A - Song.flac".to_string(),
                 tags: Vec::new(),
                 cover: Some(cover),
+                sound: Sound::default(),
             },
         )
         .unwrap();
