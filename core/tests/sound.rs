@@ -1,0 +1,214 @@
+use std::f32::consts::TAU;
+
+use rip_core::sound::{Processor, normalising_gain};
+use rip_core::{Colour, Sound};
+
+const RATE: u32 = 44_100;
+
+const NOTHING: Sound = Sound {
+    declick: false,
+    rumble: false,
+    normalise: false,
+    colour: Colour::Neutral,
+    intensity: 1.0,
+};
+
+fn sine(hz: f32, amplitude: f32, seconds: f32) -> Vec<[f32; 2]> {
+    (0..(seconds * RATE as f32) as usize)
+        .map(|i| [amplitude * (i as f32 * hz * TAU / RATE as f32).sin(); 2])
+        .collect()
+}
+
+/// Fed in blocks of 1000 frames, as export does.
+fn process(sound: &Sound, frames: &[[f32; 2]]) -> (Vec<[f32; 2]>, usize) {
+    let mut processor = Processor::new(RATE, sound);
+    let mut out = Vec::new();
+    for block in frames.chunks(1000) {
+        processor.process(block, &mut out);
+    }
+    processor.finish(&mut out);
+    (out, processor.clicks())
+}
+
+fn left(frames: &[[f32; 2]]) -> Vec<f32> {
+    frames.iter().map(|f| f[0]).collect()
+}
+
+fn rms_db(samples: &[f32]) -> f32 {
+    let mean = samples.iter().map(|x| x * x).sum::<f32>() / samples.len() as f32;
+    10.0 * mean.log10()
+}
+
+/// Pink noise at about −20 dBFS: white xorshift noise through Paul Kellet's filter.
+fn pink(seconds: usize) -> Vec<[f32; 2]> {
+    let mut state = 0x2545_f491_u32;
+    let mut b = [0f32; 3];
+    (0..seconds * RATE as usize)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let white = state as f32 / u32::MAX as f32 - 0.5;
+            b[0] = 0.99765 * b[0] + white * 0.0990460;
+            b[1] = 0.96300 * b[1] + white * 0.2965164;
+            b[2] = 0.57000 * b[2] + white * 1.0526913;
+            [0.1 * (b[0] + b[1] + b[2] + white * 0.1848); 2]
+        })
+        .collect()
+}
+
+/// The level of the band around `hz`, by Goertzel over successive 4096-frame windows.
+fn band_db(frames: &[[f32; 2]], hz: f32) -> f32 {
+    let samples = left(frames);
+    let k = (TAU * hz / RATE as f32).cos() * 2.0;
+    let power: f32 = (samples.as_chunks::<4096>().0.iter())
+        .map(|window| {
+            let (mut s1, mut s2) = (0f32, 0f32);
+            for x in window {
+                (s1, s2) = (x + k * s1 - s2, s1);
+            }
+            s1 * s1 + s2 * s2 - k * s1 * s2
+        })
+        .sum();
+    10.0 * power.log10()
+}
+
+fn colour_change_db(colour: Colour, hz: f32) -> f32 {
+    let noise = pink(10);
+    let coloured = process(&Sound { colour, ..NOTHING }, &noise).0;
+    // Several neighbouring frequencies, so the noise's own spectrum averages out.
+    let band = |frames: &[[f32; 2]]| {
+        let power: f32 = (0..8)
+            .map(|i| 10f32.powf(band_db(frames, hz * (1.0 + 0.02 * i as f32)) / 10.0))
+            .sum();
+        10.0 * power.log10()
+    };
+    band(&coloured) - band(&noise)
+}
+
+#[test]
+fn a_dc_offset_is_removed() {
+    let offset: Vec<_> = sine(1000.0, 0.25, 4.0)
+        .into_iter()
+        .map(|[l, r]| [l + 0.1, r + 0.1])
+        .collect();
+
+    let (out, _) = process(&Sound::default(), &offset);
+
+    let tail = left(&out[3 * RATE as usize..]);
+    let mean = tail.iter().sum::<f32>() / tail.len() as f32;
+    assert!(mean.abs() < 1e-4, "mean {mean}");
+}
+
+#[test]
+fn rumble_at_10_hz_is_cut_by_20_db_while_1_khz_passes_within_half_a_db() {
+    let rumble_only = Sound {
+        rumble: true,
+        ..NOTHING
+    };
+
+    let rumble = left(&process(&rumble_only, &sine(10.0, 0.5, 4.0)).0);
+    let tone = left(&process(&rumble_only, &sine(1000.0, 0.5, 4.0)).0);
+
+    let steady = 2 * RATE as usize..;
+    let original = rms_db(&left(&sine(10.0, 0.5, 4.0))[steady.clone()]);
+    assert!(rms_db(&rumble[steady.clone()]) - original < -20.0);
+    assert!((rms_db(&tone[steady]) - original).abs() < 0.5);
+}
+
+#[test]
+fn a_click_in_a_sine_is_repaired() {
+    let clean = sine(1000.0, 0.5, 1.0);
+    let mut clicked = clean.clone();
+    for (i, x) in [0.6, -0.4, 0.3].into_iter().enumerate() {
+        clicked[22_050 + i][0] += x;
+        clicked[22_050 + i][1] += x;
+    }
+    let declick = Sound {
+        declick: true,
+        ..NOTHING
+    };
+
+    let (out, clicks) = process(&declick, &clicked);
+
+    assert_eq!(clicks, 2);
+    assert_eq!(out.len(), clicked.len());
+    let error = (22_000..22_100)
+        .map(|i| (out[i][0] - clean[i][0]).abs())
+        .fold(0.0, f32::max);
+    assert!(error < 0.01, "error {error}");
+}
+
+#[test]
+fn a_drum_hit_is_left_untouched() {
+    let mut state = 0x9e37_79b9_u32;
+    let mut drum = sine(200.0, 0.2, 1.0);
+    for (t, frame) in drum[22_050..].iter_mut().enumerate() {
+        state ^= state << 13;
+        state ^= state >> 17;
+        state ^= state << 5;
+        let noise = state as f32 / u32::MAX as f32 - 0.5;
+        let hit = 1.2 * noise * (-(t as f32) / (0.03 * RATE as f32)).exp();
+        frame[0] += hit;
+        frame[1] += hit;
+    }
+
+    let (out, clicks) = process(
+        &Sound {
+            declick: true,
+            ..NOTHING
+        },
+        &drum,
+    );
+
+    assert_eq!(clicks, 0);
+    assert_eq!(out, drum);
+}
+
+#[test]
+fn normalisation_brings_the_peak_to_minus_1_dbfs() {
+    let quiet = sine(1000.0, 0.25, 1.0);
+    let sound = Sound::default();
+    let (measured, _) = process(&sound, &quiet);
+    let peak = (measured.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+
+    let mut processor = Processor::new(RATE, &sound).with_gain(normalising_gain(peak));
+    let mut out = Vec::new();
+    processor.process(&quiet, &mut out);
+    processor.finish(&mut out);
+
+    let peak = (out.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    assert!((20.0 * peak.log10() + 1.0).abs() < 1e-3, "peak {peak}");
+}
+
+#[test]
+fn warm_lifts_the_low_mids_and_softens_the_highs_by_at_most_3_db() {
+    let low = colour_change_db(Colour::Warm, 100.0);
+    let high = colour_change_db(Colour::Warm, 15_000.0);
+
+    assert!(0.5 < low && low <= 3.0, "low {low}");
+    assert!((-3.0..-0.5).contains(&high), "high {high}");
+}
+
+#[test]
+fn bright_lifts_the_air_by_at_most_3_db() {
+    let high = colour_change_db(Colour::Bright, 15_000.0);
+
+    assert!(0.5 < high && high <= 3.0, "high {high}");
+}
+
+#[test]
+fn club_lifts_the_bass_by_at_most_3_db() {
+    let low = colour_change_db(Colour::Club, 50.0);
+
+    assert!(0.5 < low && low <= 3.0, "low {low}");
+}
+
+#[test]
+fn neutral_without_processing_is_a_bit_identical_passthrough() {
+    let noise = pink(1);
+
+    let (out, _) = process(&NOTHING, &noise);
+
+    assert_eq!(out, noise);
+}

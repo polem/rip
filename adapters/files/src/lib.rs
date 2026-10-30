@@ -2,7 +2,7 @@
 //! tracks exported as tagged FLAC into the music folder.
 
 use std::fs::{self, File};
-use std::io::{BufWriter, Cursor, Write};
+use std::io::{BufReader, BufWriter, Cursor, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, ensure};
@@ -12,6 +12,7 @@ use flacenc::source::{Fill, Source};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
 use metaflac::block::PictureType;
 use rip_core::ports::{Store, TakeWriter};
+use rip_core::sound::{Processor, normalising_gain};
 use rip_core::{Album, Export, Level};
 
 const BITS: u16 = 24;
@@ -155,15 +156,23 @@ impl Store for Files {
     }
 
     fn export(&self, album: &str, export: &Export) -> Result<()> {
-        let mut reader = WavReader::open(self.folder(album)?.join(&export.file))?;
-        let rate = reader.spec().sample_rate;
-        reader.seek(u32::try_from(export.start)?)?;
-        let source = Frames {
-            samples: reader.into_samples(),
-            left: usize::try_from(export.end - export.start)?,
-            rate,
-            buffer: Vec::new(),
+        let take = self.folder(album)?.join(&export.file);
+        let frames = |processor| Frames::open(&take, export, processor);
+        let rate = WavReader::open(&take)?.spec().sample_rate;
+        let gain = if export.sound.normalise {
+            let mut measured = frames(Processor::new(rate, &export.sound))?;
+            let mut peak = 0f32;
+            loop {
+                let block = measured.next(CHUNK_FRAMES)?;
+                if block.is_empty() {
+                    break normalising_gain(peak);
+                }
+                peak = (block.as_flattened().iter()).fold(peak, |p, x| p.max(x.abs()));
+            }
+        } else {
+            1.0
         };
+        let source = frames(Processor::new(rate, &export.sound).with_gain(gain))?;
         let config = flacenc::config::Encoder::default()
             .into_verified()
             .map_err(|(_, e)| anyhow!("{e}"))?;
@@ -213,8 +222,7 @@ struct Take {
 impl TakeWriter for Take {
     fn write(&mut self, frames: &[[f32; 2]], levels: &[Level]) -> Result<()> {
         for sample in frames.as_flattened() {
-            self.wav
-                .write_sample((sample.clamp(-1.0, 1.0) * FULL_SCALE).round() as i32)?;
+            self.wav.write_sample(quantise(*sample))?;
         }
         for level in levels {
             self.levels.write_all(&level.rms.to_le_bytes())?;
@@ -234,15 +242,56 @@ impl TakeWriter for Take {
     }
 }
 
-/// A track's frames, read from its take as the encoder asks for them.
-struct Frames<R: std::io::Read> {
-    samples: WavIntoSamples<R, i32>,
+/// A track's processed frames, read from its take as they are asked for: the take is never loaded whole.
+struct Frames {
+    samples: WavIntoSamples<BufReader<File>, i32>,
     left: usize,
     rate: u32,
-    buffer: Vec<i32>,
+    processor: Processor,
+    read: Vec<[f32; 2]>,
+    processed: Vec<[f32; 2]>,
+    taken: usize,
 }
 
-impl<R: std::io::Read> Source for Frames<R> {
+impl Frames {
+    fn open(take: &Path, export: &Export, processor: Processor) -> Result<Self> {
+        let mut reader = WavReader::open(take)?;
+        let rate = reader.spec().sample_rate;
+        reader.seek(u32::try_from(export.start)?)?;
+        Ok(Self {
+            samples: reader.into_samples(),
+            left: usize::try_from(export.end - export.start)?,
+            rate,
+            processor,
+            read: Vec::new(),
+            processed: Vec::new(),
+            taken: 0,
+        })
+    }
+
+    /// Up to `frames` next processed frames: none once the track is over.
+    fn next(&mut self, frames: usize) -> Result<&[[f32; 2]]> {
+        self.processed.drain(..self.taken);
+        while self.processed.len() < frames && self.left > 0 {
+            self.read.clear();
+            let mut samples = self.samples.by_ref().take(2 * CHUNK_FRAMES.min(self.left));
+            while let (Some(l), Some(r)) = (samples.next(), samples.next()) {
+                self.read
+                    .push([l? as f32 / FULL_SCALE, r? as f32 / FULL_SCALE]);
+            }
+            ensure!(!self.read.is_empty(), "the take ends before the track");
+            self.left -= self.read.len();
+            self.processor.process(&self.read, &mut self.processed);
+            if self.left == 0 {
+                self.processor.finish(&mut self.processed);
+            }
+        }
+        self.taken = frames.min(self.processed.len());
+        Ok(&self.processed[..self.taken])
+    }
+}
+
+impl Source for Frames {
     fn channels(&self) -> usize {
         2
     }
@@ -260,15 +309,17 @@ impl<R: std::io::Read> Source for Frames<R> {
         block_size: usize,
         dest: &mut F,
     ) -> Result<usize, SourceError> {
-        self.buffer.clear();
-        for sample in self.samples.by_ref().take(2 * block_size.min(self.left)) {
-            self.buffer
-                .push(sample.map_err(|e| SourceError::from_io_error(std::io::Error::other(e)))?);
-        }
-        let read = self.buffer.len() / 2;
-        self.buffer.truncate(2 * read);
-        self.left -= read;
-        dest.fill_interleaved(&self.buffer)?;
-        Ok(read)
+        let samples: Vec<_> = (self.next(block_size))
+            .map_err(|e| SourceError::from_io_error(std::io::Error::other(e)))?
+            .as_flattened()
+            .iter()
+            .map(|x| quantise(*x))
+            .collect();
+        dest.fill_interleaved(&samples)?;
+        Ok(samples.len() / 2)
     }
+}
+
+fn quantise(sample: f32) -> i32 {
+    (sample.clamp(-1.0, 1.0) * FULL_SCALE).round() as i32
 }

@@ -1,6 +1,8 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::sound::Sound;
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Album {
@@ -19,6 +21,7 @@ pub struct Album {
     /// The cover's file in the album's folder.
     pub cover: Option<String>,
     pub sides: Vec<Side>,
+    pub sound: Sound,
 }
 
 /// One side of the record, recorded in one take.
@@ -41,6 +44,8 @@ pub struct Track {
     /// Empty when it is the album's.
     pub artist: String,
     pub musicbrainz_recording: Option<String>,
+    /// Overrides the album's.
+    pub sound: Option<Sound>,
 }
 
 /// A track to encode from a take into the music folder.
@@ -56,6 +61,7 @@ pub struct Export {
     pub tags: Vec<(String, String)>,
     /// The front cover's file in the album's folder.
     pub cover: Option<String>,
+    pub sound: Sound,
 }
 
 /// A track encoded into the music folder.
@@ -175,6 +181,7 @@ impl Album {
                     name: format!("{position} - {}.flac", file_name(&title)),
                     tags,
                     cover: self.cover.clone(),
+                    sound: track.sound.unwrap_or(self.sound),
                 }
             })
             .collect()
