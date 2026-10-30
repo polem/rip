@@ -2,6 +2,7 @@ package local.rip
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
@@ -16,6 +17,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -64,6 +66,9 @@ private sealed interface Screen {
     data class AlbumScreen(val id: String) : Screen
     data class Record(val id: String) : Screen
     data class SideScreen(val id: String, val index: Int) : Screen
+    data class Identify(val id: String) : Screen
+    data class SoundMatch(val id: String, val side: Int, val track: Int) : Screen
+    data object Settings : Screen
 }
 
 @Composable
@@ -73,14 +78,24 @@ fun Screens(library: Library) {
         screen = when (val s = screen) {
             is Screen.Record -> Screen.AlbumScreen(s.id)
             is Screen.SideScreen -> Screen.AlbumScreen(s.id)
+            is Screen.Identify -> Screen.AlbumScreen(s.id)
+            is Screen.SoundMatch -> Screen.SideScreen(s.id, s.side)
             else -> Screen.Albums
         }
     }
     when (val s = screen) {
-        Screen.Albums -> AlbumsScreen(library) { screen = Screen.AlbumScreen(it) }
-        is Screen.AlbumScreen -> AlbumScreen(library, s.id, record = { screen = Screen.Record(s.id) }) { screen = Screen.SideScreen(s.id, it) }
+        Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }) { screen = Screen.AlbumScreen(it) }
+        is Screen.AlbumScreen -> AlbumScreen(
+            library,
+            s.id,
+            record = { screen = Screen.Record(s.id) },
+            identify = { screen = Screen.Identify(s.id) },
+        ) { screen = Screen.SideScreen(s.id, it) }
         is Screen.Record -> RecordScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
-        is Screen.SideScreen -> SideScreen(library, s.id, s.index)
+        is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
+        is Screen.Identify -> IdentifyScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
+        is Screen.SoundMatch -> SoundMatchScreen(library, s.id, s.side, s.track) { screen = Screen.SideScreen(s.id, s.side) }
+        Screen.Settings -> SettingsScreen(library)
     }
     library.error?.let {
         AlertDialog(
@@ -94,15 +109,18 @@ fun Screens(library: Library) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun Page(title: String, content: @Composable () -> Unit) {
+fun Page(title: String, content: @Composable () -> Unit) {
     Scaffold(topBar = { TopAppBar(title = { Text(title) }) }) { padding ->
         Column(Modifier.padding(padding).padding(horizontal = 16.dp).fillMaxSize()) { content() }
     }
 }
 
 @Composable
-private fun AlbumsScreen(library: Library, open: (String) -> Unit) = Page("Records") {
-    Button({ library.create()?.let { open(it.id) } }) { Text("New record") }
+private fun AlbumsScreen(library: Library, settings: () -> Unit, open: (String) -> Unit) = Page("Records") {
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button({ library.create()?.let { open(it.id) } }) { Text("New record") }
+        OutlinedButton(settings) { Text("Settings") }
+    }
     LazyColumn {
         items(library.albums, key = { it.id }) { album ->
             Column(Modifier.fillMaxWidth().clickable { open(album.id) }.padding(vertical = 12.dp)) {
@@ -115,15 +133,20 @@ private fun AlbumsScreen(library: Library, open: (String) -> Unit) = Page("Recor
 }
 
 @Composable
-private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identify: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
     Page(album.title.ifEmpty { "Untitled" }) {
+        library.cover(album)?.let { cover ->
+            // Applying another release rewrites the same file.
+            Picture(album.discogsId ?: album.musicbrainzId, Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
+        }
         OutlinedTextField(album.artist, { a -> library.change { it.setDetails(id, a, album.title, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Artist") })
         OutlinedTextField(album.title, { t -> library.change { it.setDetails(id, album.artist, t, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Title") })
         OutlinedTextField(album.year, { y -> library.change { it.setDetails(id, album.artist, album.title, y) } }, Modifier.fillMaxWidth(), label = { Text("Year") })
+        OutlinedButton(identify) { Text("Identify") }
         Spacer(Modifier.height(16.dp))
         album.sides.forEachIndexed { index, side ->
             Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -249,7 +272,7 @@ private fun Meter(name: String, db: Float) {
 }
 
 @Composable
-private fun SideScreen(library: Library, id: String, index: Int) {
+private fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val side = album.sides.getOrNull(index) ?: return
     var overview by remember(id, index) { mutableStateOf(emptyList<Float>()) }
@@ -276,6 +299,7 @@ private fun SideScreen(library: Library, id: String, index: Int) {
                         label = { Text("Title") },
                     )
                     Text(duration(track.end - track.start, side.rate), Modifier.padding(horizontal = 8.dp))
+                    TextButton({ identify(number) }) { Text("Identify") }
                     if (number + 1 < side.tracks.size) {
                         TextButton({ library.change { it.mergeWithNext(id, index.toUInt(), number.toUInt()) } }) { Text("Join") }
                     }

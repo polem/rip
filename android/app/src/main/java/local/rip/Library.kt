@@ -2,6 +2,7 @@ package local.rip
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
 import android.text.format.DateUtils
@@ -14,21 +15,59 @@ import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Album
+import uniffi.rip_ffi.DiscogsAuthorization
+import uniffi.rip_ffi.DiscogsToken
 import uniffi.rip_ffi.Ripper
 
 /** The albums, kept in step with the ripper's: every change is saved at once. */
 class Library(private val context: Context) {
     private val music = File(context.filesDir, "Music")
-    val ripper = Ripper(File(context.filesDir, "Takes").path, music.path)
+    private val takes = File(context.filesDir, "Takes")
+    private val secrets = Secrets(context)
+    val ripper = Ripper(takes.path, music.path)
     var error by mutableStateOf<String?>(null)
     var albums by mutableStateOf(emptyList<Album>())
         private set
+    var discogsConnected by mutableStateOf(false)
+        private set
+    private var discogsAuthorization: DiscogsAuthorization? = null
 
     init {
         MainScope().launch { albums = background { it.albums() } ?: emptyList() }
+        secrets.read(DISCOGS)?.split("\n")?.let { (token, secret) ->
+            ripper.setDiscogsToken(token, secret)
+            discogsConnected = true
+        }
     }
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
+
+    fun cover(album: Album) = album.cover?.let { File(takes, "${album.id}/$it") }
+
+    /** The page where the user lets Rip use Discogs as them: it comes back to [finishDiscogs]. */
+    suspend fun startDiscogs(): Uri? =
+        background { it.discogsRequestToken("rip://discogs") }?.let {
+            discogsAuthorization = it
+            Uri.parse(it.url)
+        }
+
+    /** `callback` holds no verifier when the user refused. */
+    fun finishDiscogs(callback: Uri) {
+        val authorization = discogsAuthorization ?: return
+        val verifier = callback.getQueryParameter("oauth_verifier") ?: return
+        discogsAuthorization = null
+        MainScope().launch {
+            background { it.discogsAccessToken(authorization.token, authorization.secret, verifier) }?.let { token ->
+                run { setDiscogsToken(token) }
+            }
+        }
+    }
+
+    fun setDiscogsToken(token: DiscogsToken?) {
+        secrets.write(DISCOGS, token?.let { "${it.token}\n${it.secret}" })
+        ripper.setDiscogsToken(token?.token, token?.secret)
+        discogsConnected = token != null
+    }
 
     fun create(): Album? = run { ripper.createAlbum().also { albums = listOf(it) + albums } }
 
@@ -89,5 +128,7 @@ class Library(private val context: Context) {
         return exported.size
     }
 }
+
+private const val DISCOGS = "discogs"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())

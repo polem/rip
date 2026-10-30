@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- The camera's photos, written to the cache for the text and barcode readers. -->
+<paths>
+    <cache-path name="photos" path="." />
+</paths>
