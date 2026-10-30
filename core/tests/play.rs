@@ -212,3 +212,18 @@ fn a_take_the_output_cannot_play_at_its_rate_is_converted_and_its_playhead_kept_
     assert!(heard.lock().unwrap().len().abs_diff(2000) <= 2);
     assert_eq!(ripper.position().unwrap().frame, 1000);
 }
+
+#[test]
+fn a_track_keeps_its_own_sound_until_it_is_cleared() {
+    let (ripper, _) = ripper(album(vec![Track::default()]), Vec::new(), None);
+    let warm = Sound {
+        colour: Colour::Warm,
+        ..Sound::default()
+    };
+
+    let set = ripper.set_sound("1", Some((0, 0)), Some(warm)).unwrap();
+    let cleared = ripper.set_sound("1", Some((0, 0)), None).unwrap();
+
+    assert_eq!(set.sides[0].tracks[0].sound, Some(warm));
+    assert_eq!(cleared.sides[0].tracks[0].sound, None);
+}

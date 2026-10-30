@@ -177,6 +177,9 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                 ) { Text(if (exporting) "Exporting…" else "Export FLAC") }
             }
             if (exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+            Spacer(Modifier.height(16.dp))
+            Text("Sound", style = MaterialTheme.typography.titleMedium)
+            SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
         }
     }
     exported?.let {
@@ -290,6 +293,7 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
     var count by remember(side.tracks.size) { mutableIntStateOf(side.tracks.size) }
     var playhead by remember { mutableStateOf<Playhead?>(null) }
     var processed by remember { mutableStateOf(true) }
+    var soundOf by remember { mutableStateOf<Int?>(null) }
     val playing = playhead?.playing == true
     fun play(from: ULong) {
         library.run { library.ripper.play(id, index.toUInt(), from, processed) }
@@ -344,6 +348,7 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
                         label = { Text("Title") },
                     )
                     Text(duration(track.end - track.start, side.rate), Modifier.padding(horizontal = 8.dp))
+                    TextButton({ soundOf = number }) { Text(if (track.sound == null) "Sound" else "Sound •") }
                     TextButton({ identify(number) }) { Text("Identify") }
                     if (number + 1 < side.tracks.size) {
                         TextButton({ library.change { it.mergeWithNext(id, index.toUInt(), number.toUInt()) } }) { Text("Join") }
@@ -352,6 +357,7 @@ private fun SideScreen(library: Library, id: String, index: Int, identify: (Int)
             }
         }
     }
+    soundOf?.let { TrackSoundDialog(library, id, index, it) { soundOf = null } }
 }
 
 @Composable

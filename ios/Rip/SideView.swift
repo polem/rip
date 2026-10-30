@@ -9,6 +9,7 @@ struct SideView: View {
     @State private var overview: [Float] = []
     @State private var count = 0
     @State private var identifying: Int?
+    @State private var soundOf: Int?
     @State private var playhead: Playhead?
     @State private var processed = true
 
@@ -55,6 +56,11 @@ struct SideView: View {
                     HStack {
                         Text("\(sideName(index: UInt32(index)))\(number + 1)").monospacedDigit().foregroundStyle(.secondary)
                         TextField("Title", text: title(album, number))
+                        Button("Sound", systemImage: track.sound == nil ? "slider.horizontal.3" : "slider.horizontal.below.square.filled.and.square") {
+                            soundOf = number
+                        }
+                        .labelStyle(.iconOnly)
+                        .buttonStyle(.borderless)
                         Text(duration(frames: track.end - track.start, rate: side.rate)).monospacedDigit().foregroundStyle(.secondary)
                     }
                     .swipeActions(edge: .leading) {
@@ -72,6 +78,9 @@ struct SideView: View {
         }
         .navigationTitle("Side \(sideName(index: UInt32(index)))")
         .navigationDestination(item: $identifying) { SoundMatchView(id: id, side: index, track: $0) }
+        .sheet(isPresented: Binding(get: { soundOf != nil }, set: { if !$0 { soundOf = nil } })) {
+            if let soundOf { TrackSoundView(id: id, side: index, track: soundOf) }
+        }
         .onAppear { count = side.tracks.count }
         .onDisappear {
             library.run { try library.ripper.stopPlayback() }

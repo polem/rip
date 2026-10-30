@@ -19,6 +19,7 @@ use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
+use crate::sound::Sound;
 use crate::{speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
@@ -312,6 +313,28 @@ impl Ripper {
     /// `None` when stopped.
     pub fn position(&self) -> Option<Playhead> {
         self.playing.lock().unwrap().as_ref().map(Playing::playhead)
+    }
+
+    /// The album's sound, or a track's own when `track` is `(side, track)`: `None` brings back the default, or
+    /// the album's for a track.
+    pub fn set_sound(
+        &self,
+        album: &str,
+        track: Option<(usize, usize)>,
+        sound: Option<Sound>,
+    ) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        match track {
+            None => album.sound = sound.unwrap_or_default(),
+            Some((side, track)) => {
+                (album.sides.get_mut(side))
+                    .and_then(|s| s.tracks.get_mut(track))
+                    .context("no such track")?
+                    .sound = sound
+            }
+        }
+        self.store.save(&album)?;
+        Ok(album)
     }
 
     pub fn delete_side(&self, album: &str, side: usize) -> Result<Album> {

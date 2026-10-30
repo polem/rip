@@ -54,6 +54,11 @@ struct AlbumView: View {
                 }
                 Button("Record side \(sideName(index: UInt32(album.sides.count)))", systemImage: "record.circle") { recording = true }
             }
+            Section("Sound") {
+                SoundControls(sound: album.sound) { sound in
+                    library.change { try $0.setSound(album: id, track: nil, sound: sound) }
+                }
+            }
             Section {
                 Button(exporting ? "Exporting…" : "Export FLAC", systemImage: "square.and.arrow.down") { export() }
                     .disabled(exporting || album.sides.isEmpty)

@@ -108,6 +108,13 @@ pub struct Playhead {
     pub processed: bool,
 }
 
+/// A track of a side, both counted from 0.
+#[derive(uniffi::Record)]
+pub struct TrackIndex {
+    pub side: u32,
+    pub track: u32,
+}
+
 #[uniffi::remote(Record)]
 pub struct Exported {
     pub folder: String,
@@ -290,6 +297,17 @@ impl Ripper {
 
     pub fn position(&self) -> Option<Playhead> {
         self.ripper.position()
+    }
+
+    /// The album's sound, or a track's own: `None` brings back the default, or the album's for a track.
+    pub fn set_sound(
+        &self,
+        album: String,
+        track: Option<TrackIndex>,
+        sound: Option<Sound>,
+    ) -> Result<Album> {
+        let track = track.map(|t| (t.side as usize, t.track as usize));
+        Ok(self.ripper.set_sound(&album, track, sound)?)
     }
 
     pub fn resplit(&self, album: String, side: u32, count: Option<u32>) -> Result<Album> {
