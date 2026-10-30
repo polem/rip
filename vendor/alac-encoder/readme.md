@@ -15,7 +15,7 @@ use alac_encoder::{AlacEncoder, FormatDescription};
 let input_format = FormatDescription::pcm::<i16>(44100.0, 2);
 
 // Specify the output format as 44100 Hz ALAC with a frame size of 4096 & 2 channels
-let output_format = FormatDescription::alac(44100.0, 4096, 2);
+let output_format = FormatDescription::alac(44100.0, 4096, 2, 16);
 
 // Initialize the encoder
 let mut encoder = AlacEncoder::new(&output_format);

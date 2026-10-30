@@ -90,6 +90,15 @@ impl PcmFormat for i16 {
     fn flags() -> u32 { 4 }
 }
 
+/// Signed 24-bit samples packed in 3 bytes, most significant first, as the 24-bit core reads them.
+pub struct I24;
+
+impl PcmFormat for I24 {
+    fn bits() -> u32 { 24 }
+    fn bytes() -> u32 { 3 }
+    fn flags() -> u32 { 4 }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum FormatType {
     /// Apple Lossless
@@ -123,7 +132,7 @@ impl FormatDescription {
     }
 
     #[must_use]
-    pub const fn alac(sample_rate: f64, frames_per_packet: u32, channels: u32) -> FormatDescription {
+    pub const fn alac(sample_rate: f64, frames_per_packet: u32, channels: u32, bits_per_channel: u32) -> FormatDescription {
         assert!(channels > 0 && channels <= MAX_CHANNELS as u32);
 
         FormatDescription {
@@ -132,7 +141,7 @@ impl FormatDescription {
             bytes_per_packet: 0,
             frames_per_packet,
             channels_per_frame: channels,
-            bits_per_channel: 16,
+            bits_per_channel,
         }
     }
 
@@ -810,7 +819,7 @@ mod tests {
 
     fn test_case (input: &str, expected: &str, frame_size: u32, channels: u32) {
         let input_format = FormatDescription::pcm::<i16>(44100.0, channels);
-        let output_format = FormatDescription::alac(44100.0, frame_size, channels);
+        let output_format = FormatDescription::alac(44100.0, frame_size, channels, 16);
 
         let mut encoder = AlacEncoder::new(&output_format);
 
