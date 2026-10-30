@@ -4,11 +4,14 @@ members = [
     "core",
     "adapters/acoustid",
     "adapters/capture-cpal",
+    "adapters/encode-rust",
     "adapters/files",
     "adapters/discogs",
     "adapters/musicbrainz",
     "hosts/ffi",
 ]
+# Vendored as published, with its benches: not linted nor built as ours.
+exclude = ["vendor/alac-encoder"]
 resolver = "3"
 
 # FLAC encoding unoptimised takes minutes for a side.

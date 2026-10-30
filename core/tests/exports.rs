@@ -1,4 +1,4 @@
-use rip_core::{Album, Side, Track};
+use rip_core::{Album, Format, Side, Track};
 
 fn side(file: &str, track: Track) -> Side {
     Side {
@@ -119,4 +119,18 @@ fn a_track_is_tagged_with_its_rounded_tempo_and_its_key() {
             ("INITIALKEY".to_string(), "Am".to_string())
         ]
     );
+}
+
+#[test]
+fn an_alac_album_s_tracks_are_exported_as_m4a_files() {
+    let album = Album {
+        sides: vec![side("side-a.wav", Track::default())],
+        format: Format::Alac,
+        ..Album::default()
+    };
+
+    let export = &album.exports()[0];
+
+    assert_eq!(export.name, "A - Track 1.m4a");
+    assert_eq!(export.format, Format::Alac);
 }

@@ -2,13 +2,14 @@
 name = "store-files"
 version = "0.1.0"
 edition = "2024"
-description = "The `Store` port on disk: albums as JSON, sides as 24-bit WAV, tracks exported as tagged FLAC"
+description = "The `Store` port on disk: albums as JSON, sides as 24-bit WAV, tracks exported as tagged FLAC or ALAC"
 
 [dependencies]
 anyhow = "1.0.104"
-flacenc = "0.5.1"
+encode-rust = { path = "../encode-rust" }
 hound = "3.5.1"
 metaflac = "0.2.8"
+mp4ameta = "0.13.0"
 rip-core = { path = "../../core" }
 serde_json = "1.0.154"
 

@@ -1,19 +1,19 @@
 //! `Store` on disk: `<library>/<album>/album.json` beside its sides' takes, 24-bit WAV each with its levels, and
-//! tracks exported as tagged FLAC into the music folder.
+//! tracks exported as tagged FLAC or ALAC into the music folder.
+
+mod tags;
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, Cursor, Write};
+use std::io::{BufReader, BufWriter, Write};
 use std::path::{Path, PathBuf};
 
-use anyhow::{Context, Result, anyhow, ensure};
-use flacenc::component::BitRepr;
-use flacenc::error::{SourceError, Verify};
-use flacenc::source::{Fill, Source};
+use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
-use metaflac::block::PictureType;
-use rip_core::ports::{Store, TakeWriter};
+use rip_core::ports::{Encoder, Pcm, Store, TakeWriter};
 use rip_core::sound::{Processor, normalising_gain};
 use rip_core::{Album, Export, Level};
+
+pub use tags::tag;
 
 const BITS: u16 = 24;
 const FULL_SCALE: f32 = ((1 << (BITS - 1)) - 1) as f32;
@@ -24,13 +24,23 @@ const COVER: &str = "cover.jpg";
 pub struct Files {
     library: PathBuf,
     music: PathBuf,
+    encoder: Box<dyn Encoder>,
 }
 
 impl Files {
     pub fn new(library: impl Into<PathBuf>, music: impl Into<PathBuf>) -> Self {
+        Self::with_encoder(library, music, Box::new(encode_rust::Rust))
+    }
+
+    pub fn with_encoder(
+        library: impl Into<PathBuf>,
+        music: impl Into<PathBuf>,
+        encoder: Box<dyn Encoder>,
+    ) -> Self {
         Self {
             library: library.into(),
             music: music.into(),
+            encoder,
         }
     }
 
@@ -163,7 +173,7 @@ impl Store for Files {
             let mut measured = frames(Processor::new(rate, &export.sound))?;
             let mut peak = 0f32;
             loop {
-                let block = measured.next(CHUNK_FRAMES)?;
+                let block = measured.next_processed(CHUNK_FRAMES)?;
                 if block.is_empty() {
                     break normalising_gain(peak);
                 }
@@ -172,38 +182,16 @@ impl Store for Files {
         } else {
             1.0
         };
-        let source = frames(Processor::new(rate, &export.sound).with_gain(gain))?;
-        let config = flacenc::config::Encoder::default()
-            .into_verified()
-            .map_err(|(_, e)| anyhow!("{e}"))?;
-        let mut stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
-            .map_err(|e| anyhow!("{e}"))?;
-        // flacenc counts the last, shorter block in the minimum, which the format leaves out: decoders then take
-        // the stream for a variable-blocksize one, and Apple's refuse it.
-        (stream
-            .stream_info_mut()
-            .set_block_sizes(config.block_size, config.block_size))
-        .map_err(|e| anyhow!("{e}"))?;
-        let mut sink = flacenc::bitsink::ByteSink::new();
-        stream.write(&mut sink).map_err(|e| anyhow!("{e}"))?;
-
-        let mut encoded = Cursor::new(sink.as_slice());
-        let mut tag = metaflac::Tag::read_from(&mut encoded)?;
-        for (key, value) in &export.tags {
-            tag.set_vorbis(key.as_str(), vec![value.as_str()]);
-        }
-        if let Some(cover) = &export.cover {
-            let jpeg = fs::read(self.folder(album)?.join(cover))?;
-            tag.add_picture("image/jpeg", PictureType::CoverFront, jpeg);
-        }
-        let mut flac = Vec::new();
-        tag.write_to(&mut flac)?;
-        flac.extend(metaflac::Tag::skip_metadata(&mut Cursor::new(
-            sink.as_slice(),
-        )));
+        let mut source = frames(Processor::new(rate, &export.sound).with_gain(gain))?;
+        let encoded = self.encoder.encode(export.format, rate, &mut source)?;
+        let cover = match &export.cover {
+            Some(cover) => Some(fs::read(self.folder(album)?.join(cover))?),
+            None => None,
+        };
+        let tagged = tag(export.format, encoded, &export.tags, cover)?;
         let folder = self.music.join(&export.folder);
         fs::create_dir_all(&folder)?;
-        Ok(fs::write(folder.join(&export.name), flac)?)
+        Ok(fs::write(folder.join(&export.name), tagged)?)
     }
 
     fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String> {
@@ -246,31 +234,30 @@ impl TakeWriter for Take {
 struct Frames {
     samples: WavIntoSamples<BufReader<File>, i32>,
     left: usize,
-    rate: u32,
     processor: Processor,
     read: Vec<[f32; 2]>,
     processed: Vec<[f32; 2]>,
     taken: usize,
+    quantised: Vec<[i32; 2]>,
 }
 
 impl Frames {
     fn open(take: &Path, export: &Export, processor: Processor) -> Result<Self> {
         let mut reader = WavReader::open(take)?;
-        let rate = reader.spec().sample_rate;
         reader.seek(u32::try_from(export.start)?)?;
         Ok(Self {
             samples: reader.into_samples(),
             left: usize::try_from(export.end - export.start)?,
-            rate,
             processor,
             read: Vec::new(),
             processed: Vec::new(),
             taken: 0,
+            quantised: Vec::new(),
         })
     }
 
     /// Up to `frames` next processed frames: none once the track is over.
-    fn next(&mut self, frames: usize) -> Result<&[[f32; 2]]> {
+    fn next_processed(&mut self, frames: usize) -> Result<&[[f32; 2]]> {
         self.processed.drain(..self.taken);
         while self.processed.len() < frames && self.left > 0 {
             self.read.clear();
@@ -291,32 +278,12 @@ impl Frames {
     }
 }
 
-impl Source for Frames {
-    fn channels(&self) -> usize {
-        2
-    }
-
-    fn bits_per_sample(&self) -> usize {
-        usize::from(BITS)
-    }
-
-    fn sample_rate(&self) -> usize {
-        self.rate as usize
-    }
-
-    fn read_samples<F: Fill>(
-        &mut self,
-        block_size: usize,
-        dest: &mut F,
-    ) -> Result<usize, SourceError> {
-        let samples: Vec<_> = (self.next(block_size))
-            .map_err(|e| SourceError::from_io_error(std::io::Error::other(e)))?
-            .as_flattened()
-            .iter()
-            .map(|x| quantise(*x))
-            .collect();
-        dest.fill_interleaved(&samples)?;
-        Ok(samples.len() / 2)
+impl Pcm for Frames {
+    fn next(&mut self, frames: usize) -> Result<&[[i32; 2]]> {
+        self.next_processed(frames)?;
+        self.quantised.clear();
+        (self.quantised).extend(self.processed[..self.taken].iter().map(|f| f.map(quantise)));
+        Ok(&self.quantised)
     }
 }
 
