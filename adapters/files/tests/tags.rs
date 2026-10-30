@@ -28,6 +28,7 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
         ("MUSICBRAINZ_TRACKID", "c0ffee"),
         ("INITIALKEY", "Am"),
         ("VINYLTRACK", "A2"),
+        ("REPLAYGAIN_TRACK_GAIN", "-3.20 dB"),
     ];
 
     files
@@ -42,6 +43,7 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
                 tags: tags.map(|(k, v)| (k.to_string(), v.to_string())).to_vec(),
                 cover: None,
                 sound: Sound::default(),
+                gain: 1.0,
                 format: Format::Alac,
             },
         )
@@ -70,4 +72,5 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
     assert_eq!(freeform("MusicBrainz Track Id"), ["c0ffee"]);
     assert_eq!(freeform("initialkey"), ["Am"]);
     assert_eq!(freeform("VINYLTRACK"), ["A2"]);
+    assert_eq!(freeform("replaygain_track_gain"), ["-3.20 dB"]);
 }

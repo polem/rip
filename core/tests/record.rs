@@ -5,7 +5,8 @@ use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
 use rip_core::{
-    Album, Export, Level, Reading, ReleaseTrack, Ripper, Second, Status, StopReason, Track,
+    Album, Export, Level, LevelAdvice, Reading, ReleaseTrack, Ripper, Second, Status, StopReason,
+    Track,
 };
 use rtrb::Producer;
 
@@ -589,4 +590,25 @@ fn the_tracks_found_while_recording_are_named_after_the_sleeve_by_position() {
 
     let titles: Vec<_> = live.iter().map(|t| t.title.as_str()).collect();
     assert_eq!(titles, ["One", "Two", "Three"]);
+}
+
+#[test]
+fn peaks_over_minus_3_dbfs_are_too_hot() {
+    let (status, _, _) = record(held(12.0, 0.8), 0);
+
+    assert_eq!(status.level_advice, Some(LevelAdvice::Hot));
+}
+
+#[test]
+fn music_peaking_around_minus_12_dbfs_is_a_good_level() {
+    let (status, _, _) = record(held(12.0, 0.25), 0);
+
+    assert_eq!(status.level_advice, Some(LevelAdvice::Good));
+}
+
+#[test]
+fn ten_seconds_of_sound_below_minus_30_dbfs_are_too_low() {
+    let (status, _, _) = record(held(12.0, 0.01), 0);
+
+    assert_eq!(status.level_advice, Some(LevelAdvice::Low));
 }

@@ -71,7 +71,12 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   was that sure of its music: a beat-only intro stays below 0.44.
 - **Diagnostics**: each recording keeps `side-x.log.json` beside its take, a line a second since the input opened:
   level, surface noise while armed, probability of music, state, and what was decided and why.
-- **Sound**: declick, rumble high-pass (~20 Hz), DC removal, peak normalisation to −1 dBFS, then a "colour"
+- **Capture level**: the record screen marks the target zone on its meters (music peaking around −12 dBFS, between
+  −18 and −6) and judges the last 10 s of sound: too hot over −3 dBFS (a click could clip), very low under −30 while
+  recording. Before an album's first side, a dismissible turntable checklist: record, stylus, tracking force and
+  anti-skate, speed, input level.
+- **Sound**: declick, rumble high-pass (~20 Hz), DC removal, one normalising gain per album (its loudest
+  processed peak to −1 dBFS, measured over every track, both channels linked), then a "colour"
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.
 - **Player** in the app: before/after comparison, playback around each cut.
@@ -79,7 +84,8 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 - **Speed** is reported, never corrected: tuning offset from A440 and tempi across the record, Discogs durations
   when known; warning above 0.5 % and for 33/45 (×1.35), per side with a confidence. Not genre-specific.
 - **Export**: FLAC or ALAC, 24-bit at the capture rate, through an `Encoder` port (AudioToolbox on Apple
-  systems, Rust on Android); tags and cover written by one Rust tagger.
+  systems, Rust on Android); tags and cover written by one Rust tagger. ReplayGain 2 track and album gain and peak
+  (BS.1770 loudness, −18 LUFS reference) from the measuring pass, scaled by the gain applied.
 - **Tags**: artist, album artist, album, title, year, label, catalogue number, barcode, `MEDIA=Vinyl`,
   disc number and total, position (`A1`), MusicBrainz and Discogs ids, BPM, key, colour, embedded cover (Discogs
   image, else the user's photo).

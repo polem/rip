@@ -22,11 +22,16 @@ struct RecordView: View {
     @State private var readingLabel = false
     /// The input is open only to be listened to and metered: Record starts its take.
     @State private var listening = false
+    @AppStorage("checklistHidden") private var checklistHidden = false
+    @State private var checklistDone = false
 
     var body: some View {
         @Bindable var library = library
         NavigationStack {
             Form {
+                if !checklistHidden, !checklistDone, library.album(id)?.sides.isEmpty == true {
+                    checklist
+                }
                 Picker("Input", selection: $input) {
                     Text("Default").tag(String?.none)
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
@@ -44,8 +49,9 @@ struct RecordView: View {
                 Section {
                     meter("L", status?.leftDb ?? -90)
                     meter("R", status?.rightDb ?? -90)
+                    advice
                 } footer: {
-                    Text("Keep the loudest passages under −1 dB.")
+                    Text("Music should peak around −12 dB, in the marked zone.")
                 }
                 Section {
                     Toggle("Listen", isOn: $library.listen).disabled(listenLocked)
@@ -176,13 +182,49 @@ struct RecordView: View {
         pair = min(UserDefaults.standard.integer(forKey: Self.pairKey(choice)), pairs.count - 1)
     }
 
+    private var checklist: some View {
+        Section {
+            ForEach([
+                "Clean the record.",
+                "Check the stylus: clean, undamaged.",
+                "Set the tracking force and anti-skate as the cartridge's maker says.",
+                "Check the speed with a strobe or a test tone.",
+                "Set the input level: music peaking around −12 dB.",
+            ], id: \.self) { Label($0, systemImage: "checkmark.circle") }
+            HStack {
+                Button("Done") { checklistDone = true }
+                Spacer()
+                Button("Don't show again") { checklistHidden = true }
+            }
+            .buttonStyle(.borderless)
+        } header: {
+            Text("Before the first side")
+        }
+    }
+
+    @ViewBuilder private var advice: some View {
+        switch status?.levelAdvice {
+        case .hot:
+            Label("Too hot: lower the input gain, clicks can clip", systemImage: "exclamationmark.triangle")
+                .foregroundStyle(.red)
+        case .low where status?.quiet != true:
+            Label("Very low: raise the gain", systemImage: "speaker.wave.1").foregroundStyle(.orange)
+        case .good:
+            Label("Good level", systemImage: "checkmark").foregroundStyle(.green)
+        default:
+            EmptyView()
+        }
+    }
+
+    /// From −60 to 0 dB, the target zone from −18 to −6 marked.
     private func meter(_ name: String, _ db: Float) -> some View {
         LabeledContent(name) {
             GeometryReader { geometry in
+                let x = { (db: Float) in geometry.size.width * CGFloat(max(0, min(1, (db + 60) / 60))) }
                 ZStack(alignment: .leading) {
                     Capsule().fill(.quaternary)
-                    Capsule().fill(db > -1 ? .red : db > -6 ? .yellow : .green)
-                        .frame(width: geometry.size.width * CGFloat(max(0, min(1, (db + 60) / 60))))
+                    Rectangle().fill(.green.opacity(0.25)).frame(width: x(-6) - x(-18)).offset(x: x(-18))
+                    Capsule().fill(db > -3 ? .red : db > -6 ? .yellow : .green).frame(width: x(db))
                 }
             }
             .frame(height: 10)

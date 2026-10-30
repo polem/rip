@@ -61,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
+import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.StopReason
 import uniffi.rip_ffi.inputPairs
@@ -286,6 +287,8 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     // The input is open only to be listened to and metered: Record starts its take.
     var listening by remember { mutableStateOf(false) }
     var listenOnly by remember { mutableStateOf(false) }
+    val checklistPrefs = remember { context.getSharedPreferences("checklist", Context.MODE_PRIVATE) }
+    var checklistShown by remember { mutableStateOf(!checklistPrefs.getBoolean("hidden", false)) }
 
     fun start(listen: Boolean = false) {
         busy = true
@@ -390,6 +393,13 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     }
 
     Page("Record side") {
+        if (checklistShown && library.album(id)?.sides?.isEmpty() == true) {
+            Checklist(done = { checklistShown = false }, hide = {
+                checklistPrefs.edit().putBoolean("hidden", true).apply()
+                checklistShown = false
+            })
+            Spacer(Modifier.height(16.dp))
+        }
         Text("Input", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
             RadioButton(input == null, { choose(null) }, enabled = !recording || armed)
@@ -417,7 +427,13 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Spacer(Modifier.height(16.dp))
         Meter("L", status?.leftDb ?: -90f)
         Meter("R", status?.rightDb ?: -90f)
-        Text("Keep the loudest passages under −1 dB.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        when (status?.levelAdvice) {
+            LevelAdvice.HOT -> Text("Too hot: lower the input gain, clicks can clip", color = Color.Red)
+            LevelAdvice.LOW -> if (status?.quiet != true) Text("Very low: raise the gain", color = Color(0xFFFF9800))
+            LevelAdvice.GOOD -> Text("Good level", color = Color(0xFF2E7D32))
+            null -> {}
+        }
+        Text("Music should peak around −12 dB, in the marked zone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Listen", Modifier.weight(1f))
             Switch(library.listen, library::listenWhileRecording)
@@ -485,14 +501,33 @@ private fun LiveTracks(status: Status, peaks: List<Float>, drawn: ULong) {
 }
 
 @Composable
+private fun Checklist(done: () -> Unit, hide: () -> Unit) {
+    Text("Before the first side", style = MaterialTheme.typography.titleMedium)
+    listOf(
+        "Clean the record.",
+        "Check the stylus: clean, undamaged.",
+        "Set the tracking force and anti-skate as the cartridge's maker says.",
+        "Check the speed with a strobe or a test tone.",
+        "Set the input level: music peaking around −12 dB.",
+    ).forEach { Text("• $it") }
+    Row {
+        TextButton(done) { Text("Done") }
+        TextButton(hide) { Text("Don't show again") }
+    }
+}
+
+/** From −60 to 0 dB, the target zone from −18 to −6 marked. */
+@Composable
 private fun Meter(name: String, db: Float) {
     Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
         Text(name, Modifier.width(20.dp))
-        val color = if (db > -1) Color.Red else if (db > -6) Color.Yellow else Color.Green
+        val color = if (db > -3) Color.Red else if (db > -6) Color.Yellow else Color.Green
         val track = MaterialTheme.colorScheme.surfaceVariant
         Canvas(Modifier.weight(1f).height(10.dp)) {
+            val x = { db: Float -> size.width * ((db + 60) / 60).coerceIn(0f, 1f) }
             drawRect(track)
-            drawRect(color, size = Size(size.width * ((db + 60) / 60).coerceIn(0f, 1f), size.height))
+            drawRect(Color.Green.copy(alpha = 0.25f), Offset(x(-18f), 0f), Size(x(-6f) - x(-18f), size.height))
+            drawRect(color, size = Size(x(db), size.height))
         }
         Text(if (db <= -90) "−∞" else "%.0f".format(db), Modifier.width(40.dp).padding(start = 8.dp))
     }

@@ -155,6 +155,8 @@ pub struct Export {
     /// The front cover's file in the album's folder.
     pub cover: Option<String>,
     pub sound: Sound,
+    /// Applied after `sound`'s chain: the album's normalising gain when `sound` normalises.
+    pub gain: f32,
     pub format: Format,
 }
 
@@ -369,6 +371,7 @@ impl Album {
                     tags,
                     cover: self.cover.clone(),
                     sound: track.sound.unwrap_or(self.sound),
+                    gain: 1.0,
                     format: self.format,
                 }
             })

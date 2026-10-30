@@ -53,14 +53,15 @@ fn mp4(file: Vec<u8>, tags: &[(String, String)], jpeg: Option<Vec<u8>>) -> Resul
             "COPYRIGHT" => atoms.set_copyright(value),
             key => {
                 let name = match key {
-                    "MUSICBRAINZ_ALBUMID" => "MusicBrainz Album Id",
-                    "MUSICBRAINZ_TRACKID" => "MusicBrainz Track Id",
-                    "RELEASECOUNTRY" => "MusicBrainz Album Release Country",
-                    "INITIALKEY" => "initialkey",
-                    key => key,
+                    "MUSICBRAINZ_ALBUMID" => "MusicBrainz Album Id".to_string(),
+                    "MUSICBRAINZ_TRACKID" => "MusicBrainz Track Id".to_string(),
+                    "RELEASECOUNTRY" => "MusicBrainz Album Release Country".to_string(),
+                    "INITIALKEY" => "initialkey".to_string(),
+                    key if key.starts_with("REPLAYGAIN_") => key.to_lowercase(),
+                    key => key.to_string(),
                 };
                 atoms.set_data(
-                    FreeformIdentBorrowed::new_borrowed(APPLE_ITUNES_MEAN, name),
+                    FreeformIdentBorrowed::new_borrowed(APPLE_ITUNES_MEAN, &name),
                     Data::Utf8(value.clone()),
                 );
             }

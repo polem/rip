@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavIntoSamples, WavReader, WavSpec, WavWriter};
 use rip_core::ports::{Encoder, Pcm, Store, TakeWriter};
-use rip_core::sound::{Processor, normalising_gain};
+use rip_core::sound::Processor;
 use rip_core::{Album, Export, Level, Second};
 
 pub use tags::tag;
@@ -156,28 +156,9 @@ impl Store for Files {
 
     fn export(&self, album: &str, export: &Export) -> Result<()> {
         let take = self.folder(album)?.join(&export.file);
-        let frames = |processor| Frames::open(&take, export, processor);
         let rate = WavReader::open(&take)?.spec().sample_rate;
-        let gain = if export.sound.normalise {
-            let mut measured = frames(Processor::new(rate, &export.sound))?;
-            let mut peak = 0f32;
-            loop {
-                let block = measured.next_processed(CHUNK_FRAMES)?;
-                if block.is_empty() {
-                    // An unbounded peak would normalise the track to silence without a word.
-                    ensure!(
-                        peak.is_finite(),
-                        "the sound processing diverged on {}",
-                        export.name
-                    );
-                    break normalising_gain(peak);
-                }
-                peak = (block.as_flattened().iter()).fold(peak, |p, x| p.max(x.abs()));
-            }
-        } else {
-            1.0
-        };
-        let mut source = frames(Processor::new(rate, &export.sound).with_gain(gain))?;
+        let processor = Processor::new(rate, &export.sound).with_gain(export.gain);
+        let mut source = Frames::open(&take, export, processor)?;
         let encoded = self.encoder.encode(export.format, rate, &mut source)?;
         let cover = match &export.cover {
             Some(cover) => Some(fs::read(self.folder(album)?.join(cover))?),

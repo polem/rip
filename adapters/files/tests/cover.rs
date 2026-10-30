@@ -27,6 +27,7 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
                 tags: Vec::new(),
                 cover: Some("cover.jpg".to_string()),
                 sound: Sound::default(),
+                gain: 1.0,
                 format: Format::Flac,
             },
         )
@@ -64,6 +65,7 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
                 tags: Vec::new(),
                 cover: Some("cover.jpg".to_string()),
                 sound: Sound::default(),
+                gain: 1.0,
                 format: Format::Alac,
             },
         )

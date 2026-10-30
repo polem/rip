@@ -16,8 +16,9 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Analysis, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, PhotoKind,
-    Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, StopReason, Track,
+    Album, Analysis, BeatGrid, Candidate, Colour, Exported, Field, Format, LevelAdvice, Line,
+    Photo, PhotoKind, Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status,
+    StopReason, Track,
 };
 use store_files::Files;
 
@@ -215,8 +216,16 @@ pub struct Status {
     pub dropped: u64,
     pub errors: u64,
     pub quiet: bool,
+    pub level_advice: Option<LevelAdvice>,
     pub stop_reason: Option<StopReason>,
     pub tracks: Vec<Track>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum LevelAdvice {
+    Hot,
+    Good,
+    Low,
 }
 
 #[uniffi::remote(Enum)]

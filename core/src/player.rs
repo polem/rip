@@ -12,8 +12,9 @@ use anyhow::{Result, anyhow};
 use rtrb::Producer;
 
 use crate::album::{Album, Track};
+use crate::loudness;
 use crate::ports::Store;
-use crate::sound::{Processor, Sound, normalising_gain};
+use crate::sound::{Processor, normalising_gain};
 
 /// Read from the take a tenth of a second at a time.
 const BLOCKS_PER_SECOND: u64 = 10;
@@ -172,30 +173,46 @@ impl Feed {
         stretches
     }
 
-    /// Measured over the whole track, as export does, wherever playback starts.
-    fn gain(&self, track: &Track, sound: &Sound, stop: &AtomicBool) -> Result<f32> {
-        let side = &self.album.sides[self.side];
+    /// The album's normalising gain, measured as export does, wherever playback starts.
+    fn gain(&self, stop: &AtomicBool) -> Result<f32> {
+        let sound = |track: &Track| track.sound.unwrap_or(self.album.sound);
+        let tracks: Vec<_> = (self.album.sides.iter())
+            .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
+            .filter(|(_, track)| sound(track).normalise)
+            .collect();
         let key = format!(
-            "{}/{}/{}-{}/{sound:?}",
-            self.album.id, side.file, track.start, track.end
+            "{}{:?}",
+            self.album.id,
+            (tracks.iter())
+                .map(|(side, t)| (&side.file, t.start, t.end, sound(t)))
+                .collect::<Vec<_>>()
         );
         if let Some(&gain) = self.gains.lock().unwrap().get(&key) {
             return Ok(gain);
         }
-        let mut processor = Processor::new(side.rate, sound);
-        let mut out = Vec::new();
-        let mut peak = 0f32;
-        let mut measure = |out: &mut Vec<[f32; 2]>| {
-            peak = (out.as_flattened().iter()).fold(peak, |p, x| p.max(x.abs()));
-            out.clear();
-        };
-        self.read(track.start..track.end, stop, &mut |frames| {
-            processor.process(frames, &mut out);
-            measure(&mut out);
+        let peaks = std::thread::scope(|scope| {
+            let measures: Vec<_> = (tracks.iter())
+                .map(|&(side, track)| {
+                    scope.spawn(move || {
+                        let (store, range) = (self.store.as_ref(), track.start..track.end);
+                        let sound = sound(track);
+                        loudness::processed(
+                            store,
+                            &self.album.id,
+                            &side.file,
+                            side.rate,
+                            range,
+                            &sound,
+                            stop,
+                        )
+                    })
+                })
+                .collect();
+            (measures.into_iter())
+                .map(|m| Ok(m.join().unwrap()?.peak))
+                .collect::<Result<Vec<_>>>()
         })?;
-        processor.finish(&mut out);
-        measure(&mut out);
-        let gain = normalising_gain(peak);
+        let gain = normalising_gain(peaks.into_iter().fold(0.0, f32::max));
         if !stop.load(Ordering::Relaxed) {
             self.gains.lock().unwrap().insert(key, gain);
         }
@@ -212,47 +229,39 @@ struct Reader {
 }
 
 impl Reader {
-    /// Every track's gain is measured from the start, in parallel: the next one's must be known before the
-    /// output runs dry, a second or two after its cut.
+    /// The album's gain is measured before the first track plays: every track normalised shares it.
     fn run(&mut self, feed: &Feed) -> Result<()> {
         let rate = feed.album.sides[feed.side].rate;
         let stop = Arc::clone(&self.stop);
         let stretches = feed.stretches();
         let sound = |track: Option<&Track>| track.and_then(|t| t.sound).unwrap_or(feed.album.sound);
-        std::thread::scope(|scope| {
-            let gains: Vec<_> = (stretches.iter())
-                .map(|&(_, track)| {
-                    let stop = &stop;
-                    scope.spawn(move || match track {
-                        Some(t) if feed.processed && sound(track).normalise => {
-                            feed.gain(t, &sound(track), stop)
-                        }
-                        _ => Ok(1.0),
-                    })
-                })
-                .collect();
-            for ((range, track), gain) in stretches.iter().zip(gains) {
-                let gain = gain.join().unwrap()?;
-                let mut processor =
-                    (feed.processed).then(|| Processor::new(rate, &sound(*track)).with_gain(gain));
-                let mut out = Vec::new();
-                feed.read(range.clone(), &stop, &mut |frames| match &mut processor {
-                    Some(processor) => {
-                        out.clear();
-                        processor.process(frames, &mut out);
-                        self.push(&out);
-                    }
-                    None => self.push(frames),
-                })?;
-                if let Some(processor) = &mut processor {
+        let normalised =
+            |track: Option<&Track>| feed.processed && track.is_some() && sound(track).normalise;
+        let gain = match stretches.iter().any(|&(_, track)| normalised(track)) {
+            true => feed.gain(&stop)?,
+            false => 1.0,
+        };
+        for (range, track) in &stretches {
+            let gain = if normalised(*track) { gain } else { 1.0 };
+            let mut processor =
+                (feed.processed).then(|| Processor::new(rate, &sound(*track)).with_gain(gain));
+            let mut out = Vec::new();
+            feed.read(range.clone(), &stop, &mut |frames| match &mut processor {
+                Some(processor) => {
                     out.clear();
-                    processor.finish(&mut out);
+                    processor.process(frames, &mut out);
                     self.push(&out);
                 }
+                None => self.push(frames),
+            })?;
+            if let Some(processor) = &mut processor {
+                out.clear();
+                processor.finish(&mut out);
+                self.push(&out);
             }
-            (self.read).store(!stop.load(Ordering::Relaxed), Ordering::Relaxed);
-            Ok(())
-        })
+        }
+        (self.read).store(!stop.load(Ordering::Relaxed), Ordering::Relaxed);
+        Ok(())
     }
 
     /// Waits for the output to make room, unless playback stops.

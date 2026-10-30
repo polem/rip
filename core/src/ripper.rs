@@ -14,9 +14,12 @@ use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 use serde::Serialize;
 
-use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
+use crate::album::{
+    Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode, Track, side_name,
+};
 use crate::levels::{self, HIGH_PASS_HZ, LEVELS_PER_SECOND, Level, Meter, Silence, db, quantile};
 use crate::locked_groove::LockedGroove;
+use crate::loudness::{self, Loudness};
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
@@ -24,7 +27,7 @@ use crate::ports::{
     SubmissionStatus, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
-use crate::sound::Sound;
+use crate::sound::{Sound, normalising_gain};
 use crate::{contributions, names, pressing, speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
@@ -41,6 +44,14 @@ const DECAY_DB_PER_SECOND: f32 = 30.0;
 /// Below this peak for `QUIET_SECONDS`, a recording's input is likely a turntable on a line input.
 const QUIET_PEAK: f32 = 0.01;
 const QUIET_SECONDS: u64 = 10;
+/// Above this, a peak may clip once the chain or a louder click adds to it.
+const HOT_DB: f32 = -3.0;
+/// Music peaking below this throws away the converter's resolution.
+const LOW_DB: f32 = -30.0;
+/// Below this, the input carries no sound to judge its level by.
+const SOUND_DB: f32 = -50.0;
+/// The sound a `LevelAdvice` is judged on.
+const ADVICE_SECONDS: usize = 10;
 /// How much of a track its fingerprint hears.
 const FINGERPRINT_SECONDS: u64 = 120;
 /// A catalogue's cover, which a photo's never replaces.
@@ -108,11 +119,24 @@ pub struct Status {
     pub errors: u64,
     /// The peak stayed below −40 dBFS for the last `QUIET_SECONDS`.
     pub quiet: bool,
+    /// What the input's gain should be set to, from its last `ADVICE_SECONDS` of sound: none until it says.
+    pub level_advice: Option<LevelAdvice>,
     /// Why the recording ended by itself: its side is saved, `stop` returns it.
     pub stop_reason: Option<StopReason>,
     /// The tracks recorded so far, found anew every few seconds and named after the album's tracklist: the last
     /// is still playing, and a cut stays provisional until the side is stopped. Each is analysed once over.
     pub tracks: Vec<Track>,
+}
+
+/// How the input's gain suits the record: its music should peak around −12 dBFS, between −18 and −6.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LevelAdvice {
+    /// A peak over `HOT_DB`: a click louder than the music could clip.
+    Hot,
+    /// The sound peaks between `LOW_DB` and `HOT_DB`.
+    Good,
+    /// Recording, and the sound stayed below `LOW_DB`.
+    Low,
 }
 
 /// What ended a recording by itself.
@@ -140,6 +164,8 @@ struct Shared {
     frames: AtomicU64,
     /// f32 bits: for positive floats their order is the integers'.
     peaks: [AtomicU32; 2],
+    /// The loudest samples of the input's last levels, for its `LevelAdvice`.
+    heard: Mutex<Heard>,
     /// Frames written when the peak last reached `QUIET_PEAK`.
     loud: AtomicU64,
     stop_reason: OnceLock<StopReason>,
@@ -659,6 +685,8 @@ impl Ripper {
             dropped: r.shared.glitches.dropped.load(Ordering::Relaxed),
             errors: r.shared.glitches.errors.load(Ordering::Relaxed),
             quiet: frames.saturating_sub(loud) >= QUIET_SECONDS * u64::from(r.rate),
+            level_advice: (r.shared.heard.lock().unwrap())
+                .advice(r.shared.armed.load(Ordering::Acquire)),
         }
     }
 
@@ -871,21 +899,64 @@ impl Ripper {
         self.edit(album, side, |_, _, side| side.remove_track(track))
     }
 
-    /// Encodes every track into the music folder, in parallel.
+    /// Encodes every track into the music folder, in parallel, once all are measured through their chains: those
+    /// normalised share the gain bringing the loudest one's peak to −1 dBFS, and each is tagged with its ReplayGain
+    /// and the album's.
     pub fn export(&self, album: &str) -> Result<Vec<Exported>> {
         let album = self.store.album(album)?;
-        let exports = album.exports();
-        std::thread::scope(|scope| {
-            let encoders: Vec<_> = (exports.iter())
-                .map(|e| {
-                    scope.spawn(|| {
-                        (self.store.export(&album.id, e))
-                            .with_context(|| format!("{}/{}", e.folder, e.name))
-                    })
-                })
-                .collect();
-            encoders.into_iter().try_for_each(|e| e.join().unwrap())
+        let mut exports = album.exports();
+        let rate = |file: &str| album.sides.iter().find(|s| s.file == file).unwrap().rate;
+        let measured = in_parallel(&exports, |e| {
+            let range = e.start..e.end;
+            let stop = AtomicBool::new(false);
+            let store = self.store.as_ref();
+            loudness::processed(
+                store,
+                &album.id,
+                &e.file,
+                rate(&e.file),
+                range,
+                &e.sound,
+                &stop,
+            )
         })?;
+        let measures = || exports.iter().zip(&measured);
+        let peak = (measures().filter(|(e, _)| e.sound.normalise))
+            .fold(0f32, |peak, (_, l)| peak.max(l.peak));
+        let gains: Vec<_> = (exports.iter())
+            .map(|e| {
+                if e.sound.normalise {
+                    normalising_gain(peak)
+                } else {
+                    1.0
+                }
+            })
+            .collect();
+        // Exported tracks are their measured sound times their gain, clamped to full scale.
+        let exported = |l: &Loudness, gain: f32| {
+            let db = 20.0 * f64::from(gain).log10();
+            (l.lufs().map(|lufs| lufs + db), (l.peak * gain).min(1.0))
+        };
+        let album_lufs = loudness::integrated(
+            (measured.iter().zip(&gains))
+                .flat_map(|(l, &g)| l.windows().map(move |w| w * f64::from(g * g))),
+        );
+        let album_peak =
+            (measured.iter().zip(&gains)).fold(0f32, |p, (l, &g)| p.max(exported(l, g).1));
+        for ((e, l), &gain) in exports.iter_mut().zip(&measured).zip(&gains) {
+            e.gain = gain;
+            let (lufs, peak) = exported(l, gain);
+            for (scope, lufs, peak) in [("TRACK", lufs, peak), ("ALBUM", album_lufs, album_peak)] {
+                if let Some(lufs) = lufs {
+                    let gain = loudness::REFERENCE_LUFS - lufs;
+                    e.tags
+                        .push((format!("REPLAYGAIN_{scope}_GAIN"), format!("{gain:.2} dB")));
+                    e.tags
+                        .push((format!("REPLAYGAIN_{scope}_PEAK"), format!("{peak:.6}")));
+                }
+            }
+        }
+        in_parallel(&exports, |e| self.store.export(&album.id, e))?;
         Ok(exports
             .into_iter()
             .map(|e| Exported {
@@ -1584,6 +1655,19 @@ impl Writer {
     }
 }
 
+/// `f` of every export, each on its own thread.
+fn in_parallel<T: Send>(
+    exports: &[Export],
+    f: impl Fn(&Export) -> Result<T> + Sync,
+) -> Result<Vec<T>> {
+    std::thread::scope(|scope| {
+        let threads: Vec<_> = (exports.iter())
+            .map(|e| scope.spawn(|| f(e).with_context(|| format!("{}/{}", e.folder, e.name))))
+            .collect();
+        threads.into_iter().map(|t| t.join().unwrap()).collect()
+    })
+}
+
 /// Turns `part` into levels, and hands each channel's peak to the meters.
 fn measure(
     meter: &mut Meter,
@@ -1591,12 +1675,51 @@ fn measure(
     levels: &mut Vec<Level>,
     shared: &Shared,
 ) -> [f32; 2] {
+    let from = levels.len();
     meter.push(part, levels);
     let peaks = meter.take_peaks();
     for (peak, loudest) in shared.peaks.iter().zip(peaks) {
         peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
     }
+    let level_ended = levels.len() > from;
+    (shared.heard.lock().unwrap()).push(peaks[0].max(peaks[1]), level_ended);
     peaks
+}
+
+/// The loudest sample of each of the input's last levels with sound, whatever its pitch: what clips.
+#[derive(Default)]
+struct Heard {
+    level: f32,
+    peaks: VecDeque<f32>,
+}
+
+impl Heard {
+    fn push(&mut self, peak: f32, level_ended: bool) {
+        self.level = self.level.max(peak);
+        if !level_ended {
+            return;
+        }
+        if db(self.level) >= SOUND_DB {
+            self.peaks.push_back(self.level);
+        }
+        if self.peaks.len() > ADVICE_SECONDS * LEVELS_PER_SECOND as usize {
+            self.peaks.pop_front();
+        }
+        self.level = 0.0;
+    }
+
+    /// While armed, the needle may not be down yet: its groove's noise never asks for more gain.
+    fn advice(&self, armed: bool) -> Option<LevelAdvice> {
+        let loudest = db(self.peaks.iter().copied().fold(0.0, f32::max));
+        let full = self.peaks.len() == ADVICE_SECONDS * LEVELS_PER_SECOND as usize;
+        match loudest {
+            _ if self.peaks.is_empty() => None,
+            db if db > HOT_DB => Some(LevelAdvice::Hot),
+            db if db >= LOW_DB => Some(LevelAdvice::Good),
+            _ if full && !armed => Some(LevelAdvice::Low),
+            _ => None,
+        }
+    }
 }
 
 /// Waits for the record to start, keeping what the input heard last from a whole second of it.

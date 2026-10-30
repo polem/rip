@@ -1,0 +1,194 @@
+use std::f32::consts::TAU;
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex};
+
+use anyhow::Result;
+use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
+use rip_core::{Album, Colour, Export, Level, Ripper, Second, Side, Sound, Track};
+use rtrb::Producer;
+
+const RATE: u32 = 48_000;
+
+/// Nothing of the chain but, when `normalise`, its gain.
+fn chain(normalise: bool) -> Sound {
+    Sound {
+        declick: false,
+        decrackle: false,
+        rumble: false,
+        normalise,
+        colour: Colour::Neutral,
+        intensity: 0.0,
+        deess: false,
+        mono_bass: false,
+        ..Sound::default()
+    }
+}
+
+struct NoCapture;
+
+impl Capture for NoCapture {
+    fn inputs(&self) -> Result<Vec<Input>> {
+        unreachable!()
+    }
+
+    fn open(
+        &self,
+        _: Option<&str>,
+        _: usize,
+        _: Option<u32>,
+        _: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
+        _: Arc<Glitches>,
+    ) -> Result<Opened> {
+        unreachable!()
+    }
+}
+
+/// One album of one side playing `take`: it keeps what it is asked to export.
+struct Memory {
+    album: Album,
+    take: Vec<[f32; 2]>,
+    exported: Mutex<Vec<Export>>,
+}
+
+impl Store for Memory {
+    fn albums(&self) -> Result<Vec<Album>> {
+        Ok(vec![self.album.clone()])
+    }
+
+    fn album(&self, _: &str) -> Result<Album> {
+        Ok(self.album.clone())
+    }
+
+    fn save(&self, _: &Album) -> Result<()> {
+        unreachable!()
+    }
+
+    fn delete(&self, _: &str) -> Result<()> {
+        unreachable!()
+    }
+
+    fn record(&self, _: &str, _: &str, _: u32) -> Result<Box<dyn TakeWriter>> {
+        unreachable!()
+    }
+
+    fn levels(&self, _: &str, _: &str) -> Result<Vec<Level>> {
+        unreachable!()
+    }
+
+    fn take_frames(&self, _: &str, _: &str) -> Result<u64> {
+        unreachable!()
+    }
+
+    fn read(
+        &self,
+        _: &str,
+        _: &str,
+        start: u64,
+        frames: u64,
+        chunk: &mut dyn FnMut(&[[f32; 2]]),
+    ) -> Result<()> {
+        chunk(&self.take[start as usize..(start + frames) as usize]);
+        Ok(())
+    }
+
+    fn remove_take(&self, _: &str, _: &str) -> Result<()> {
+        unreachable!()
+    }
+
+    fn export(&self, _: &str, export: &Export) -> Result<()> {
+        self.exported.lock().unwrap().push(export.clone());
+        Ok(())
+    }
+
+    fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        unreachable!()
+    }
+
+    fn save_log(&self, _: &str, _: &str, _: &[Second]) -> Result<()> {
+        unreachable!()
+    }
+}
+
+/// Five seconds of a 997 Hz sine at `amplitude` on both channels.
+fn sine(amplitude: f32) -> Vec<[f32; 2]> {
+    (0..5 * RATE)
+        .map(|i| [amplitude * (i as f32 * 997.0 * TAU / RATE as f32).sin(); 2])
+        .collect()
+}
+
+/// Exports a side of two five-second tracks, `first` then `second`, through `sound`: what each export was asked.
+fn export(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> Vec<Export> {
+    let track = |start| Track {
+        start,
+        end: start + u64::from(5 * RATE),
+        ..Track::default()
+    };
+    let album = Album {
+        id: "1".to_string(),
+        sides: vec![Side {
+            file: "side-a.wav".to_string(),
+            rate: RATE,
+            frames: u64::from(10 * RATE),
+            tracks: vec![track(0), track(u64::from(5 * RATE))],
+            speed: None,
+            music: Vec::new(),
+        }],
+        sound,
+        ..Album::default()
+    };
+    let store = Arc::new(Memory {
+        album,
+        take: [first, second].concat(),
+        exported: Mutex::default(),
+    });
+    let ripper = Ripper::new(Arc::new(NoCapture), store.clone(), Vec::new(), None).unwrap();
+
+    ripper.export("1").unwrap();
+
+    let mut exported = store.exported.lock().unwrap().clone();
+    exported.sort_by_key(|e| e.start);
+    exported
+}
+
+fn tag<'a>(export: &'a Export, key: &str) -> &'a str {
+    let (_, value) = export.tags.iter().find(|(k, _)| k == key).unwrap();
+    value
+}
+
+/// A `REPLAYGAIN_*_GAIN` tag's dB.
+fn db(export: &Export, key: &str) -> f32 {
+    tag(export, key)
+        .strip_suffix(" dB")
+        .unwrap()
+        .parse()
+        .unwrap()
+}
+
+#[test]
+fn album_gain_is_the_same_for_every_track_and_puts_the_loudest_track_s_peak_at_minus_1_dbfs() {
+    let exported = export(sine(0.125), sine(0.5), chain(true));
+
+    assert_eq!(exported[0].gain, exported[1].gain);
+    assert!((0.5 * exported[1].gain - 10f32.powf(-1.0 / 20.0)).abs() < 1e-4);
+}
+
+#[test]
+fn quiet_tracks_keep_their_relative_level() {
+    let exported = export(sine(0.125), sine(0.5), chain(true));
+
+    assert_eq!(tag(&exported[0], "REPLAYGAIN_TRACK_PEAK"), "0.222813");
+    assert_eq!(tag(&exported[1], "REPLAYGAIN_TRACK_PEAK"), "0.891251");
+    assert_eq!(tag(&exported[0], "REPLAYGAIN_ALBUM_PEAK"), "0.891251");
+}
+
+#[test]
+fn replaygain_brings_a_minus_18_lufs_sine_to_0_db_a_louder_one_down_by_its_excess_and_the_album_by_its_pooled_loudness()
+ {
+    let exported = export(sine(10f32.powf(-18.0 / 20.0)), sine(0.5), chain(false));
+
+    assert!(db(&exported[0], "REPLAYGAIN_TRACK_GAIN").abs() < 0.05);
+    assert!((db(&exported[1], "REPLAYGAIN_TRACK_GAIN") + 11.98).abs() < 0.05);
+    assert!((db(&exported[0], "REPLAYGAIN_ALBUM_GAIN") + 9.23).abs() < 0.05);
+    assert_eq!(tag(&exported[1], "REPLAYGAIN_TRACK_PEAK"), "0.500000");
+}
