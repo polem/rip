@@ -1,0 +1,91 @@
+{
+  "status": "ok",
+  "results": [
+    {
+      "id": "1b2c3d4e-0000-4000-8000-000000000001",
+      "score": 0.62,
+      "recordings": [
+        {
+          "artists": [{"id": "6d7b7cd4-254b-4c25-83f6-dd20f98ceacd", "name": "M83"}],
+          "duration": 637.333,
+          "id": "cd2e7c47-16f5-46c6-a37c-a1eb7bf599ff",
+          "title": "Lower Your Eyelids to Die With the Sun",
+          "releases": [
+            {
+              "artists": [
+                {"id": "89ad4ac3-39f7-470e-963a-56509c546377", "joinphrase": ", ", "name": "Various Artists"},
+                {"id": "4f6fc19e-08c4-408d-97d6-27444105a8af", "name": "François-Eudes Chanfrault"}
+              ],
+              "country": "GB",
+              "date": {"day": 28, "month": 7, "year": 2008},
+              "id": "11de51d7-32c0-4f8b-8df8-1dce7e65245f",
+              "medium_count": 2,
+              "mediums": [{"format": "CD", "position": 1, "track_count": 16}],
+              "title": "Donkey Punch",
+              "track_count": 23
+            },
+            {
+              "id": "e719659b-f591-4faf-ae77-f7f9ccc921c0",
+              "title": "Before the Dawn Heals Us",
+              "mediums": [{"format": "12\" Vinyl", "position": 1, "track_count": 4}]
+            },
+            {
+              "id": "4e9c3a6b-9507-450a-b513-4aa738624078",
+              "medium_count": 1,
+              "mediums": [{"format": "Digital Media", "position": 1, "track_count": 15}],
+              "title": "Before the Dawn Heals Us",
+              "track_count": 15
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "9ff43b6a-4f16-427c-93c2-92307ca505e0",
+      "score": 0.97,
+      "recordings": [
+        {
+          "artists": [{"id": "6d7b7cd4-254b-4c25-83f6-dd20f98ceacd", "name": "M83"}],
+          "duration": 637.333,
+          "id": "cd2e7c47-16f5-46c6-a37c-a1eb7bf599ff",
+          "title": "Lower Your Eyelids to Die With the Sun",
+          "releases": [
+            {
+              "country": "US",
+              "date": {"day": 26, "month": 8, "year": 2014},
+              "id": "e719659b-f591-4faf-ae77-f7f9ccc921c0",
+              "medium_count": 3,
+              "mediums": [
+                {"format": "12\" Vinyl", "position": 1, "track_count": 4},
+                {"format": "12\" Vinyl", "position": 2, "track_count": 4},
+                {"format": "CD", "position": 3, "track_count": 15}
+              ],
+              "title": "Before the Dawn Heals Us",
+              "track_count": 15
+            }
+          ]
+        }
+      ]
+    },
+    {
+      "id": "5a6b7c8d-0000-4000-8000-000000000002",
+      "score": 0.31,
+      "recordings": [
+        {
+          "artists": [{"id": "3896d068-cba7-4df0-b2ec-cbd226eadbb8", "name": "Toni Simonen"}],
+          "id": "0e1f2a3b-0000-4000-8000-000000000003",
+          "title": "Something Else",
+          "releases": [
+            {
+              "country": "ES",
+              "date": {"year": 2014},
+              "id": "9531365c-a927-4cff-92a4-214eee02ad12",
+              "mediums": [{"format": "Digital Media", "position": 1, "track_count": 26}],
+              "title": "Café del Mar, volumen veinte"
+            }
+          ]
+        }
+      ]
+    }
+  ]
+}

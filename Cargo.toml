@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "core",
+    "adapters/acoustid",
     "adapters/capture-cpal",
     "adapters/files",
     "hosts/ffi",
