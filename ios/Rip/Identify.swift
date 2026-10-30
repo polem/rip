@@ -15,6 +15,9 @@ struct SleevePhotos: View {
     var body: some View {
         let readingSleeve = library.readingSleeve.contains(id)
         let title = reading > 0 ? "Reading…" : readingSleeve ? "Reading the sleeve…" : "Read photos of the sleeve"
+        if let album = library.album(id), !album.photos.isEmpty {
+            PhotoStrip(album: album) { readSleeve() }
+        }
         PhotosPicker(selection: $picked, matching: .images) {
             Label(title, systemImage: "text.viewfinder")
         }
@@ -45,7 +48,10 @@ struct SleevePhotos: View {
             do {
                 if let photo = try await photo() {
                     let recognised = try await Task.detached { try recognise(photo) }.value
-                    library.change { try $0.applyPhotos(album: id, photos: [recognised]) }
+                    library.change { try $0.addPhoto(album: id, photo: recognised.photo, jpeg: recognised.jpeg) }
+                    if let cover = recognised.cover, let added = library.album(id)?.photos.count {
+                        library.change { try $0.photoCover(album: id, photo: UInt32(added - 1), jpeg: cover) }
+                    }
                 }
             } catch {
                 library.error = "\(error)"
@@ -63,20 +69,25 @@ struct SleevePhotos: View {
     }
 }
 
-/// The photo's text, line by line with each one's height, and its EAN and UPC barcodes.
-private func recognise(_ photo: Data) throws -> Photo {
+/// The photo's text, line by line with each one's height, its EAN and UPC barcodes and what it shows; the photo to
+/// keep, and the sleeve's front cropped out of it when it is one.
+private func recognise(_ photo: Data) throws -> (photo: Photo, jpeg: Data, cover: Data?) {
+    guard let image = upright(photo, size: 4096), let kept = upright(photo, size: 2048).flatMap({ jpeg(CIImage(cgImage: $0)) }) else {
+        throw CocoaError(.fileReadCorruptFile)
+    }
     let text = VNRecognizeTextRequest()
     text.recognitionLevel = .accurate
     let barcodes = VNDetectBarcodesRequest()
     barcodes.symbologies = [.ean13, .upce]
-    // Vision reads pixels as stored: a phone's photo is stored sideways, its EXIF orientation saying so.
-    let properties = CGImageSourceCreateWithData(photo as CFData, nil).flatMap { CGImageSourceCopyPropertiesAtIndex($0, 0, nil) } as? [CFString: Any]
-    let orientation = (properties?[kCGImagePropertyOrientation] as? UInt32).flatMap(CGImagePropertyOrientation.init) ?? .up
-    try VNImageRequestHandler(data: photo, orientation: orientation).perform([text, barcodes])
-    return Photo(lines: (text.results ?? []).compactMap { line in
-                     line.topCandidates(1).first.map { Line(text: $0.string, height: Float(line.boundingBox.height)) }
-                 },
-                 barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue))
+    try VNImageRequestHandler(cgImage: image).perform([text, barcodes])
+    var recognised = Photo(lines: (text.results ?? []).compactMap { line in
+                               line.topCandidates(1).first.map { Line(text: $0.string, height: Float(line.boundingBox.height)) }
+                           },
+                           barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil)
+    let round = try hasCircle(image)
+    // Vision finds a rectangle around a round label too.
+    recognised.kind = guessPhotoKind(photo: recognised, square: try !round && sleeve(in: image) != nil, round: round)
+    return (recognised, kept, recognised.kind == .front ? try sleeveCover(CIImage(cgImage: image)) : nil)
 }
 
 /// The releases holding a track, found by its sound.

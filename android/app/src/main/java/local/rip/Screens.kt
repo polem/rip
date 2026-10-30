@@ -155,7 +155,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
         Column(Modifier.verticalScroll(rememberScrollState())) {
             library.cover(album)?.let { cover ->
                 // Applying another release rewrites the same file.
-                Picture(album.discogsId ?: album.musicbrainzId, Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
+                Picture(listOf(album.cover, album.discogsId ?: album.musicbrainzId), Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
             }
             AlbumDetails(library, album)
             Spacer(Modifier.height(16.dp))

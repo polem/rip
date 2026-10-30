@@ -1,5 +1,5 @@
-use rip_core::photo::{criteria, read, tracklist};
-use rip_core::{Criteria, Line, Photo, Reading, ReleaseTrack};
+use rip_core::photo::{criteria, guess_kind, read, tracklist};
+use rip_core::{Criteria, Line, Photo, PhotoKind, Reading, ReleaseTrack};
 
 /// A photo whose lines all have the same height.
 fn photo(text: &str) -> Photo {
@@ -15,7 +15,7 @@ fn sized(lines: &[(&str, f32)]) -> Photo {
                 height,
             })
             .collect(),
-        barcodes: Vec::new(),
+        ..Photo::default()
     }
 }
 
@@ -184,4 +184,39 @@ fn numbers_out_of_sequence_are_no_tracks() {
     let label = "SIDE A\n45 RPM\nXL-123\n2003\n5 099749 123458";
 
     assert_eq!(tracklist(&lines(label)), []);
+}
+
+#[test]
+fn each_label_lists_its_own_side_s_tracks() {
+    let label = |side: &str, text: &str| Photo {
+        kind: PhotoKind::Label {
+            side: Some(side.to_string()),
+        },
+        ..photo(text)
+    };
+
+    let found = read(&[
+        label("B", "1. Third\n2. Fourth"),
+        label("A", "1. First\n2. Second"),
+    ]);
+
+    let positions: Vec<_> = found.tracks.iter().map(|t| t.position.as_str()).collect();
+    assert_eq!(positions, ["A1", "A2", "B1", "B2"]);
+}
+
+#[test]
+fn a_label_is_told_by_its_side_and_speed_a_back_sleeve_by_its_barcode() {
+    let label = photo("Strictly Records\n1. First\nSide Two\n33 RPM");
+    let back = Photo {
+        barcodes: vec!["5012345678900".to_string()],
+        ..photo("Artist\nRecord")
+    };
+
+    assert_eq!(
+        guess_kind(&label, false, false),
+        PhotoKind::Label {
+            side: Some("B".to_string())
+        }
+    );
+    assert_eq!(guess_kind(&back, true, false), PhotoKind::Back);
 }

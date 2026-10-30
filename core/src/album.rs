@@ -33,6 +33,8 @@ pub struct Album {
     pub photos: Vec<Photo>,
     /// The photos' last reading: what the album holds of it is the next reading's to replace.
     pub reading: Reading,
+    /// The lines etched in the run-out grooves, as photographed.
+    pub runout: Vec<String>,
 }
 
 /// An album's details the user types, photos and releases fill.

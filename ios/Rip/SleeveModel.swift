@@ -14,8 +14,8 @@ func modelReading(_ photos: [Photo]) async throws -> Reading? {
 }
 
 private func prompt(_ photos: [Photo]) -> String {
-    photos.enumerated().map { i, photo in
-        (["Photo \(i + 1):"] + photo.lines.map { "\($0.text) (\(Int(($0.height * 100).rounded()))%)" }).joined(separator: "\n")
+    photos.filter { $0.kind != .runout }.enumerated().map { i, photo in
+        (["Photo \(i + 1), \(photo.kind.name):"] + photo.lines.map { "\($0.text) (\(Int(($0.height * 100).rounded()))%)" }).joined(separator: "\n")
     }
     .joined(separator: "\n\n")
 }

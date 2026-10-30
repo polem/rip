@@ -74,8 +74,8 @@ pub trait Store: Send + Sync {
     ) -> Result<()>;
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
     fn export(&self, album: &str, export: &Export) -> Result<()>;
-    /// Keeps the album's cover, a JPEG: returns its file in the album's folder.
-    fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String>;
+    /// Keeps a JPEG, a cover or a photo, as `file` in the album's folder.
+    fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()>;
 }
 
 /// Encodes tracks into files of a lossless format, untagged: the store tags them after.

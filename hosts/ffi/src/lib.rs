@@ -16,8 +16,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Reading,
-    ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
+    Album, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, PhotoKind, Playhead,
+    Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
 };
 use store_files::Files;
 
@@ -44,6 +44,7 @@ pub struct Album {
     pub typed: Vec<Field>,
     pub photos: Vec<Photo>,
     pub reading: Reading,
+    pub runout: Vec<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -80,6 +81,17 @@ pub enum Field {
 pub struct Photo {
     pub lines: Vec<Line>,
     pub barcodes: Vec<String>,
+    pub kind: PhotoKind,
+    pub file: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum PhotoKind {
+    Front,
+    Back,
+    Label { side: Option<String> },
+    Runout,
+    Other,
 }
 
 #[uniffi::remote(Record)]
@@ -367,6 +379,18 @@ impl Ripper {
         Ok(self.ripper.apply_photos(&album, photos)?)
     }
 
+    pub fn add_photo(&self, album: String, photo: Photo, jpeg: Vec<u8>) -> Result<Album> {
+        Ok(self.ripper.add_photo(&album, photo, &jpeg)?)
+    }
+
+    pub fn set_photo_kind(&self, album: String, photo: u32, kind: PhotoKind) -> Result<Album> {
+        Ok(self.ripper.set_photo_kind(&album, photo as usize, kind)?)
+    }
+
+    pub fn photo_cover(&self, album: String, photo: u32, jpeg: Vec<u8>) -> Result<Album> {
+        Ok(self.ripper.photo_cover(&album, photo as usize, &jpeg)?)
+    }
+
     pub fn apply_reading(&self, album: String, reading: Reading) -> Result<Album> {
         Ok(self.ripper.apply_reading(&album, reading)?)
     }
@@ -638,6 +662,12 @@ fn answer(mut stream: TcpStream, page: &str) -> std::io::Result<()> {
 #[uniffi::export]
 pub fn photo_suggestions(photos: Vec<Photo>, field: Field) -> Vec<String> {
     rip_core::photo::suggestions(&photos, field)
+}
+
+/// What the photo likely shows, from its text and the shapes found in it.
+#[uniffi::export]
+pub fn guess_photo_kind(photo: Photo, square: bool, round: bool) -> PhotoKind {
+    rip_core::photo::guess_kind(&photo, square, round)
 }
 
 /// Whether the side's speed is off enough to tell the user.

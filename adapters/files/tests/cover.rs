@@ -11,7 +11,9 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
     let mut take = files.record("1", "side-a.wav", 8000).unwrap();
     take.write(&vec![[0.1, 0.1]; 8000], &[]).unwrap();
     take.finish().unwrap();
-    let cover = files.save_cover("1", &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+    files
+        .save_image("1", "cover.jpg", &[0xFF, 0xD8, 0xFF, 0xE0])
+        .unwrap();
 
     files
         .export(
@@ -23,7 +25,7 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
                 folder: "Artist/Record".to_string(),
                 name: "A - Song.flac".to_string(),
                 tags: Vec::new(),
-                cover: Some(cover),
+                cover: Some("cover.jpg".to_string()),
                 sound: Sound::default(),
                 format: Format::Flac,
             },
@@ -46,7 +48,9 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
     let mut take = files.record("1", "side-a.wav", 8000).unwrap();
     take.write(&vec![[0.1, 0.1]; 8000], &[]).unwrap();
     take.finish().unwrap();
-    let cover = files.save_cover("1", &[0xFF, 0xD8, 0xFF, 0xE0]).unwrap();
+    files
+        .save_image("1", "cover.jpg", &[0xFF, 0xD8, 0xFF, 0xE0])
+        .unwrap();
 
     files
         .export(
@@ -58,7 +62,7 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
                 folder: "Artist/Record".to_string(),
                 name: "A - Song.m4a".to_string(),
                 tags: Vec::new(),
-                cover: Some(cover),
+                cover: Some("cover.jpg".to_string()),
                 sound: Sound::default(),
                 format: Format::Alac,
             },

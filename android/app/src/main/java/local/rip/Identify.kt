@@ -66,6 +66,8 @@ import uniffi.rip_ffi.Candidate
 import uniffi.rip_ffi.Field
 import uniffi.rip_ffi.Line
 import uniffi.rip_ffi.Photo
+import uniffi.rip_ffi.PhotoKind
+import uniffi.rip_ffi.guessPhotoKind
 import uniffi.rip_ffi.photoSuggestions
 import uniffi.rip_ffi.Source
 
@@ -95,7 +97,11 @@ fun AlbumDetails(library: Library, album: Album) {
     fun read(uri: Uri) {
         reading++
         scope.launch {
-            library.background { recognise(context, uri) }?.let { read -> library.change { it.applyPhotos(album.id, listOf(read)) } }
+            library.background { recognise(context, uri) }?.let { read ->
+                library.change { it.addPhoto(album.id, read.photo, read.jpeg) }
+                val added = library.album(album.id)?.photos?.size ?: return@let
+                read.cover?.let { cover -> library.change { it.photoCover(album.id, (added - 1).toUInt(), cover) } }
+            }
             if (--reading == 0 && library.sources.isNotEmpty()) search()
         }
     }
@@ -109,6 +115,7 @@ fun AlbumDetails(library: Library, album: Album) {
     DetailField(library, album, Field.LABEL, "Label")
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
     DetailField(library, album, Field.BARCODE, "Barcode")
+    if (album.photos.isNotEmpty()) PhotoStrip(library, album)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0 && album.id !in library.readingSleeve) {
             Text(if (reading > 0) "Reading…" else if (album.id in library.readingSleeve) "Reading the sleeve…" else "Read photos")
@@ -175,8 +182,13 @@ private fun Album.value(field: Field) = when (field) {
     Field.BARCODE -> barcode
 }
 
-/** The photo's text, line by line with each one's height, and its EAN and UPC barcodes. Blocks. */
-private fun recognise(context: Context, photo: Uri): Photo {
+private class Recognised(val photo: Photo, val jpeg: ByteArray, val cover: ByteArray?)
+
+/**
+ * The photo's text, line by line with each one's height, its EAN and UPC barcodes and what its text says it shows; the
+ * photo to keep, and the sleeve's front cropped out of it when it is one. Blocks.
+ */
+private fun recognise(context: Context, photo: Uri): Recognised {
     val image = InputImage.fromFilePath(context, photo)
     val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).use { Tasks.await(it.process(image)) }
     val formats = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E).build()
@@ -184,7 +196,10 @@ private fun recognise(context: Context, photo: Uri): Photo {
     // Boxes are upright, as the image is once rotated.
     val height = if (image.rotationDegrees % 180 == 0) image.height else image.width
     val lines = text.textBlocks.flatMap { it.lines }.map { Line(it.text, (it.boundingBox?.height() ?: 0).toFloat() / height) }
-    return Photo(lines, barcodes.mapNotNull { it.rawValue })
+    val read = Photo(lines, barcodes.mapNotNull { it.rawValue }, PhotoKind.Other, null)
+    val kind = guessPhotoKind(read, square = false, round = false)
+    val kept = upright(context, photo, 2048)
+    return Recognised(read.copy(kind = kind), kept.jpeg(), if (kind == PhotoKind.Front) sleeveCover(kept) else null)
 }
 
 /** The releases holding a track, found by its sound. */

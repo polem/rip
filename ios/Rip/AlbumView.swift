@@ -28,7 +28,7 @@ struct AlbumView: View {
             if let cover = library.cover(album) {
                 AsyncImage(url: cover) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
                     // Applying another release rewrites the same file.
-                    .id(album.discogsId ?? album.musicbrainzId)
+                    .id([album.cover, album.discogsId ?? album.musicbrainzId])
                     .frame(maxWidth: .infinity, maxHeight: 280)
             }
             Section("Record") {

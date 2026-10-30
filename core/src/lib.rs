@@ -15,7 +15,7 @@ pub mod split;
 
 pub use album::{Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode, Track};
 pub use levels::Level;
-pub use photo::{Line, Photo, Reading};
+pub use photo::{Line, Photo, PhotoKind, Reading};
 pub use player::Playhead;
 pub use release::{Candidate, Criteria, Release, ReleaseTrack, Source};
 pub use ripper::{Ripper, Status};
