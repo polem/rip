@@ -44,6 +44,13 @@ import Observation
             ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
         }
     }
+    /// The rate recordings are asked at, 0 for the input's best up to 96 kHz.
+    var sampleRate = UserDefaults.standard.object(forKey: "sampleRate") as? Int ?? 48_000 {
+        didSet {
+            UserDefaults.standard.set(sampleRate, forKey: "sampleRate")
+            ripper.setSampleRate(hz: UInt32(sampleRate))
+        }
+    }
     /// The albums whose photos are being read again.
     private(set) var readingSleeve: Set<String> = []
     var error: String?
@@ -90,6 +97,7 @@ import Observation
         ripper.setCleanNames(on: cleanNames)
         ripper.setMonitor(on: listen)
         ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
+        ripper.setSampleRate(hz: UInt32(sampleRate))
     }
 
     func isChosen(_ folder: Folder) -> Bool { UserDefaults.standard.data(forKey: folder.rawValue) != nil }

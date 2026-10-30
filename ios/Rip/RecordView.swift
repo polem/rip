@@ -48,6 +48,9 @@ struct RecordView: View {
                 if let status {
                     LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
                     LabeledContent("Rate", value: "\(status.rate) Hz · 24-bit")
+                    if library.sampleRate != 0, status.rate != UInt32(library.sampleRate) {
+                        Label("The input has no \(library.sampleRate) Hz: recording at its nearest, \(status.rate) Hz", systemImage: "info.circle")
+                    }
                     if status.dropped > 0 || status.errors > 0 {
                         Label("\(status.dropped) frames lost, \(status.errors) errors: this take has gaps", systemImage: "exclamationmark.triangle")
                             .foregroundStyle(.red)
@@ -137,10 +140,10 @@ struct RecordView: View {
 
     private func start() {
         busy = true
-        Task { [id, pair, ripper = library.ripper, listen = library.listen] in
+        Task { [id, pair, ripper = library.ripper, listen = library.listen, rate = library.sampleRate] in
             defer { busy = false }
             do {
-                let device = try await AudioSession.prepare(input, listen: listen)
+                let device = try await AudioSession.prepare(input, listen: listen, rate: rate)
                 sessionPlays = listen
                 try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
                 classifier = MusicClassifier(ripper: ripper)

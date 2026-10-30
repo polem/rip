@@ -368,6 +368,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         status?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
+            if (library.sampleRate != 0 && it.rate != library.sampleRate.toUInt()) {
+                Text("The input has no ${library.sampleRate} Hz: recording at its nearest, ${it.rate} Hz", color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
             if (it.dropped > 0u || it.errors > 0u) {
                 Text("${it.dropped} frames lost, ${it.errors} errors: this take has gaps", color = Color.Red)
             }

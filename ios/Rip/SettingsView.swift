@@ -16,10 +16,16 @@ struct SettingsView: View {
             Section {
                 Stepper(library.stopAfterSilence == 0 ? "Never stop on silence" : "Stop after \(library.stopAfterSilence) s of silence",
                         value: $library.stopAfterSilence, in: 0...120, step: 5)
+                Picker("Sample rate", selection: $library.sampleRate) {
+                    Text("44.1 kHz").tag(44_100)
+                    Text("48 kHz").tag(48_000)
+                    Text("96 kHz").tag(96_000)
+                    Text("Device's best (≤ 96 kHz)").tag(0)
+                }
             } header: {
                 Text("Recording")
             } footer: {
-                Text("Once music was heard, a recording ends by itself after this long below −50 dB. The silence stays out of the last track.")
+                Text("Once music was heard, a recording ends by itself after this long below −50 dB. The silence stays out of the last track. An input without the chosen rate records at the nearest it has, never resampled.")
             }
             Section {
                 folder("Recordings folder", .recordings)

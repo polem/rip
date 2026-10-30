@@ -40,7 +40,8 @@ struct MicrophoneDenied: LocalizedError {
 
     /// Readies `input`, and the output to `listen` to it on, and returns the id cpal opens it by, none for the
     /// system's default.
-    static func prepare(_ input: String?, listen: Bool) async throws -> String? {
+    /// `rate` is asked of the session, 0 for its best up to 96 kHz: cpal opens the input at the one it gets.
+    static func prepare(_ input: String?, listen: Bool, rate: Int) async throws -> String? {
         guard await AVAudioApplication.requestRecordPermission() else { throw MicrophoneDenied() }
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
@@ -49,7 +50,7 @@ struct MicrophoneDenied: LocalizedError {
         try session.setCategory(listen ? .playAndRecord : .record, mode: .measurement)
         // None clears the interface `channels` may have preferred.
         try session.setPreferredInput(session.availableInputs?.first { $0.uid == input })
-        try session.setPreferredSampleRate(96_000)
+        try session.setPreferredSampleRate(Double(rate == 0 ? 96_000 : rate))
         // Before cpal opens it: it only sees the session's current route, rate and channels, every one of them for
         // the pair chosen.
         try session.setActive(true)

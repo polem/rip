@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -43,6 +44,13 @@ fun SettingsScreen(library: Library) {
             Text(if (seconds == 0) "Never stop on silence" else "Stop after $seconds s of silence", Modifier.weight(1f))
             TextButton({ library.stopOnSilenceAfter(maxOf(0, seconds - 5)) }, enabled = seconds > 0) { Text("−") }
             TextButton({ library.stopOnSilenceAfter(minOf(120, seconds + 5)) }, enabled = seconds < 120) { Text("+") }
+        }
+        Text("Sample rate: an input without it records at the nearest it has, never resampled.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        listOf(44_100 to "44.1 kHz", 48_000 to "48 kHz", 96_000 to "96 kHz", 0 to "Device's best (≤ 96 kHz)").forEach { (hz, name) ->
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                RadioButton(library.sampleRate == hz, { library.recordAt(hz) })
+                Text(name)
+            }
         }
         Spacer(Modifier.height(24.dp))
         Text("Storage", style = MaterialTheme.typography.titleMedium)

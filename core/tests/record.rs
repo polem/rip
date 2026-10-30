@@ -24,6 +24,7 @@ impl Capture for Interface {
         &self,
         _: Option<&str>,
         pair: usize,
+        _: Option<u32>,
         mut producer: Producer<[f32; 2]>,
         _: Arc<AtomicBool>,
         _: Arc<Glitches>,

@@ -21,6 +21,7 @@ impl Capture for Turntable {
         &self,
         _: Option<&str>,
         _: usize,
+        _: Option<u32>,
         mut frames: Producer<[f32; 2]>,
         _: Arc<AtomicBool>,
         glitches: Arc<Glitches>,

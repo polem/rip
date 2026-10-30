@@ -31,13 +31,14 @@ pub struct Opened {
 
 pub trait Capture: Send + Sync {
     fn inputs(&self) -> Result<Vec<Input>>;
-    /// Opens `input`, the system's default when `None`, at its own rate, never resampled: the frames of its
-    /// channels `2·pair` and `2·pair + 1`, as `inputs::stereo` takes them, are pushed to `frames` from the audio
-    /// callback. While `monitor` is set, they are played on the default output too, at once.
+    /// Opens `input`, the system's default when `None`, at `rate` or as `inputs::sample_rate` picks one, never
+    /// resampled: the frames of its channels `2·pair` and `2·pair + 1`, as `inputs::stereo` takes them, are pushed
+    /// to `frames` from the audio callback. While `monitor` is set, they are played on the default output too, at once.
     fn open(
         &self,
         input: Option<&str>,
         pair: usize,
+        rate: Option<u32>,
         frames: Producer<[f32; 2]>,
         monitor: Arc<AtomicBool>,
         glitches: Arc<Glitches>,

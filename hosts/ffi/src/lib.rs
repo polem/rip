@@ -487,6 +487,11 @@ impl Ripper {
         self.ripper.set_monitor(on);
     }
 
+    /// The rate the next recording is asked at, 0 for the input's best up to 96 kHz; `Status` gives the one used.
+    pub fn set_sample_rate(&self, hz: u32) {
+        self.ripper.set_sample_rate(hz);
+    }
+
     /// The seconds of silence after music that end the next recording, 0 for never.
     pub fn set_stop_after_silence(&self, seconds: u32) {
         self.ripper.set_stop_after_silence(seconds);

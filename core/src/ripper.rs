@@ -72,6 +72,8 @@ pub struct Ripper {
     monitor: Arc<AtomicBool>,
     /// Seconds of silence after music that end a recording, 0 for never.
     stop_after_silence: AtomicU32,
+    /// The rate recordings are asked at, 0 for the input's best.
+    sample_rate: AtomicU32,
     /// Whether names read off the photos are cleaned, as `names::clean` does.
     clean_names: AtomicBool,
 }
@@ -210,6 +212,7 @@ impl Ripper {
             acoustid_key: Mutex::new(None),
             monitor: Arc::default(),
             stop_after_silence: AtomicU32::new(20),
+            sample_rate: AtomicU32::new(48_000),
             clean_names: AtomicBool::new(true),
         })
     }
@@ -222,6 +225,12 @@ impl Ripper {
     /// The seconds of silence after music that end the next recording, 0 for never.
     pub fn set_stop_after_silence(&self, seconds: u32) {
         self.stop_after_silence.store(seconds, Ordering::Relaxed);
+    }
+
+    /// The rate the next recording is asked at, 0 for the input's best up to 96 kHz: an input without it records at
+    /// the nearest it has, which `Status` gives.
+    pub fn set_sample_rate(&self, hz: u32) {
+        self.sample_rate.store(hz, Ordering::Relaxed);
     }
 
     /// Whether the names photos are read with are cleaned before they fill the album.
@@ -485,9 +494,11 @@ impl Ripper {
 
         let (producer, consumer) = RingBuffer::new(BUFFER_FRAMES);
         let shared = Arc::new(Shared::default());
+        let rate = self.sample_rate.load(Ordering::Relaxed);
         let opened = self.capture.open(
             input,
             pair,
+            (rate > 0).then_some(rate),
             producer,
             Arc::clone(&self.monitor),
             Arc::clone(&shared.glitches),

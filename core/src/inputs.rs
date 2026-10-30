@@ -1,4 +1,9 @@
-//! An input's stereo pairs: what each is called and which one a recording takes.
+//! An input's stereo pairs and rate: what each pair is called, which one a recording takes and at what rate.
+
+use std::cmp::Reverse;
+
+/// Higher rates only make larger files of a record.
+pub const MAX_RATE: u32 = 96_000;
 
 /// Its inputs A and B take a turntable through their phono preamps, C a line.
 const AUDIO_6_PAIRS: [&str; 3] = ["A (phono/line)", "B (phono/line)", "C (line)"];
@@ -33,6 +38,18 @@ pub fn stereo(frame: &[f32], pair: usize) -> [f32; 2] {
     }
 }
 
+/// The rate an input taking the rate ranges `supported` records at, never resampled: `wanted`, else the nearest it
+/// takes; its highest up to `MAX_RATE` when `None`.
+pub fn sample_rate(
+    wanted: Option<u32>,
+    supported: impl IntoIterator<Item = (u32, u32)>,
+) -> Option<u32> {
+    let wanted = wanted.unwrap_or(MAX_RATE);
+    (supported.into_iter())
+        .map(|(min, max)| wanted.clamp(min, max))
+        .min_by_key(|&rate| (rate > MAX_RATE, rate.abs_diff(wanted), Reverse(rate)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -55,5 +72,19 @@ mod tests {
         );
         assert_eq!(pairs("Komplete Audio 6", 1), ["Input 1"]);
         assert_eq!(phono_input("Komplete Audio 6", 0), None);
+    }
+
+    #[test]
+    fn an_input_without_the_chosen_rate_records_at_the_nearest_it_takes() {
+        let supported = [(44_100, 44_100), (88_200, 88_200), (192_000, 192_000)];
+
+        assert_eq!(sample_rate(Some(48_000), supported), Some(44_100));
+    }
+
+    #[test]
+    fn an_inputs_best_rate_is_its_highest_up_to_96_khz() {
+        let supported = [(44_100, 44_100), (48_000, 48_000), (192_000, 192_000)];
+
+        assert_eq!(sample_rate(None, supported), Some(48_000));
     }
 }

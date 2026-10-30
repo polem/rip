@@ -28,6 +28,7 @@ impl Capture for NoCapture {
         &self,
         _: Option<&str>,
         _: usize,
+        _: Option<u32>,
         _: Producer<[f32; 2]>,
         _: Arc<AtomicBool>,
         _: Arc<Glitches>,
