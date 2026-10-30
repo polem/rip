@@ -23,6 +23,24 @@ pub struct Album {
     pub cover: Option<String>,
     pub sides: Vec<Side>,
     pub sound: Sound,
+    pub format: Format,
+}
+
+/// What tracks are exported as: lossless, 24-bit at their take's rate.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Format {
+    #[default]
+    Flac,
+    Alac,
+}
+
+impl Format {
+    pub fn extension(self) -> &'static str {
+        match self {
+            Format::Flac => "flac",
+            Format::Alac => "m4a",
+        }
+    }
 }
 
 /// One side of the record, recorded in one take.
@@ -71,6 +89,7 @@ pub struct Export {
     /// The front cover's file in the album's folder.
     pub cover: Option<String>,
     pub sound: Sound,
+    pub format: Format,
 }
 
 /// A track encoded into the music folder.
@@ -117,8 +136,8 @@ impl Side {
 }
 
 impl Album {
-    /// Every track of every side as `Artist/Album (Year)/A1 - Title.flac`, numbered across the record, or within
-    /// its disc when there are several, as Picard does: a side's only track is `A`, without a number.
+    /// Every track of every side as `Artist/Album (Year)/A1 - Title.flac` (or `.m4a`), numbered across the record,
+    /// or within its disc when there are several, as Picard does: a side's only track is `A`, without a number.
     pub fn exports(&self) -> Vec<Export> {
         let artist = or(&self.artist, "Unknown Artist");
         let album = or(&self.title, "Unknown Album");
@@ -190,10 +209,15 @@ impl Album {
                     start: track.start,
                     end: track.end,
                     folder: folder.clone(),
-                    name: format!("{position} - {}.flac", file_name(&title)),
+                    name: format!(
+                        "{position} - {}.{}",
+                        file_name(&title),
+                        self.format.extension()
+                    ),
                     tags,
                     cover: self.cover.clone(),
                     sound: track.sound.unwrap_or(self.sound),
+                    format: self.format,
                 }
             })
             .collect()

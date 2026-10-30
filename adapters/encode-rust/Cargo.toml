@@ -1,0 +1,11 @@
+[package]
+name = "encode-rust"
+version = "0.1.0"
+edition = "2024"
+description = "The `Encoder` port in Rust: FLAC with flacenc, ALAC with a patched alac-encoder in a hand-made MP4"
+
+[dependencies]
+alac-encoder = { path = "../../vendor/alac-encoder" }
+anyhow = "1.0.104"
+flacenc = "0.5.1"
+rip-core = { path = "../../core" }

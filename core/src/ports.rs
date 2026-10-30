@@ -5,7 +5,7 @@ use std::sync::atomic::AtomicU64;
 use anyhow::Result;
 use rtrb::{Consumer, Producer};
 
-use crate::album::{Album, Export};
+use crate::album::{Album, Export, Format};
 use crate::levels::Level;
 use crate::release::{Candidate, Criteria, Release, Source};
 
@@ -73,6 +73,18 @@ pub trait Store: Send + Sync {
     fn export(&self, album: &str, export: &Export) -> Result<()>;
     /// Keeps the album's cover, a JPEG: returns its file in the album's folder.
     fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String>;
+}
+
+/// Encodes tracks into files of a lossless format, untagged: the store tags them after.
+pub trait Encoder: Send + Sync {
+    /// The file of `format` holding `frames`, 24-bit stereo at `rate`.
+    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>>;
+}
+
+/// A track's 24-bit stereo frames, produced as they are asked for.
+pub trait Pcm {
+    /// The next `frames` frames, fewer only at the end of the track: none once it is over.
+    fn next(&mut self, frames: usize) -> Result<&[[i32; 2]]>;
 }
 
 /// A catalogue of releases: Discogs, MusicBrainz.
