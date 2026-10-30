@@ -14,7 +14,7 @@ fn side(stretches: &[(usize, f32)]) -> Vec<Level> {
 }
 
 fn bounds_in_seconds(levels: &[Level], count: Option<usize>) -> Vec<(f32, f32)> {
-    tracks(levels, 1, levels.len() as u64, count)
+    tracks(levels, 1, levels.len() as u64, count, &[])
         .iter()
         .map(|t| (t.start as f32 / 20.0, t.end as f32 / 20.0))
         .collect()
@@ -38,7 +38,7 @@ fn gaps_between_songs_split_a_side_and_their_silence_is_trimmed_like_its_grooves
 }
 
 fn timed_bounds_in_seconds(levels: &[Level], seconds: &[u32]) -> Vec<(f32, f32)> {
-    timed_tracks(levels, 1, levels.len() as u64, seconds)
+    timed_tracks(levels, 1, levels.len() as u64, seconds, &[])
         .iter()
         .map(|t| (t.start as f32 / 20.0, t.end as f32 / 20.0))
         .collect()
@@ -170,4 +170,22 @@ fn tightening_leaves_out_the_silence_at_tracks_edges_and_keeps_their_cuts_and_ti
             (116.0, 168.0, "Third")
         ]
     );
+}
+
+#[test]
+fn a_quiet_breakdown_heard_as_music_is_no_gap() {
+    let levels = side(&[(60, -15.0), (5, -60.0), (60, -15.0)]);
+
+    let bounds = tracks(&levels, 1, levels.len() as u64, None, &[0.9; 125]);
+
+    assert_eq!(bounds.len(), 1);
+}
+
+#[test]
+fn a_gap_too_short_for_the_classifier_splits_even_heard_as_music() {
+    let levels = side(&[(5, -60.0), (60, -15.0), (2, -60.0), (60, -15.0), (5, -60.0)]);
+
+    let bounds = tracks(&levels, 1, levels.len() as u64, None, &[0.9; 132]);
+
+    assert_eq!(bounds.len(), 2);
 }

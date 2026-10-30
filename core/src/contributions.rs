@@ -126,6 +126,7 @@ mod tests {
                 })
                 .collect(),
             speed: None,
+            music: Vec::new(),
         }
     }
 

@@ -1,4 +1,4 @@
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -9,9 +9,10 @@ use rtrb::Producer;
 
 const RATE: u32 = 1000;
 
-/// A six-channel interface whose every frame is `frames`' next, once.
+/// A six-channel interface whose every frame is `frames`' next, once, from when `playing`.
 struct Interface {
     frames: Vec<[f32; 6]>,
+    playing: Arc<AtomicBool>,
 }
 
 impl Capture for Interface {
@@ -28,7 +29,11 @@ impl Capture for Interface {
         _: Arc<Glitches>,
     ) -> Result<Opened> {
         let frames = self.frames.clone();
+        let playing = Arc::clone(&self.playing);
         let pusher = std::thread::spawn(move || {
+            while !playing.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
             for frame in frames {
                 while producer.push(stereo(&frame, pair)).is_err() {
                     std::thread::yield_now();
@@ -124,16 +129,28 @@ impl Store for Memory {
 /// Records `frames` from the pair `pair`: the status once they are all written or the recording stopped by itself,
 /// the album, and the take.
 fn record(frames: Vec<[f32; 6]>, pair: usize) -> (Status, Album, Vec<[f32; 2]>) {
+    record_classified(frames, pair, &[])
+}
+
+/// Records `frames` as `record` does, the classifier having pushed `music`, a probability per second, beforehand.
+fn record_classified(
+    frames: Vec<[f32; 6]>,
+    pair: usize,
+    music: &[f32],
+) -> (Status, Album, Vec<[f32; 2]>) {
     let count = frames.len() as u64;
     let store = Arc::new(Memory::default());
-    let ripper = Ripper::new(
-        Arc::new(Interface { frames }),
-        store.clone(),
-        Vec::new(),
-        None,
-    )
-    .unwrap();
+    let playing = Arc::new(AtomicBool::new(false));
+    let interface = Interface {
+        frames,
+        playing: Arc::clone(&playing),
+    };
+    let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
     ripper.start("1", None, pair).unwrap();
+    for (second, &probability) in music.iter().enumerate() {
+        ripper.push_music(second as f64 + 0.5, probability);
+    }
+    playing.store(true, Ordering::Release);
     let status = loop {
         let status = ripper.status();
         if status.frames == count || !status.recording {
@@ -151,10 +168,19 @@ fn held(seconds: f32, level: f32) -> Vec<[f32; 6]> {
     vec![[level; 6]; (seconds * RATE as f32) as usize]
 }
 
-/// `seconds` of a groove's noise at −60 dBFS, a click every turn at 33 rpm.
+/// `seconds` of a locked groove's noise at −60 dBFS, a click every turn at 33 rpm.
 fn groove(seconds: f32) -> Vec<[f32; 6]> {
+    clicking(seconds, 1800)
+}
+
+/// `seconds` of a groove's noise at −60 dBFS, a scratch every 2.5 s: no turn of a record.
+fn scratched(seconds: f32) -> Vec<[f32; 6]> {
+    clicking(seconds, 2500)
+}
+
+fn clicking(seconds: f32, every: usize) -> Vec<[f32; 6]> {
     (0..(seconds * RATE as f32) as usize)
-        .map(|i| match i % 1800 {
+        .map(|i| match i % every {
             900 => [0.5; 6],
             i if i % 2 == 0 => [0.001; 6],
             _ => [-0.001; 6],
@@ -188,12 +214,22 @@ fn a_peak_above_minus_40_dbfs_in_the_last_ten_seconds_is_not_quiet() {
 
 #[test]
 fn a_recording_stops_by_itself_after_twenty_seconds_of_silence_once_music_was_heard() {
-    let frames = [held(40.0, 0.5), groove(30.0), held(10.0, 0.5)].concat();
+    let frames = [held(40.0, 0.5), scratched(30.0), held(10.0, 0.5)].concat();
 
     let (status, _, take) = record(frames, 0);
 
     assert!(status.stopped_on_silence);
     assert!((60 * RATE..61 * RATE).contains(&(take.len() as u32)));
+}
+
+#[test]
+fn a_recording_stops_by_itself_four_turns_into_its_locked_groove() {
+    let frames = [held(40.0, 0.5), groove(30.0)].concat();
+
+    let (status, _, take) = record(frames, 0);
+
+    assert!(status.stopped_on_silence);
+    assert!((46 * RATE..49 * RATE).contains(&(take.len() as u32)));
 }
 
 #[test]
@@ -213,4 +249,25 @@ fn the_last_track_of_a_recording_stopped_on_silence_ends_half_a_second_after_the
     let (_, album, _) = record(frames, 0);
 
     assert_eq!(album.sides[0].tracks.last().unwrap().end, 40_500);
+}
+
+#[test]
+fn a_classified_recording_stops_twenty_seconds_into_its_lead_out_even_when_its_crackle_is_loud() {
+    let frames = [held(40.0, 0.5), held(40.0, 0.05)].concat();
+    let music = [vec![0.9; 40], vec![0.2; 40]].concat();
+
+    let (status, _, take) = record_classified(frames, 0, &music);
+
+    assert!(status.stopped_on_silence);
+    assert!((58 * RATE..61 * RATE).contains(&(take.len() as u32)));
+}
+
+#[test]
+fn a_classified_recording_keeps_on_through_a_silent_passage_heard_as_music() {
+    let frames = [held(40.0, 0.5), groove(30.0), held(10.0, 0.5)].concat();
+
+    let (status, _, take) = record_classified(frames, 0, &[0.9; 80]);
+
+    assert!(!status.stopped_on_silence);
+    assert_eq!(take.len(), 80_000);
 }

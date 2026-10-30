@@ -37,6 +37,12 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   release missing from MusicBrainz seeded into its release editor (Discogs data, measured durations, positions).
 - **Splitting** driven by the release's tracklist when known (track count per side), silences otherwise.
   Releases have any number of sides (A, B, C, D…).
+- **End of a side**: a locked groove (the same crackle every turn, 1.8 s at 33, 1.33 s at 45, quiet in between)
+  is found from the levels on every platform: after four turns it stops the recording and is lead-out, never part
+  of the last track. On iOS and macOS, SoundAnalysis' built-in classifier (3 s windows a second apart) gives a
+  probability of music per second, kept with the side: it ends the recording on 20 s without music in place of
+  the −50 dBFS rule, which a lead-out's crackle can defeat, and vetoes gaps of 3 s or more still heard as music.
+  Android keeps the level rules; YAMNet on TFLite would be its equivalent.
 - **Sound**: declick, rumble high-pass (~20 Hz), DC removal, peak normalisation to −1 dBFS, then a "colour"
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.

@@ -157,6 +157,7 @@ fn album(tracks: Vec<Track>) -> Album {
             frames: 1000,
             tracks,
             speed: None,
+            music: Vec::new(),
         }],
         ..Album::default()
     }

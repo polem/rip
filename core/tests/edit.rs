@@ -16,6 +16,7 @@ fn side(bounds: &[(u64, u64)]) -> Side {
             })
             .collect(),
         speed: None,
+        music: Vec::new(),
     }
 }
 
