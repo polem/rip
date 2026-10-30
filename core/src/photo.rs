@@ -1,6 +1,7 @@
 //! What a sleeve's and its labels' photos tell of their release, read off the text and barcodes recognised in them.
 
 use std::cmp::Reverse;
+use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +22,24 @@ pub(crate) const SUGGESTIONS: usize = 8;
 pub struct Photo {
     pub lines: Vec<Line>,
     pub barcodes: Vec<String>,
+    pub kind: PhotoKind,
+    /// Its JPEG in the album's folder.
+    pub file: Option<String>,
+}
+
+/// What a photo shows of the record.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PhotoKind {
+    Front,
+    Back,
+    /// `side` is its side's letter, when known.
+    Label {
+        side: Option<String>,
+    },
+    /// The text etched in the run-out groove.
+    Runout,
+    #[default]
+    Other,
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
@@ -83,10 +102,92 @@ pub fn read(photos: &[Photo]) -> Reading {
         label: found.label.unwrap_or_default(),
         catalogue_number: found.catalogue_number.unwrap_or_default(),
         barcode: found.barcode.unwrap_or_default(),
-        tracks: (photos.iter())
-            .map(|p| tracklist(&p.lines))
-            .max_by_key(Vec::len)
-            .unwrap_or_default(),
+        tracks: tracks(photos),
+    }
+}
+
+/// What a photo likely shows, from its text and the shapes the host found in it: a square sleeve, a round label.
+pub fn guess_kind(photo: &Photo, square: bool, round: bool) -> PhotoKind {
+    let lines = &photo.lines;
+    // A back sleeve's text is dense, and its barcode printed there.
+    let back = lines.len() >= 12 || !photo.barcodes.is_empty();
+    if square || back {
+        return match back || tracklist(lines).len() >= 3 {
+            true => PhotoKind::Back,
+            false => PhotoKind::Front,
+        };
+    }
+    let side = label_side(lines);
+    let speed = (lines.iter().flat_map(|l| l.text.split_whitespace()))
+        .any(|t| trim(t).eq_ignore_ascii_case("RPM"));
+    if round || side.is_some() || speed {
+        return PhotoKind::Label {
+            side: side.map(String::from),
+        };
+    }
+    if tracklist(lines).len() >= 3 {
+        return PhotoKind::Back;
+    }
+    let etched = |text: &str| {
+        text.len() <= 30
+            && text.chars().any(|c| c.is_ascii_digit())
+            && !text.chars().any(char::is_lowercase)
+    };
+    if (1..=4).contains(&lines.len()) && lines.iter().all(|l| etched(l.text.trim())) {
+        return PhotoKind::Runout;
+    }
+    let biggest = lines.iter().map(|l| l.height).fold(0.0, f32::max);
+    if biggest >= 0.06 && lines.len() <= 8 {
+        return PhotoKind::Front;
+    }
+    PhotoKind::Other
+}
+
+/// The lines etched in the run-out grooves the photos show.
+pub fn runout(photos: &[Photo]) -> Vec<String> {
+    (photos.iter().filter(|p| p.kind == PhotoKind::Runout))
+        .flat_map(|p| &p.lines)
+        .map(|l| l.text.trim().to_string())
+        .filter(|l| !l.is_empty())
+        .collect()
+}
+
+/// The photos of printed text: not of a run-out groove's etching.
+fn printed(photos: &[Photo]) -> impl Iterator<Item = &Photo> {
+    photos.iter().filter(|p| p.kind != PhotoKind::Runout)
+}
+
+/// The side a label names anywhere on it.
+fn label_side(lines: &[Line]) -> Option<char> {
+    lines.iter().find_map(|l| side_header(l.text.trim()))
+}
+
+/// Each side's longest tracklist among the photos', a label's bare numbers being on its side; or, longer than them
+/// all, a tracklist naming no side.
+fn tracks(photos: &[Photo]) -> Vec<ReleaseTrack> {
+    let mut sides: BTreeMap<Option<char>, Vec<ReleaseTrack>> = BTreeMap::new();
+    for photo in printed(photos).filter(|p| p.kind != PhotoKind::Front) {
+        let side = match &photo.kind {
+            PhotoKind::Label { side: Some(side) } => side.chars().next(),
+            PhotoKind::Label { side: None } => label_side(&photo.lines),
+            _ => None,
+        };
+        let mut found: BTreeMap<Option<char>, Vec<ReleaseTrack>> = BTreeMap::new();
+        for (at, track) in sided_tracklist(&photo.lines, side) {
+            found.entry(at).or_default().push(track);
+        }
+        for (at, tracks) in found {
+            let longest = sides.entry(at).or_default();
+            if tracks.len() > longest.len() {
+                *longest = tracks;
+            }
+        }
+    }
+    let unsided = sides.remove(&None).unwrap_or_default();
+    let sided: Vec<ReleaseTrack> = sides.into_values().flatten().collect();
+    match sided.len() >= unsided.len() {
+        true => sided,
+        false => unsided,
     }
 }
 
@@ -129,7 +230,7 @@ pub fn suggestions(photos: &[Photo], field: Field) -> Vec<String> {
 
 /// One text per photo, its lines joined.
 fn texts(photos: &[Photo]) -> Vec<String> {
-    (photos.iter())
+    printed(photos)
         .map(|p| {
             (p.lines.iter().map(|l| l.text.as_str()))
                 .collect::<Vec<_>>()
@@ -144,18 +245,18 @@ fn lines(texts: &[String]) -> impl Iterator<Item = &str> {
 
 /// The scanned ones first, then those printed under their bars.
 fn barcodes(photos: &[Photo]) -> Vec<String> {
-    let scanned = (photos.iter().flat_map(|p| &p.barcodes))
+    let scanned = (printed(photos).flat_map(|p| &p.barcodes))
         .map(|b| b.trim())
         .filter(|b| b.bytes().all(|c| c.is_ascii_digit()) && is_ean(b))
         .map(str::to_string);
-    let printed = (photos.iter().flat_map(|p| &p.lines)).filter_map(|l| barcode(&l.text));
-    scanned.chain(printed).collect()
+    let under_bars = (printed(photos).flat_map(|p| &p.lines)).filter_map(|l| barcode(&l.text));
+    scanned.chain(under_bars).collect()
 }
 
 /// The lines that may name the artist, the title or the label, biggest first, each with its rank in reading order
 /// across the photos.
 fn names(photos: &[Photo]) -> Vec<(usize, String)> {
-    let mut lines: Vec<(usize, &Line)> = (photos.iter().flat_map(|p| &p.lines))
+    let mut lines: Vec<(usize, &Line)> = (printed(photos).flat_map(|p| &p.lines))
         .enumerate()
         .filter(|(_, l)| is_name(l.text.trim()))
         .collect();
@@ -198,8 +299,14 @@ fn label(line: &str) -> Option<String> {
 /// The tracks a sleeve or label lists, in order: `A1 Title 5:32`, `A1. Title`, `B2 - Title (4:10)`, or numbered
 /// under a `Side A`. A line is a track only when its position follows the last one's, so stray numbers are not.
 pub fn tracklist(lines: &[Line]) -> Vec<ReleaseTrack> {
+    (sided_tracklist(lines, None).into_iter())
+        .map(|(_, track)| track)
+        .collect()
+}
+
+/// The tracks listed, each with its side, bare numbers being on `side` until a header names another.
+fn sided_tracklist(lines: &[Line], mut side: Option<char>) -> Vec<(Option<char>, ReleaseTrack)> {
     let mut tracks = Vec::new();
-    let mut side = None;
     let mut last = None;
     for line in lines {
         let text = line.text.trim();
@@ -215,12 +322,13 @@ pub fn tracklist(lines: &[Line]) -> Vec<ReleaseTrack> {
             continue;
         }
         last = Some(at);
-        tracks.push(ReleaseTrack {
+        let track = ReleaseTrack {
             position: printed,
             title,
             seconds,
             ..ReleaseTrack::default()
-        });
+        };
+        tracks.push((at.0, track));
     }
     tracks
 }

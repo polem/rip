@@ -116,7 +116,7 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn save_cover(&self, _: &str, _: &[u8]) -> Result<String> {
+    fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
         unreachable!()
     }
 }

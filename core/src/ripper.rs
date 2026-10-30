@@ -14,7 +14,7 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, Exported, Field, Format, Side, Track, side_name};
 use crate::levels::{self, LEVELS_PER_SECOND, Meter, Silence};
-use crate::photo::{self, Photo, Reading};
+use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, Submission,
@@ -40,6 +40,8 @@ const QUIET_PEAK: f32 = 0.01;
 const QUIET_SECONDS: u64 = 10;
 /// How much of a track its fingerprint hears.
 const FINGERPRINT_SECONDS: u64 = 120;
+/// A catalogue's cover, which a photo's never replaces.
+const CATALOGUE_COVER: &str = "cover.jpg";
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
@@ -216,6 +218,44 @@ impl Ripper {
         self.read_into(album, reading)
     }
 
+    /// Keeps a photo with its JPEG, and fills the album from what all its photos show, as `apply_photos` does.
+    pub fn add_photo(&self, album: &str, mut photo: Photo, jpeg: &[u8]) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        let file = format!("photo-{}.jpg", album.photos.len() + 1);
+        self.store.save_image(&album.id, &file, jpeg)?;
+        photo.file = Some(file);
+        album.photos.push(photo);
+        let reading = photo::read(&album.photos);
+        self.read_into(album, reading)
+    }
+
+    /// What photo `index` shows, as the user corrects it: the album is filled anew from its photos.
+    pub fn set_photo_kind(&self, album: &str, index: usize, kind: PhotoKind) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        album.photos.get_mut(index).context("no such photo")?.kind = kind;
+        let reading = photo::read(&album.photos);
+        self.read_into(album, reading)
+    }
+
+    /// Makes `jpeg`, the sleeve's front cropped out of photo `index`, the album's cover, unless a catalogue's is.
+    pub fn photo_cover(&self, album: &str, index: usize, jpeg: &[u8]) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        let photo = album.photos.get(index).context("no such photo")?;
+        ensure!(
+            photo.kind == PhotoKind::Front,
+            "photo {index} is not the sleeve's front"
+        );
+        if album.cover.as_deref() == Some(CATALOGUE_COVER) {
+            return Ok(album);
+        }
+        // Named after its photo, for views showing the previous cover to see it changed.
+        let file = format!("front-{index}.jpg");
+        self.store.save_image(&album.id, &file, jpeg)?;
+        album.cover = Some(file);
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
     /// Fills the album from a reading of its photos: a field is filled when the user typed nothing into it and it
     /// holds nothing but what the last reading gave. The tracklist names the sides whose tracks are all untitled or
     /// titled as the last reading named them, of a record no release named yet.
@@ -244,6 +284,7 @@ impl Ripper {
             self.name_tracks(&mut album, &reading.tracks, Some(&before.tracks))?;
         }
         album.reading = reading;
+        album.runout = photo::runout(&album.photos);
         self.store.save(&album)?;
         Ok(album)
     }
@@ -697,12 +738,12 @@ impl Ripper {
         };
         self.name_tracks(&mut album, &release.tracks, None)?;
         // Tracks are worth naming without a cover: the album then keeps the one it had, the user's photo maybe.
-        if let Some(cover) = release.cover.and_then(|url| {
+        if release.cover.is_some_and(|url| {
             (catalog.image(&url))
-                .and_then(|jpeg| self.store.save_cover(&album.id, &jpeg))
-                .ok()
+                .and_then(|jpeg| self.store.save_image(&album.id, CATALOGUE_COVER, &jpeg))
+                .is_ok()
         }) {
-            album.cover = Some(cover);
+            album.cover = Some(CATALOGUE_COVER.to_string());
         }
         self.store.save(&album)?;
         Ok(album)

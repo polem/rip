@@ -8,8 +8,8 @@ use rip_core::ports::{
     TakeWriter,
 };
 use rip_core::{
-    Album, Candidate, Criteria, Export, Field, Level, Line, Photo, Reading, Release, ReleaseTrack,
-    Ripper, Side, Source, Track,
+    Album, Candidate, Criteria, Export, Field, Level, Line, Photo, PhotoKind, Reading, Release,
+    ReleaseTrack, Ripper, Side, Source, Track,
 };
 use rtrb::Producer;
 
@@ -90,8 +90,8 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn save_cover(&self, _: &str, _: &[u8]) -> Result<String> {
-        Ok("cover.jpg".to_string())
+    fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
+        Ok(())
     }
 }
 
@@ -374,7 +374,7 @@ fn photo(lines: &[(&str, f32)]) -> Photo {
                 height,
             })
             .collect(),
-        barcodes: Vec::new(),
+        ..Photo::default()
     }
 }
 
@@ -403,6 +403,71 @@ fn photos_fill_the_album_and_name_its_tracks_from_the_back_sleeve_s_tracklist() 
         .map(|t| (t.title.as_str(), t.release_seconds))
         .collect();
     assert_eq!(tracks, [("First", Some(60)), ("Second", Some(50))]);
+}
+
+#[test]
+fn a_label_s_tracklist_names_the_tracks_of_the_side_it_names() {
+    let label = Photo {
+        kind: PhotoKind::Label { side: None },
+        ..photo(&[
+            ("1. First 0:40", 0.02),
+            ("2. Second 0:47", 0.02),
+            ("SIDE B", 0.03),
+        ])
+    };
+    let store = recorded(&[&[(90, -15.0)], &[(40, -15.0), (3, -60.0), (47, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+
+    let album = ripper.apply_photos("1", vec![label]).unwrap();
+
+    let names: Vec<_> = album.exports().into_iter().map(|e| e.name).collect();
+    assert_eq!(
+        names,
+        ["A - Track 1.flac", "B1 - First.flac", "B2 - Second.flac"]
+    );
+}
+
+#[test]
+fn a_run_out_groove_s_etching_is_kept_as_the_album_s_runout_and_read_for_nothing_else() {
+    let runout = Photo {
+        kind: PhotoKind::Runout,
+        ..photo(&[("STR 12345-A1", 0.02), ("PORKY", 0.02)])
+    };
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+
+    let album = ripper.apply_photos("1", vec![runout]).unwrap();
+
+    assert_eq!(album.runout, ["STR 12345-A1", "PORKY"]);
+    assert_eq!(
+        (album.artist.as_str(), album.catalogue_number.as_str()),
+        ("", "")
+    );
+}
+
+#[test]
+fn the_sleeve_s_front_is_the_cover_until_a_catalogue_s_replaces_it_for_good() {
+    let release = Release {
+        cover: Some("https://img/1.jpg".to_string()),
+        ..Release::default()
+    };
+    let front = Photo {
+        kind: PhotoKind::Front,
+        ..photo(&[("Artist", 0.1)])
+    };
+    let ripper = ripper(
+        recorded(&[&[(90, -15.0)]]),
+        vec![discogs(release, Some(vec![0xFF, 0xD8]))],
+        None,
+    );
+    ripper.apply_photos("1", vec![front]).unwrap();
+
+    let from_photo = ripper.photo_cover("1", 0, &[0xFF, 0xD8]).unwrap().cover;
+    let from_catalogue = (ripper.apply_release("1", Source::Discogs, "123").unwrap()).cover;
+    let after_photo = ripper.photo_cover("1", 0, &[0xFF, 0xD8]).unwrap().cover;
+
+    assert_eq!(from_photo.as_deref(), Some("front-0.jpg"));
+    assert_eq!(from_catalogue.as_deref(), Some("cover.jpg"));
+    assert_eq!(after_photo.as_deref(), Some("cover.jpg"));
 }
 
 #[test]

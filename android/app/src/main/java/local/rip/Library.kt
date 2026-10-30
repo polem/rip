@@ -100,7 +100,9 @@ class Library(private val context: Context) {
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
 
-    fun cover(album: Album) = album.cover?.let { File(takes, "${album.id}/$it") }
+    fun cover(album: Album) = album.cover?.let { file(album, it) }
+
+    fun file(album: Album, name: String) = File(takes, "${album.id}/$name")
 
     /** The page where the user lets Rip use Discogs as them: it comes back to [finishDiscogs]. */
     suspend fun startDiscogs(): Uri? =

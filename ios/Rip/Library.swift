@@ -129,7 +129,11 @@ import Observation
     }
 
     func cover(_ album: Album) -> URL? {
-        album.cover.map { recordings.appending(path: album.id).appending(path: $0) }
+        album.cover.map { file(album, $0) }
+    }
+
+    func file(_ album: Album, _ name: String) -> URL {
+        recordings.appending(path: album.id).appending(path: name)
     }
 
     func setDiscogsToken(_ token: DiscogsToken?) throws {

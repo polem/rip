@@ -19,7 +19,6 @@ const BITS: u16 = 24;
 const FULL_SCALE: f32 = ((1 << (BITS - 1)) - 1) as f32;
 /// Frames handed at a time by `read`.
 const CHUNK_FRAMES: usize = 4096;
-const COVER: &str = "cover.jpg";
 
 pub struct Files {
     library: PathBuf,
@@ -200,11 +199,10 @@ impl Store for Files {
         Ok(fs::write(folder.join(&export.name), tagged)?)
     }
 
-    fn save_cover(&self, album: &str, jpeg: &[u8]) -> Result<String> {
+    fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()> {
         let folder = self.folder(album)?;
         fs::create_dir_all(&folder)?;
-        fs::write(folder.join(COVER), jpeg)?;
-        Ok(COVER.to_string())
+        Ok(fs::write(folder.join(file), jpeg)?)
     }
 }
 
