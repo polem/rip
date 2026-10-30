@@ -1,0 +1,24 @@
+[package]
+name = "rip-ffi"
+version = "0.1.0"
+edition = "2024"
+description = "UniFFI bindings over the ripper, for the iOS, macOS and Android apps"
+
+[lib]
+crate-type = ["staticlib", "cdylib", "lib"]
+name = "rip_ffi"
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "uniffi-bindgen.rs"
+
+[dependencies]
+anyhow = "1.0.104"
+capture-cpal = { path = "../../adapters/capture-cpal" }
+rip-core = { path = "../../core" }
+store-files = { path = "../../adapters/files" }
+uniffi = { version = "0.32.2", features = ["cli"] }
+
+[target.'cfg(target_os = "android")'.dependencies]
+jni-sys = "0.4.1"
+ndk-context = "0.1.1"

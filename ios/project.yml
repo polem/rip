@@ -1,0 +1,46 @@
+name: Rip
+options:
+  bundleIdPrefix: dev.rip
+  deploymentTarget:
+    iOS: "18.0"
+    macOS: "15.0"
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    DEVELOPMENT_TEAM: ""
+targets:
+  Rip:
+    type: application
+    platform: auto
+    supportedDestinations: [iOS, macOS]
+    sources:
+      - Rip
+      - Generated/bindings
+    dependencies:
+      - framework: Generated/RipFFI.xcframework
+        embed: false
+      - sdk: AVFAudio.framework
+      - sdk: AudioToolbox.framework
+      - sdk: CoreAudio.framework
+    info:
+      path: Rip/Info.plist
+      properties:
+        CFBundleDisplayName: Rip
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        # A side keeps recording with the screen locked.
+        UIBackgroundModes: [audio]
+        NSMicrophoneUsageDescription: Records your turntable from the audio interface.
+        # Takes and exported tracks show in the Files app.
+        UIFileSharingEnabled: true
+        LSSupportsOpeningDocumentsInPlace: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: dev.rip.Rip
+        # Signed to run on this Mac only, until there is a team to sign for.
+        CODE_SIGN_IDENTITY[sdk=macosx*]: "-"
+        GENERATE_INFOPLIST_FILE: false
+        # The Rust library is built for Apple silicon only.
+        EXCLUDED_ARCHS[sdk=iphonesimulator*]: x86_64
+        EXCLUDED_ARCHS[sdk=macosx*]: x86_64

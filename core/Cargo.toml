@@ -1,0 +1,10 @@
+[package]
+name = "rip-core"
+version = "0.1.0"
+edition = "2024"
+description = "Ripping vinyl: albums, sides, track splitting and the recording use case, over their ports"
+
+[dependencies]
+anyhow = "1.0.104"
+rtrb = "0.4.1"
+serde = { version = "1", features = ["derive"] }

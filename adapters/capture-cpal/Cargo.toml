@@ -1,0 +1,11 @@
+[package]
+name = "capture-cpal"
+version = "0.1.0"
+edition = "2024"
+description = "The `Capture` port on the system's audio inputs, through cpal"
+
+[dependencies]
+anyhow = "1.0.104"
+cpal = "0.18.2"
+rip-core = { path = "../../core" }
+rtrb = "0.4.1"

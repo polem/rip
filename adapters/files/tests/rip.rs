@@ -1,0 +1,102 @@
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+
+use anyhow::Result;
+use rip_core::Ripper;
+use rip_core::ports::{Capture, Glitches, Input, Opened};
+use rtrb::Producer;
+use store_files::Files;
+
+const RATE: u32 = 8000;
+
+/// Plays a record of two songs, two seconds apart, as fast as it is taken.
+struct Turntable;
+
+impl Capture for Turntable {
+    fn inputs(&self) -> Result<Vec<Input>> {
+        Ok(Vec::new())
+    }
+
+    fn open(
+        &self,
+        _: Option<&str>,
+        mut frames: Producer<[f32; 2]>,
+        glitches: Arc<Glitches>,
+    ) -> Result<Opened> {
+        let groove = |i: usize| if i.is_multiple_of(2) { 0.001 } else { -0.001 };
+        let song = |i: usize| 0.5 * (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin();
+        let stretches: [(u32, bool); 5] =
+            [(1, false), (35, true), (2, false), (40, true), (1, false)];
+        let pusher = std::thread::spawn(move || {
+            for (seconds, playing) in stretches {
+                for i in 0..(seconds * RATE) as usize {
+                    let sample = if playing { song(i) } else { groove(i) };
+                    while frames.push([sample, sample]).is_err() {
+                        std::thread::yield_now();
+                    }
+                }
+            }
+            assert_eq!(glitches.dropped.load(Ordering::Relaxed), 0);
+        });
+        Ok(Opened {
+            rate: RATE,
+            stream: Box::new(Joined(Some(pusher))),
+        })
+    }
+}
+
+struct Joined(Option<std::thread::JoinHandle<()>>);
+
+impl Drop for Joined {
+    fn drop(&mut self) {
+        self.0.take().unwrap().join().unwrap();
+    }
+}
+
+#[test]
+fn a_recorded_side_is_split_at_its_gap_and_exported_as_tagged_24_bit_flac() {
+    let library = tempfile::tempdir().unwrap();
+    let music = tempfile::tempdir().unwrap();
+    let ripper = Ripper::new(
+        Arc::new(Turntable),
+        Arc::new(Files::new(library.path(), music.path())),
+    );
+    let mut album = ripper.create_album().unwrap();
+    album.artist = "Artist".into();
+    album.title = "Record".into();
+    album.year = "1977".into();
+    ripper.save_album(&album).unwrap();
+
+    ripper.start(&album.id, None).unwrap();
+    let mut album = ripper.stop().unwrap();
+    album.sides[0].tracks[1].title = "Second".into();
+    ripper.save_album(&album).unwrap();
+    let paths = ripper.export(&album.id).unwrap();
+
+    assert_eq!(album.sides[0].frames, 79 * 8000);
+    assert_eq!(
+        paths,
+        vec![
+            "Artist/Record (1977)/A1 - Track 1.flac",
+            "Artist/Record (1977)/A2 - Second.flac"
+        ]
+    );
+    let tag = metaflac::Tag::read_from_path(music.path().join(&paths[1])).unwrap();
+    let info = tag.get_streaminfo().unwrap();
+    assert_eq!((info.bits_per_sample, info.sample_rate), (24, 8000));
+    assert_eq!(info.min_block_size, info.max_block_size);
+    let track = &album.sides[0].tracks[1];
+    assert_eq!(info.total_samples, track.end - track.start);
+    assert_eq!(
+        tag.get_vorbis("TITLE").unwrap().collect::<Vec<_>>(),
+        ["Second"]
+    );
+    assert_eq!(
+        tag.get_vorbis("TRACKNUMBER").unwrap().collect::<Vec<_>>(),
+        ["2"]
+    );
+    assert_eq!(
+        tag.get_vorbis("DATE").unwrap().collect::<Vec<_>>(),
+        ["1977"]
+    );
+}

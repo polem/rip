@@ -1,0 +1,12 @@
+[workspace]
+members = [
+    "core",
+    "adapters/capture-cpal",
+    "adapters/files",
+    "hosts/ffi",
+]
+resolver = "3"
+
+# FLAC encoding unoptimised takes minutes for a side.
+[profile.dev.package."*"]
+opt-level = 3

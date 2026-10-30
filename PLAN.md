@@ -1,0 +1,67 @@
+# Plan
+
+A vinyl ripping app for iOS, macOS and Android around a shared Rust core: record each side, split it into
+tracks, identify the release, process the sound lightly, analyse it, and export lossless files with complete
+metadata.
+
+## Architecture
+
+Hexagonal: `core` holds the domain and the use cases over ports; adapters implement the ports; hosts wire them.
+
+| Platform | UI | Link to the core | Audio | Encoders |
+|---|---|---|---|---|
+| iOS / macOS | SwiftUI | UniFFI (Swift) | cpal on the `AVAudioSession` route (`.measurement`) | AudioToolbox (FLAC, ALAC) |
+| Android | Jetpack Compose | UniFFI (Kotlin) | cpal / AAudio | Rust (FLAC, ALAC) |
+
+- `core` — albums, sides, tracks, silence splitting, the recording use case; ports `Capture` and `Store`.
+- `adapters/capture-cpal` — `Capture` on the system's inputs, at the device's own rate (≤ 96 kHz), never resampled.
+- `adapters/files` — `Store`: `album.json`, 24-bit WAV takes flushed every second, their levels, FLAC export.
+- `hosts/ffi` — the ripper through UniFFI.
+- `ios`, `android` — thin apps.
+
+## Decisions
+
+- **Identification** at any time (before, during or after recording), automatic methods first, no fixed order:
+  - photos of sleeve and labels: on-device text and barcode reading (Vision, ML Kit), sent to Rust, which extracts
+    catalogue number, label, year and barcode and searches Discogs and MusicBrainz; the user picks a candidate;
+  - audio: Chromaprint fingerprint in Rust, looked up on AcoustID → MusicBrainz;
+  - Shazam (ShazamKit, iOS and Android) as an optional adapter, once there is an Apple Developer account.
+- **Accounts**: Discogs through OAuth 1.0a (app registered on Discogs, `rip://discogs` callback); AcoustID user
+  key pasted; MusicBrainz login in the browser. Stored in the Keychain / Keystore. MusicBrainz User-Agent
+  contact is a project URL.
+- **Contributions**, each confirmed by the user: fingerprints submitted to AcoustID for identified recordings; a
+  release missing from MusicBrainz seeded into its release editor (Discogs data, measured durations, positions).
+- **Splitting** driven by the release's tracklist when known (track count per side), silences otherwise.
+  Releases have any number of sides (A, B, C, D…).
+- **Sound**: declick, rumble high-pass (~20 Hz), DC removal, peak normalisation to −1 dBFS, then a "colour"
+  preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
+  export; the raw take is kept.
+- **Player** in the app: before/after comparison, playback around each cut.
+- **Analysis**: BPM and key, from dj's `core/library`; tags `BPM`, `INITIALKEY` (`Am`).
+- **Speed** is reported, never corrected: tuning offset from A440 and tempi across the record, Discogs durations
+  when known; warning above 0.5 % and for 33/45 (×1.35), per side with a confidence. Not genre-specific.
+- **Export**: FLAC or ALAC, 24-bit at the capture rate, through an `Encoder` port (AudioToolbox on Apple
+  systems, Rust on Android); tags and cover written by one Rust tagger.
+- **Tags**: artist, album artist, album, title, year, label, catalogue number, barcode, `MEDIA=Vinyl`,
+  disc number and total, position (`A1`), MusicBrainz and Discogs ids, BPM, key, colour, embedded cover (Discogs
+  image, else the user's photo).
+- **Folders**: `Album Artist/Album (Year)/A1 - Title.flac`, no disc folder.
+- **Minimum versions**: iOS 18, macOS 15, Android 10 (API 29).
+
+## Steps
+
+1. **Foundations** — record, split at silences, name by hand, export FLAC, on iOS and Android.
+2. **Identification** — photos, Discogs (OAuth) and MusicBrainz, AcoustID; multi-side releases, automatic naming,
+   complete tags, cover.
+3. **Sound** — player, processing chain, colours, before/after.
+4. **Analysis** — BPM, key, speed warnings.
+5. **Encoders** — ALAC, native Apple encoders.
+6. **Contributions and Shazam**.
+
+## Open risks
+
+- Android 9+ cuts the microphone of a backgrounded app: step 1 keeps the screen on; a foreground service of type
+  `microphone` is needed for locked-screen recording.
+- cpal's AAudio backend sets no input preset: Android's default (`VOICE_RECOGNITION`) may process the signal on
+  some devices.
+- Underground releases often lack durations on Discogs: speed checks then rest on tuning and tempo alone.

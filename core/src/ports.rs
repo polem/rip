@@ -1,0 +1,59 @@
+use std::any::Any;
+use std::sync::Arc;
+use std::sync::atomic::AtomicU64;
+
+use anyhow::Result;
+use rtrb::Producer;
+
+use crate::album::{Album, Export};
+use crate::levels::Level;
+
+pub struct Input {
+    pub id: String,
+    pub name: String,
+    pub channels: u16,
+}
+
+/// What went wrong while capturing, counted from the audio callback.
+#[derive(Default)]
+pub struct Glitches {
+    /// Frames lost because the take's writer fell behind.
+    pub dropped: AtomicU64,
+    pub errors: AtomicU64,
+}
+
+pub struct Opened {
+    pub rate: u32,
+    /// Closes the input when dropped.
+    pub stream: Box<dyn Any + Send>,
+}
+
+pub trait Capture: Send + Sync {
+    fn inputs(&self) -> Result<Vec<Input>>;
+    /// Opens `input`, the system's default when `None`, at its own rate, never resampled: its frames are pushed
+    /// to `frames` from the audio callback.
+    fn open(
+        &self,
+        input: Option<&str>,
+        frames: Producer<[f32; 2]>,
+        glitches: Arc<Glitches>,
+    ) -> Result<Opened>;
+}
+
+/// Albums, their sides' takes, and the tracks exported from them.
+pub trait Store: Send + Sync {
+    fn albums(&self) -> Result<Vec<Album>>;
+    fn save(&self, album: &Album) -> Result<()>;
+    fn delete(&self, album: &str) -> Result<()>;
+    fn record(&self, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>>;
+    fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>>;
+    fn remove_take(&self, album: &str, file: &str) -> Result<()>;
+    fn export(&self, album: &str, export: &Export) -> Result<()>;
+}
+
+pub trait TakeWriter: Send {
+    fn write(&mut self, frames: &[[f32; 2]], levels: &[Level]) -> Result<()>;
+    /// Makes what is written so far readable, should the app be killed.
+    fn flush(&mut self) -> Result<()>;
+    fn finish(self: Box<Self>) -> Result<()>;
+}

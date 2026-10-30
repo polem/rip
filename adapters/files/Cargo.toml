@@ -1,0 +1,17 @@
+[package]
+name = "store-files"
+version = "0.1.0"
+edition = "2024"
+description = "The `Store` port on disk: albums as JSON, sides as 24-bit WAV, tracks exported as tagged FLAC"
+
+[dependencies]
+anyhow = "1.0.104"
+flacenc = "0.5.1"
+hound = "3.5.1"
+metaflac = "0.2.8"
+rip-core = { path = "../../core" }
+serde_json = "1.0.154"
+
+[dev-dependencies]
+rtrb = "0.4.1"
+tempfile = "3"
