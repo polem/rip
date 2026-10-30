@@ -22,10 +22,21 @@ struct AlbumView: View {
             })
         }
         return Form {
+            if let cover = library.cover(album) {
+                AsyncImage(url: cover) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+                    // Applying another release rewrites the same file.
+                    .id(album.discogsId ?? album.musicbrainzId)
+                    .frame(maxWidth: .infinity, maxHeight: 280)
+            }
             Section("Record") {
                 TextField("Artist", text: field(\.artist))
                 TextField("Title", text: field(\.title))
                 TextField("Year", text: field(\.year))
+                NavigationLink {
+                    IdentifyView(id: id)
+                } label: {
+                    Label("Identify", systemImage: "text.viewfinder")
+                }
             }
             Section("Sides") {
                 ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in

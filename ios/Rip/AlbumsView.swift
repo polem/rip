@@ -21,6 +21,11 @@ struct AlbumsView: View {
             .navigationTitle("Records")
             .navigationDestination(for: String.self) { AlbumView(id: $0) }
             .toolbar {
+                NavigationLink {
+                    SettingsView()
+                } label: {
+                    Label("Settings", systemImage: "gear")
+                }
                 Button("New record", systemImage: "plus") {
                     if let album = library.create() { path.append(album.id) }
                 }

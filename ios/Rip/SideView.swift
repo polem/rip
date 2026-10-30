@@ -7,6 +7,7 @@ struct SideView: View {
     let index: Int
     @State private var overview: [Float] = []
     @State private var count = 0
+    @State private var identifying: Int?
 
     var body: some View {
         if let album = library.album(id), album.sides.indices.contains(index) {
@@ -35,6 +36,9 @@ struct SideView: View {
                         TextField("Title", text: title(album, number))
                         Text(duration(frames: track.end - track.start, rate: side.rate)).monospacedDigit().foregroundStyle(.secondary)
                     }
+                    .swipeActions(edge: .leading) {
+                        Button("Identify by sound", systemImage: "waveform.badge.magnifyingglass") { identifying = number }
+                    }
                     .swipeActions {
                         if number + 1 < side.tracks.count {
                             Button("Join next") {
@@ -46,6 +50,7 @@ struct SideView: View {
             }
         }
         .navigationTitle("Side \(sideName(index: UInt32(index)))")
+        .navigationDestination(item: $identifying) { SoundMatchView(id: id, side: index, track: $0) }
         .onAppear { count = side.tracks.count }
         .task { [id, index] in
             overview = await library.detached { try $0.overview(album: id, side: UInt32(index), buckets: 600) } ?? []

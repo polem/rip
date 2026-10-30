@@ -5,6 +5,7 @@ import Observation
 @MainActor @Observable final class Library {
     let ripper: Ripper
     private(set) var albums: [Album] = []
+    private(set) var discogsConnected = false
     var error: String?
 
     /// On a Mac, `~/Music/Rip`; on iOS, the app's Documents, which the Files app shows.
@@ -16,12 +17,28 @@ import Observation
         #endif
     }()
 
+    private static let takes = folder.appending(path: "Takes")
+
     init() {
-        ripper = try! Ripper(library: Self.folder.appending(path: "Takes").path(), music: Self.folder.appending(path: "Music").path())
+        ripper = try! Ripper(library: Self.takes.path(), music: Self.folder.appending(path: "Music").path())
+        if let saved = Keychain.read("discogs")?.split(separator: "\n").map(String.init), saved.count == 2 {
+            ripper.setDiscogsToken(token: saved[0], secret: saved[1])
+            discogsConnected = true
+        }
         Task { albums = await detached { try $0.albums() } ?? [] }
     }
 
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
+
+    func cover(_ album: Album) -> URL? {
+        album.cover.map { Self.takes.appending(path: album.id).appending(path: $0) }
+    }
+
+    func setDiscogsToken(_ token: DiscogsToken?) throws {
+        try Keychain.write("discogs", token.map { "\($0.token)\n\($0.secret)" })
+        ripper.setDiscogsToken(token: token?.token, secret: token?.secret)
+        discogsConnected = token != nil
+    }
 
     func create() -> Album? {
         run {

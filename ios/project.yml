@@ -33,6 +33,12 @@ targets:
         # A side keeps recording with the screen locked.
         UIBackgroundModes: [audio]
         NSMicrophoneUsageDescription: Records your turntable from the audio interface.
+        NSCameraUsageDescription: Photographs the sleeve and labels to identify the record.
+        NSPhotoLibraryUsageDescription: Reads photos of the sleeve and labels to identify the record.
+        # Discogs' sign-in calls back to rip://discogs.
+        CFBundleURLTypes:
+          - CFBundleURLName: dev.rip.Rip
+            CFBundleURLSchemes: [rip]
         # Takes and exported tracks show in the Files app.
         UIFileSharingEnabled: true
         LSSupportsOpeningDocumentsInPlace: true
