@@ -15,6 +15,9 @@ path = "uniffi-bindgen.rs"
 [dependencies]
 anyhow = "1.0.104"
 capture-cpal = { path = "../../adapters/capture-cpal" }
+catalog-discogs = { path = "../../adapters/discogs" }
+catalog-musicbrainz = { path = "../../adapters/musicbrainz" }
+fingerprints-acoustid = { path = "../../adapters/acoustid" }
 rip-core = { path = "../../core" }
 store-files = { path = "../../adapters/files" }
 uniffi = { version = "0.32.2", features = ["cli"] }

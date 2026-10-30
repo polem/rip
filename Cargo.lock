@@ -1285,6 +1285,9 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "capture-cpal",
+ "catalog-discogs",
+ "catalog-musicbrainz",
+ "fingerprints-acoustid",
  "jni-sys 0.4.1",
  "ndk-context",
  "rip-core",

@@ -6,8 +6,11 @@ mod android;
 use std::sync::Arc;
 
 use capture_cpal::Cpal;
-use rip_core::ports::Input;
-use rip_core::{Album, Exported, Side, Status, Track};
+use catalog_discogs::Discogs;
+use catalog_musicbrainz::MusicBrainz;
+use fingerprints_acoustid::AcoustId;
+use rip_core::ports::{Catalog, Fingerprints, Input};
+use rip_core::{Album, Candidate, Criteria, Exported, Side, Source, Status, Track};
 use store_files::Files;
 
 uniffi::setup_scaffolding!();
@@ -70,6 +73,50 @@ pub struct Exported {
     pub name: String,
 }
 
+#[uniffi::remote(Enum)]
+pub enum Source {
+    Discogs,
+    MusicBrainz,
+}
+
+#[uniffi::remote(Record)]
+pub struct Criteria {
+    pub barcode: Option<String>,
+    pub catalogue_number: Option<String>,
+    pub label: Option<String>,
+    pub year: Option<String>,
+    pub artist: Option<String>,
+    pub title: Option<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Candidate {
+    pub source: Source,
+    pub id: String,
+    pub artist: String,
+    pub title: String,
+    pub year: String,
+    pub label: String,
+    pub catalogue_number: String,
+    pub country: String,
+    pub format: String,
+    pub thumbnail: Option<String>,
+}
+
+/// A Discogs request token, and the page where the user authorises it.
+#[derive(uniffi::Record)]
+pub struct DiscogsAuthorization {
+    pub token: String,
+    pub secret: String,
+    pub url: String,
+}
+
+#[derive(uniffi::Record)]
+pub struct DiscogsToken {
+    pub token: String,
+    pub secret: String,
+}
+
 #[derive(Debug, uniffi::Error)]
 pub enum RipError {
     Failed { reason: String },
@@ -95,31 +142,48 @@ impl From<anyhow::Error> for RipError {
 type Result<T> = std::result::Result<T, RipError>;
 
 #[derive(uniffi::Object)]
-pub struct Ripper(rip_core::Ripper);
+pub struct Ripper {
+    ripper: rip_core::Ripper,
+    discogs: Arc<Discogs>,
+}
 
 #[uniffi::export]
 impl Ripper {
-    /// Albums and their takes are kept in `library`; tracks are exported into `music`.
+    /// Albums and their takes are kept in `library`; tracks are exported into `music`. Discogs signs in with the
+    /// app's consumer key and AcoustID is searched only when they were given at build time.
     #[uniffi::constructor]
     pub fn new(library: String, music: String) -> Result<Arc<Self>> {
-        Ok(Arc::new(Self(rip_core::Ripper::new(
+        let discogs = Arc::new(
+            match (
+                option_env!("DISCOGS_CONSUMER_KEY"),
+                option_env!("DISCOGS_CONSUMER_SECRET"),
+            ) {
+                (Some(key), Some(secret)) => Discogs::with_consumer(key, secret),
+                _ => Discogs::anonymous(),
+            },
+        );
+        let catalogs: Vec<Arc<dyn Catalog>> = vec![discogs.clone(), Arc::new(MusicBrainz::new())];
+        let fingerprints = option_env!("ACOUSTID_CLIENT")
+            .map(|key| Arc::new(AcoustId::new(key.to_string())) as Arc<dyn Fingerprints>);
+        let ripper = rip_core::Ripper::new(
             Arc::new(Cpal),
             Arc::new(Files::new(library, music)),
-            Vec::new(),
-            None,
-        )?)))
+            catalogs,
+            fingerprints,
+        )?;
+        Ok(Arc::new(Self { ripper, discogs }))
     }
 
     pub fn inputs(&self) -> Result<Vec<Input>> {
-        Ok(self.0.inputs()?)
+        Ok(self.ripper.inputs()?)
     }
 
     pub fn albums(&self) -> Result<Vec<Album>> {
-        Ok(self.0.albums()?)
+        Ok(self.ripper.albums()?)
     }
 
     pub fn create_album(&self) -> Result<Album> {
-        Ok(self.0.create_album()?)
+        Ok(self.ripper.create_album()?)
     }
 
     pub fn set_details(
@@ -129,7 +193,7 @@ impl Ripper {
         title: String,
         year: String,
     ) -> Result<Album> {
-        Ok(self.0.set_details(&id, artist, title, year)?)
+        Ok(self.ripper.set_details(&id, artist, title, year)?)
     }
 
     pub fn set_track_title(
@@ -140,54 +204,100 @@ impl Ripper {
         title: String,
     ) -> Result<Album> {
         Ok(self
-            .0
+            .ripper
             .set_track_title(&id, side as usize, track as usize, title)?)
     }
 
     pub fn delete_album(&self, id: String) -> Result<()> {
-        Ok(self.0.delete_album(&id)?)
+        Ok(self.ripper.delete_album(&id)?)
     }
 
     pub fn start(&self, album: String, input: Option<String>) -> Result<()> {
-        Ok(self.0.start(&album, input.as_deref())?)
+        Ok(self.ripper.start(&album, input.as_deref())?)
     }
 
     pub fn status(&self) -> Status {
-        self.0.status()
+        self.ripper.status()
     }
 
     pub fn stop(&self) -> Result<Album> {
-        Ok(self.0.stop()?)
+        Ok(self.ripper.stop()?)
     }
 
     pub fn delete_side(&self, album: String, side: u32) -> Result<Album> {
-        Ok(self.0.delete_side(&album, side as usize)?)
+        Ok(self.ripper.delete_side(&album, side as usize)?)
     }
 
     pub fn overview(&self, album: String, side: u32, buckets: u32) -> Result<Vec<f32>> {
-        Ok(self.0.overview(&album, side as usize, buckets as usize)?)
+        Ok(self
+            .ripper
+            .overview(&album, side as usize, buckets as usize)?)
     }
 
     pub fn resplit(&self, album: String, side: u32, count: Option<u32>) -> Result<Album> {
         Ok(self
-            .0
+            .ripper
             .resplit(&album, side as usize, count.map(|c| c as usize))?)
     }
 
     pub fn split_at(&self, album: String, side: u32, frame: u64) -> Result<Album> {
-        Ok(self.0.split_at(&album, side as usize, frame)?)
+        Ok(self.ripper.split_at(&album, side as usize, frame)?)
     }
 
     pub fn merge_with_next(&self, album: String, side: u32, track: u32) -> Result<Album> {
         Ok(self
-            .0
+            .ripper
             .merge_with_next(&album, side as usize, track as usize)?)
     }
 
     /// Blocks until every track is encoded: call it off the main thread.
     pub fn export(&self, album: String) -> Result<Vec<Exported>> {
-        Ok(self.0.export(&album)?)
+        Ok(self.ripper.export(&album)?)
     }
+
+    pub fn search(&self, criteria: Criteria) -> Result<Vec<Candidate>> {
+        Ok(self.ripper.search(&criteria)?)
+    }
+
+    pub fn identify_by_sound(
+        &self,
+        album: String,
+        side: u32,
+        track: u32,
+    ) -> Result<Vec<Candidate>> {
+        Ok(self
+            .ripper
+            .identify_by_sound(&album, side as usize, track as usize)?)
+    }
+
+    pub fn apply_release(&self, album: String, source: Source, id: String) -> Result<Album> {
+        Ok(self.ripper.apply_release(&album, source, &id)?)
+    }
+
+    pub fn discogs_request_token(&self, callback: String) -> Result<DiscogsAuthorization> {
+        let (token, secret, url) = self.discogs.request_token(&callback)?;
+        Ok(DiscogsAuthorization { token, secret, url })
+    }
+
+    pub fn discogs_access_token(
+        &self,
+        token: String,
+        secret: String,
+        verifier: String,
+    ) -> Result<DiscogsToken> {
+        let (token, secret) = self.discogs.access_token(&token, &secret, &verifier)?;
+        Ok(DiscogsToken { token, secret })
+    }
+
+    pub fn set_discogs_token(&self, token: Option<String>, secret: Option<String>) {
+        self.discogs.set_token(token.zip(secret));
+    }
+}
+
+/// Search criteria read off the photos' recognised text, one string per photo, and their decoded barcodes.
+#[uniffi::export]
+pub fn criteria(texts: Vec<String>, barcodes: Vec<String>) -> Criteria {
+    rip_core::photo::criteria(&texts, &barcodes)
 }
 
 /// A, B, C… for side `index`.
