@@ -104,7 +104,27 @@ pub struct Track {
     pub tuning_cents: Option<f32>,
     /// Overrides the album's.
     pub sound: Option<Sound>,
+    pub grid: Option<BeatGrid>,
 }
+
+/// A track's steady beat.
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+pub struct BeatGrid {
+    pub bpm: f64,
+    /// The first bar's frame in the side: it stays on the music when the track's bounds move.
+    pub downbeat: u64,
+}
+
+/// What a handle dropped in the editor sticks to.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SnapMode {
+    Silence,
+    Beat,
+    Off,
+}
+
+/// How far before a beat a handle snapped to it lands, so the kick's attack is kept.
+const BEAT_LEAD_MS: u64 = 5;
 
 /// A track to encode from a take into the music folder.
 #[derive(Clone, Debug, PartialEq)]
@@ -148,6 +168,7 @@ impl Side {
             Track {
                 start: frame,
                 end,
+                grid: self.tracks[i].grid,
                 ..Track::default()
             },
         );
@@ -197,6 +218,24 @@ impl Side {
             track.end = end.min(latest).max(track.start + second);
         }
         Ok(())
+    }
+
+    /// Just before the beat nearest `frame` of the nearest track with a beat grid: `frame` when none has one.
+    pub fn beat_near(&self, frame: u64) -> u64 {
+        let distance =
+            |t: &Track| t.start.saturating_sub(frame) + (frame + 1).saturating_sub(t.end);
+        let Some(grid) = (self.tracks.iter())
+            .filter(|t| t.grid.is_some())
+            .min_by_key(|t| distance(t))
+            .and_then(|t| t.grid)
+        else {
+            return frame;
+        };
+        let period = f64::from(self.rate) * 60.0 / grid.bpm;
+        let beats = ((frame as f64 - grid.downbeat as f64) / period).round();
+        let beat = (grid.downbeat as f64 + beats * period).max(0.0) as u64;
+        beat.saturating_sub(u64::from(self.rate) * BEAT_LEAD_MS / 1000)
+            .min(self.frames)
     }
 
     /// Leaves track `index` out, its frames left between its neighbours: a side keeps at least one track.

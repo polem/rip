@@ -160,8 +160,9 @@ struct SideView: View {
     }
 }
 
-/// A side's waveform, zoomed and scrolled, with its tracks shaded between their cuts and lead-in and lead-out
-/// handles: drag one to move it, tap elsewhere to move the playhead, hold a track to join or remove it.
+/// A side's waveform, zoomed and scrolled, with its tracks shaded between their cuts, their beats and bars, and
+/// lead-in and lead-out handles: drag one to move it, tap elsewhere to move the playhead, hold a track to join or
+/// remove it.
 private struct CutEditor: View {
     enum Edge: Hashable {
         /// A track's start or end that touches no other track: the lead-in, the lead-out, around a removed track.
@@ -184,7 +185,7 @@ private struct CutEditor: View {
     }
 
     @Environment(Library.self) private var library
-    @AppStorage("snapToSilence") private var snapping = true
+    @AppStorage("snapMode") private var snapName = "silence"
     let id: String
     let index: Int
     let side: Side
@@ -208,6 +209,14 @@ private struct CutEditor: View {
 
     private var span: Double { Double(max(side.frames, 1)) / scale }
 
+    private static let snapModes: [(mode: SnapMode, name: String, icon: String)] = [
+        (.silence, "Snap to silence", "dot.scope"), (.beat, "Snap to beat", "metronome"), (.off, "Don't snap", "nosign"),
+    ]
+    private var snap: (mode: SnapMode, name: String, icon: String) {
+        Self.snapModes.first { "\($0.mode)" == snapName } ?? Self.snapModes[0]
+    }
+    private var analysed: Bool { side.tracks.contains { $0.grid != nil } }
+
     var body: some View {
         VStack(spacing: 8) {
             GeometryReader { geometry in
@@ -224,8 +233,17 @@ private struct CutEditor: View {
                 Button("Zoom out", systemImage: "minus.magnifyingglass") { zoom(by: 0.5) }
                     .disabled(scale <= 1)
                 Button("Zoom in", systemImage: "plus.magnifyingglass") { zoom(by: 2) }
-                Toggle("Snap to silence", systemImage: "dot.scope", isOn: $snapping)
-                    .toggleStyle(.button)
+                Menu {
+                    ForEach(Self.snapModes, id: \.name) { option in
+                        Button(option.name, systemImage: option.mode == snap.mode ? "checkmark" : option.icon) {
+                            snapName = "\(option.mode)"
+                        }
+                        .disabled(option.mode == .beat && !analysed)
+                    }
+                    if !analysed { Text("Analyse to use the beat grid") }
+                } label: {
+                    Label(snap.name, systemImage: snap.icon)
+                }
                 Button("Cut here", systemImage: "scissors") {
                     if let playhead { library.change { try $0.splitAt(album: id, side: UInt32(index), frame: playhead) } }
                 }
@@ -314,6 +332,25 @@ private struct CutEditor: View {
                 context.fill(heard, with: .color(.accentColor))
                 context.fill(left, with: .color(.secondary))
             }
+            var beats = Path(), bars = Path()
+            for track in side.tracks {
+                guard let grid = track.grid else { continue }
+                let period = Double(side.rate) * 60 / grid.bpm
+                let pixels = period / span * size.width
+                guard 4 * pixels >= 6 else { continue }
+                let downbeat = Double(grid.downbeat)
+                let (from, to) = (max(Double(track.start), start), min(Double(track.end), start + span))
+                for n in stride(from: ((from - downbeat) / period).rounded(.up), through: ((to - downbeat) / period).rounded(.down), by: 1) {
+                    let at = x(downbeat + n * period)
+                    if n.truncatingRemainder(dividingBy: 4) == 0 {
+                        bars.addRect(CGRect(x: at - 0.5, y: 0, width: 1, height: size.height))
+                    } else if pixels >= 6 {
+                        beats.addRect(CGRect(x: at - 0.25, y: 0, width: 0.5, height: size.height))
+                    }
+                }
+            }
+            context.fill(beats, with: .color(.primary.opacity(0.25)))
+            context.fill(bars, with: .color(.primary.opacity(0.6)))
             for (edge, frame) in edges {
                 let at = x(Double(frame))
                 let color: Color = edge == selected ? .red : .orange
@@ -427,7 +464,7 @@ private struct CutEditor: View {
 
     private func release(_ edge: Edge, at frame: UInt64) {
         var frame = frame
-        if snapping, let snapped = library.run({ try library.ripper.snap(album: id, side: UInt32(index), frame: frame) }) {
+        if snap.mode != .off, let snapped = library.run({ try library.ripper.snap(album: id, side: UInt32(index), frame: frame, mode: snap.mode) }) {
             frame = snapped
             snaps += 1
         }

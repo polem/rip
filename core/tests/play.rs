@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Playback, Store, TakeWriter};
-use rip_core::{Album, Colour, Export, Level, Ripper, Side, Sound, Track};
+use rip_core::{Album, Colour, Export, Level, Ripper, Side, SnapMode, Sound, Track};
 use rtrb::{Consumer, Producer};
 
 const RATE: u32 = 1000;
@@ -233,4 +233,11 @@ fn a_track_keeps_its_own_sound_until_it_is_cleared() {
 
     assert_eq!(set.sides[0].tracks[0].sound, Some(warm));
     assert_eq!(cleared.sides[0].tracks[0].sound, None);
+}
+
+#[test]
+fn a_handle_dropped_without_snapping_stays_where_it_was_dropped() {
+    let (ripper, _) = ripper(album(vec![Track::default()]), Vec::new(), None);
+
+    assert_eq!(ripper.snap("1", 0, 437, SnapMode::Off).unwrap(), 437);
 }

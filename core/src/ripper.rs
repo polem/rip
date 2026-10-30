@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
-use crate::album::{Album, Exported, Field, Format, Side, Track, side_name};
+use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
 use crate::levels::{self, LEVELS_PER_SECOND, Meter, Silence};
 use crate::photo::{self, Photo, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
@@ -516,12 +516,19 @@ impl Ripper {
         ))
     }
 
-    /// The quietest point within three seconds of `frame`, to snap a cut to.
-    pub fn snap(&self, album: &str, side: usize, frame: u64) -> Result<u64> {
+    /// Where a handle dropped at `frame` lands: the quietest point within three seconds, just before the nearest
+    /// beat, or `frame`.
+    pub fn snap(&self, album: &str, side: usize, frame: u64, mode: SnapMode) -> Result<u64> {
         let album = self.store.album(album)?;
         let side = album.sides.get(side).context("no such side")?;
-        let levels = self.store.levels(&album.id, &side.file)?;
-        Ok(levels::quietest(&levels, levels::window(side.rate), frame).min(side.frames))
+        Ok(match mode {
+            SnapMode::Silence => {
+                let levels = self.store.levels(&album.id, &side.file)?;
+                levels::quietest(&levels, levels::window(side.rate), frame).min(side.frames)
+            }
+            SnapMode::Beat => side.beat_near(frame),
+            SnapMode::Off => frame,
+        })
     }
 
     /// Splits the side anew at its silences, into `count` tracks when known: titles are lost.
@@ -615,7 +622,11 @@ impl Ripper {
             for track in &mut side.tracks {
                 if let Some(analysis) = analyses.get(&(side.file.as_str(), track.start, track.end))
                 {
-                    track.bpm = analysis.bpm;
+                    track.bpm = analysis.grid.map(|g| g.bpm);
+                    track.grid = analysis.grid.map(|g| BeatGrid {
+                        bpm: g.bpm,
+                        downbeat: track.start + (g.downbeat_seconds * f64::from(side.rate)) as u64,
+                    });
                     track.key = analysis.key.map(|k| k.name());
                     track.tuning_cents = analysis.tuning_cents;
                 }

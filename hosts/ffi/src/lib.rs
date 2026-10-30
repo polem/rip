@@ -16,8 +16,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Reading,
-    ReleaseTrack, Side, Sound, Source, Status, Track,
+    Album, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Reading,
+    ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
 };
 use store_files::Files;
 
@@ -146,6 +146,20 @@ pub struct Track {
     pub key: Option<String>,
     pub tuning_cents: Option<f32>,
     pub sound: Option<Sound>,
+    pub grid: Option<BeatGrid>,
+}
+
+#[uniffi::remote(Record)]
+pub struct BeatGrid {
+    pub bpm: f64,
+    pub downbeat: u64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SnapMode {
+    Silence,
+    Beat,
+    Off,
 }
 
 #[uniffi::remote(Record)]
@@ -476,9 +490,9 @@ impl Ripper {
             .move_cut(&album, side as usize, cut as usize, frame)?)
     }
 
-    /// The quietest point within three seconds of `frame`.
-    pub fn snap(&self, album: String, side: u32, frame: u64) -> Result<u64> {
-        Ok(self.ripper.snap(&album, side as usize, frame)?)
+    /// Where a handle dropped at `frame` lands.
+    pub fn snap(&self, album: String, side: u32, frame: u64, mode: SnapMode) -> Result<u64> {
+        Ok(self.ripper.snap(&album, side as usize, frame, mode)?)
     }
 
     /// Moves a track's start or end, never past its neighbours.
