@@ -7,7 +7,7 @@ use rtrb::Producer;
 
 use crate::album::{Album, Export};
 use crate::levels::Level;
-use crate::release::{Candidate, Criteria, Release};
+use crate::release::{Candidate, Criteria, Release, Source};
 
 pub struct Input {
     pub id: String,
@@ -58,6 +58,7 @@ pub trait Store: Send + Sync {
 
 /// A catalogue of releases: Discogs, MusicBrainz.
 pub trait Catalog: Send + Sync {
+    fn source(&self) -> Source;
     fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>>;
     fn release(&self, id: &str) -> Result<Release>;
     fn image(&self, url: &str) -> Result<Vec<u8>>;

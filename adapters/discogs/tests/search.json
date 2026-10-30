@@ -1,0 +1,31 @@
+{
+  "pagination": {"page": 1, "pages": 1, "per_page": 50, "items": 2, "urls": {}},
+  "results": [
+    {
+      "id": 1424543,
+      "type": "release",
+      "title": "Rick Astley - Never Gonna Give You Up",
+      "thumb": "",
+      "cover_image": "https://i.discogs.com/spacer.gif",
+      "year": "1987",
+      "country": "Europe",
+      "catno": "PD 41448",
+      "label": ["RCA", "BMG"],
+      "format": ["CD", "Single"],
+      "barcode": ["5012394144814"]
+    },
+    {
+      "id": 249504,
+      "type": "release",
+      "title": "Rick Astley - Never Gonna Give You Up",
+      "thumb": "https://i.discogs.com/R-249504-thumb.jpeg",
+      "cover_image": "https://i.discogs.com/R-249504.jpeg",
+      "year": "1987",
+      "country": "UK",
+      "catno": "PB 41447",
+      "label": ["RCA", "Utopia Studios"],
+      "format": ["Vinyl", "7\"", "45 RPM", "Single", "Stereo"],
+      "barcode": ["5012394144777", "LC 0316"]
+    }
+  ]
+}

@@ -1,0 +1,72 @@
+{
+  "id": 249504,
+  "title": "Never Gonna Give You Up",
+  "year": 1987,
+  "country": "UK",
+  "artists": [
+    {
+      "name": "Rick Astley",
+      "anv": "",
+      "join": "",
+      "id": 72872
+    }
+  ],
+  "labels": [
+    {
+      "name": "RCA",
+      "catno": "PB 41447",
+      "id": 895
+    }
+  ],
+  "identifiers": [
+    {
+      "type": "Barcode",
+      "value": "5012394144777"
+    },
+    {
+      "type": "Label Code",
+      "value": "LC 0316"
+    },
+    {
+      "type": "Price Code",
+      "value": "AC",
+      "description": "D:"
+    }
+  ],
+  "formats": [
+    {
+      "name": "Vinyl",
+      "qty": "1",
+      "descriptions": [
+        "7\"",
+        "45 RPM",
+        "Single",
+        "Stereo"
+      ]
+    }
+  ],
+  "images": [
+    {
+      "type": "primary",
+      "uri": "https://i.discogs.com/-DPFA5hKT8i91jnjn4rLB1zSiuUBFTrGWspu1TpLV30/rs:fit/g:sm/q:90/h:600/w:600/czM6Ly9kaXNjb2dz/LWRhdGFiYXNlLWlt/YWdlcy9SLTI0OTUw/NC0xMzM0NTkyMjEy/LmpwZWc.jpeg"
+    },
+    {
+      "type": "secondary",
+      "uri": "https://i.discogs.com/OWpTvsxMTH_LKyKfVm9VwnejWED-PDaweQLLpP85sw0/rs:fit/g:sm/q:90/h:600/w:600/czM6Ly9kaXNjb2dz/LWRhdGFiYXNlLWlt/YWdlcy9SLTI0OTUw/NC0xMzM0NTkyMjI4/LmpwZWc.jpeg"
+    }
+  ],
+  "tracklist": [
+    {
+      "position": "A",
+      "type_": "track",
+      "title": "Never Gonna Give You Up",
+      "duration": "3:32"
+    },
+    {
+      "position": "B",
+      "type_": "track",
+      "title": "Never Gonna Give You Up (Instrumental)",
+      "duration": "3:30"
+    }
+  ]
+}

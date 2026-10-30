@@ -1,0 +1,12 @@
+[package]
+name = "catalog-musicbrainz"
+version = "0.1.0"
+edition = "2024"
+description = "The `Catalog` port over the MusicBrainz web service"
+
+[dependencies]
+anyhow = "1.0.104"
+rip-core = { path = "../../core" }
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"
+ureq = "3.5.0"
