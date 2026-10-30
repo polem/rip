@@ -131,6 +131,8 @@ pub struct Sound {
     pub normalise: bool,
     pub colour: Colour,
     pub intensity: f32,
+    pub deess: bool,
+    pub deess_intensity: f32,
 }
 
 #[uniffi::remote(Enum)]

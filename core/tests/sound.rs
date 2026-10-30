@@ -1,4 +1,5 @@
 use std::f32::consts::TAU;
+use std::ops::Range;
 
 use rip_core::sound::{Processor, normalising_gain};
 use rip_core::{Colour, Sound};
@@ -11,6 +12,8 @@ const NOTHING: Sound = Sound {
     normalise: false,
     colour: Colour::Neutral,
     intensity: 1.0,
+    deess: false,
+    deess_intensity: 1.0,
 };
 
 fn sine(hz: f32, amplitude: f32, seconds: f32) -> Vec<[f32; 2]> {
@@ -372,4 +375,128 @@ fn the_declicker_answers_the_same_whatever_the_blocks() {
     assert_eq!(whole.0.len(), clicked.len());
     assert_eq!(declick_at_96_khz_in_blocks_of(1, &clicked), whole);
     assert_eq!(declick_at_96_khz_in_blocks_of(1000, &clicked), whole);
+}
+
+const DEESS: Sound = Sound {
+    deess: true,
+    ..NOTHING
+};
+
+/// Four syllables at 44.1 kHz: a 300 ms vowel on 150 Hz, then a 150 ms "s" of tones between 5 and 10 kHz, with the
+/// middles of the vowels and of the esses.
+fn speech() -> (Vec<[f32; 2]>, [Vec<Range<usize>>; 2]) {
+    let ms = |ms: usize| ms * RATE as usize / 1000;
+    let (vowel, ess) = (ms(300), ms(150));
+    let mut state = 0x2545_f491_u32;
+    let phases: Vec<f32> = (0..40)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            TAU * state as f32 / u32::MAX as f32
+        })
+        .collect();
+    let mut frames = Vec::new();
+    let (mut vowels, mut esses) = (Vec::new(), Vec::new());
+    for _ in 0..4 {
+        let start = frames.len();
+        frames.extend((0..vowel).map(|i| {
+            let t = (start + i) as f32 / RATE as f32;
+            [(1..=24)
+                .map(|k| 0.1 / k as f32 * (TAU * 150.0 * k as f32 * t).sin())
+                .sum(); 2]
+        }));
+        vowels.push(start + ms(100)..start + vowel - ms(20));
+        let start = frames.len();
+        frames.extend((0..ess).map(|i| {
+            let t = (start + i) as f32 / RATE as f32;
+            let fade = (i.min(ess - i) as f32 / ms(15) as f32).min(1.0);
+            let hiss: f32 = (phases.iter().enumerate())
+                .map(|(k, phase)| (TAU * (5000.0 + 125.0 * k as f32) * t + phase).sin())
+                .sum();
+            [0.014 * fade * hiss; 2]
+        }));
+        esses.push(start + ms(20)..start + ess - ms(20));
+    }
+    (frames, [vowels, esses])
+}
+
+fn change_db(before: &[[f32; 2]], after: &[[f32; 2]]) -> f32 {
+    rms_db(&left(after)) - rms_db(&left(before))
+}
+
+#[test]
+fn sibilant_bursts_are_cut_by_at_least_4_db_at_full_intensity_while_the_vowels_keep_their_level() {
+    let (voice, [vowels, esses]) = speech();
+
+    let (out, _) = process(&DEESS, &voice);
+
+    for ess in esses {
+        let change = change_db(&voice[ess.clone()], &out[ess]);
+        assert!(change <= -4.0, "ess {change}");
+    }
+    for vowel in vowels {
+        let change = change_db(&voice[vowel.clone()], &out[vowel]);
+        assert!(change.abs() < 0.5, "vowel {change}");
+    }
+}
+
+/// Twice differentiated, kick and bass fall away and the hats' highs are what is left.
+fn highs(frames: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    (frames.windows(3))
+        .map(|w| [0, 1].map(|c| w[2][c] - 2.0 * w[1][c] + w[0][c]))
+        .collect()
+}
+
+#[test]
+fn dense_hi_hats_over_kick_and_bass_are_not_de_essed() {
+    let music = house(0.9);
+    let sixteenth = (96_000.0 * 60.0 / 125.0 / 4.0) as usize;
+
+    let (out, _) = process_at_96_khz(&DEESS, &music, 1.0);
+
+    let (before, after) = (highs(&music), highs(&out));
+    for hat in (0..before.len() - sixteenth).step_by(sixteenth) {
+        let change = change_db(&before[hat..hat + sixteenth], &after[hat..hat + sixteenth]);
+        assert!(change.abs() < 0.5, "hat at {hat}: {change}");
+    }
+}
+
+#[test]
+fn de_essing_off_is_a_bit_identical_passthrough_whatever_its_intensity() {
+    let (voice, _) = speech();
+    let off = Sound {
+        deess: false,
+        deess_intensity: 1.0,
+        ..NOTHING
+    };
+
+    let (out, _) = process(&off, &voice);
+
+    assert_eq!(out, voice);
+}
+
+#[test]
+fn declicked_and_de_essed_music_comes_out_as_long_and_the_same_whatever_the_blocks() {
+    let mut clicked = house(0.5);
+    add_clicks(&mut clicked);
+    let both = Sound {
+        declick: true,
+        ..DEESS
+    };
+    let in_blocks_of = |block: usize| {
+        let mut processor = Processor::new(96_000, &both);
+        let mut out = Vec::new();
+        for block in clicked.chunks(block) {
+            processor.process(block, &mut out);
+        }
+        processor.finish(&mut out);
+        out
+    };
+
+    let whole = in_blocks_of(4096);
+
+    assert_eq!(whole.len(), clicked.len());
+    assert_eq!(in_blocks_of(1), whole);
+    assert_eq!(in_blocks_of(1000), whole);
 }

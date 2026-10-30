@@ -14,6 +14,9 @@ struct SoundControls: View {
         }
         LabeledContent("Intensity") { Slider(value: bind(\.intensity), in: 0...1) }
             .disabled(sound.colour == .neutral)
+        Toggle("De-ess", isOn: bind(\.deess))
+        LabeledContent("De-ess depth") { Slider(value: bind(\.deessIntensity), in: 0...1) }
+            .disabled(!sound.deess)
     }
 
     private func bind<T>(_ keyPath: WritableKeyPath<Sound, T>) -> Binding<T> {

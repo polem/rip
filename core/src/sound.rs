@@ -1,13 +1,15 @@
-//! The processing chain from a take to a track: DC and rumble removal, declick, colour, then the normalising
-//! gain, the same for preview and export.
+//! The processing chain from a take to a track: DC and rumble removal, declick, de-essing, colour, then the
+//! normalising gain, the same for preview and export.
 
 use std::f64::consts::TAU;
 
 use serde::{Deserialize, Serialize};
 
 use declick::Declicker;
+use deess::Deesser;
 
 mod declick;
+mod deess;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Colour {
@@ -32,6 +34,9 @@ pub struct Sound {
     pub colour: Colour,
     /// 0 to 1: the colour's strength.
     pub intensity: f32,
+    pub deess: bool,
+    /// 0 to 1: the deepest cut of sibilance, up to 8 dB.
+    pub deess_intensity: f32,
 }
 
 impl Default for Sound {
@@ -42,6 +47,8 @@ impl Default for Sound {
             normalise: true,
             colour: Colour::Neutral,
             intensity: 0.5,
+            deess: false,
+            deess_intensity: 0.5,
         }
     }
 }
@@ -60,6 +67,7 @@ pub struct Processor {
     dc: Option<[OnePole; 2]>,
     rumble: Vec<[Biquad; 2]>,
     declicker: Option<Declicker>,
+    deesser: Option<Deesser>,
     shelves: Vec<[Biquad; 2]>,
     saturation: f64,
     gain: f32,
@@ -101,6 +109,9 @@ impl Processor {
                 .then(|| [OnePole::new(rate), OnePole::new(rate)]),
             rumble,
             declicker: sound.declick.then(|| Declicker::new(rate)),
+            deesser: sound
+                .deess
+                .then(|| Deesser::new(rate, sound.deess_intensity)),
             shelves,
             saturation,
             gain: 1.0,
@@ -117,13 +128,17 @@ impl Processor {
         self.declicker.as_ref().map_or(0, |d| d.clicks)
     }
 
-    /// Appends to `out` the processed frames of `frames`, the declicker's lookahead later.
+    /// Appends to `out` the processed frames of `frames`, the declicker's and de-esser's lookahead later.
     pub fn process(&mut self, frames: &[[f32; 2]], out: &mut Vec<[f32; 2]>) {
         let from = out.len();
         out.extend(frames.iter().map(|&frame| self.filter(frame)));
         if let Some(declicker) = &mut self.declicker {
             let filtered = out.split_off(from);
             declicker.push(&filtered, out);
+        }
+        if let Some(deesser) = &mut self.deesser {
+            let declicked = out.split_off(from);
+            deesser.push(&declicked, out);
         }
         self.colour_and_gain(from, out);
     }
@@ -133,6 +148,11 @@ impl Processor {
         let from = out.len();
         if let Some(declicker) = &mut self.declicker {
             declicker.finish(out);
+        }
+        if let Some(deesser) = &mut self.deesser {
+            let declicked = out.split_off(from);
+            deesser.push(&declicked, out);
+            deesser.finish(out);
         }
         self.colour_and_gain(from, out);
     }
@@ -221,6 +241,13 @@ impl Biquad {
         let alpha = sin / (2.0 * q);
         let b = (1.0 + cos) / 2.0;
         Self::new([b, -2.0 * b, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
+    }
+
+    /// Unity gain at `hz`.
+    fn band_pass(rate: f64, hz: f64, q: f64) -> Self {
+        let (cos, sin) = ((TAU * hz / rate).cos(), (TAU * hz / rate).sin());
+        let alpha = sin / (2.0 * q);
+        Self::new([alpha, 0.0, -alpha], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
     }
 
     fn low_shelf(rate: f64, hz: f64, db: f64) -> Self {

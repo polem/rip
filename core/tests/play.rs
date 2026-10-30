@@ -15,6 +15,8 @@ const NORMALISED: Sound = Sound {
     normalise: true,
     colour: Colour::Neutral,
     intensity: 0.0,
+    deess: false,
+    deess_intensity: 0.0,
 };
 
 struct NoCapture;

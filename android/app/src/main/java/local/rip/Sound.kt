@@ -46,6 +46,15 @@ fun SoundControls(sound: Sound, set: (Sound) -> Unit) {
         enabled = sound.colour != Colour.NEUTRAL,
         onValueChangeFinished = { set(sound.copy(intensity = intensity)) },
     )
+    Toggle("De-ess", sound.deess) { set(sound.copy(deess = it)) }
+    var depth by remember(sound.deessIntensity) { mutableFloatStateOf(sound.deessIntensity) }
+    Text("De-ess depth")
+    Slider(
+        depth,
+        { depth = it },
+        enabled = sound.deess,
+        onValueChangeFinished = { set(sound.copy(deessIntensity = depth)) },
+    )
 }
 
 @Composable
