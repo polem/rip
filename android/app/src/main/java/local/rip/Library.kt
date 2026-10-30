@@ -19,6 +19,7 @@ import uniffi.rip_ffi.DiscogsAuthorization
 import uniffi.rip_ffi.DiscogsToken
 import uniffi.rip_ffi.Ripper
 import uniffi.rip_ffi.Side
+import uniffi.rip_ffi.servePage
 import uniffi.rip_ffi.sideName
 import uniffi.rip_ffi.speedWarns
 
@@ -36,6 +37,7 @@ class Library(private val context: Context) {
     var acoustidKey by mutableStateOf<String?>(null)
         private set
     private var discogsAuthorization: DiscogsAuthorization? = null
+    private var seeded: String? = null
 
     init {
         MainScope().launch { albums = background { it.albums() } ?: emptyList() }
@@ -59,7 +61,7 @@ class Library(private val context: Context) {
         }
 
     /** `callback` holds no verifier when the user refused. */
-    fun finishDiscogs(callback: Uri) {
+    private fun finishDiscogs(callback: Uri) {
         val authorization = discogsAuthorization ?: return
         val verifier = callback.getQueryParameter("oauth_verifier") ?: return
         discogsAuthorization = null
@@ -68,6 +70,25 @@ class Library(private val context: Context) {
                 run { setDiscogsToken(token) }
             }
         }
+    }
+
+    fun openedFrom(uri: Uri) {
+        when (uri.host) {
+            "discogs" -> finishDiscogs(uri)
+            "musicbrainz" -> finishMusicBrainz(uri)
+        }
+    }
+
+    /** A page opening MusicBrainz's release editor filled with the album: it comes back to [finishMusicBrainz]. */
+    fun startMusicBrainz(id: String): Uri? = run {
+        Uri.parse(servePage(ripper.musicbrainzSeed(id))).also { seeded = id }
+    }
+
+    private fun finishMusicBrainz(callback: Uri) {
+        val id = seeded ?: return
+        val mbid = callback.getQueryParameter("release_mbid") ?: return
+        seeded = null
+        change { it.setMusicbrainzId(id, mbid) }
     }
 
     fun setDiscogsToken(token: DiscogsToken?) {

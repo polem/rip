@@ -13,7 +13,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val library = (application as RipApp).library
-        intent.data?.let(library::finishDiscogs)
+        intent.data?.let(library::openedFrom)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
                 Screens(library)
@@ -21,9 +21,9 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    /** Discogs' sign-in coming back through `rip://discogs`. */
+    /** Discogs' sign-in or MusicBrainz's editor coming back through `rip://`. */
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        intent.data?.let { (application as RipApp).library.finishDiscogs(it) }
+        intent.data?.let { (application as RipApp).library.openedFrom(it) }
     }
 }

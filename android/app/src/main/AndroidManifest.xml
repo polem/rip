@@ -5,7 +5,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <application android:name=".RipApp" android:label="Rip" android:theme="@android:style/Theme.Material.NoActionBar">
-        <!-- singleTask: Discogs' sign-in, in a Custom Tab, comes back to this activity rather than a new one. -->
+        <!-- singleTask: Discogs' sign-in and MusicBrainz's editor, in a Custom Tab, come back to this activity rather than a new one. -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -21,6 +21,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data android:scheme="rip" android:host="discogs" />
+                <data android:scheme="rip" android:host="musicbrainz" />
             </intent-filter>
         </activity>
         <service android:name=".RecordingService" android:exported="false" android:foregroundServiceType="microphone" />

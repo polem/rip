@@ -6,6 +6,7 @@ import android.graphics.BitmapFactory
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -141,6 +142,7 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, open: (String) 
 @Composable
 private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identify: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
+    val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
@@ -148,6 +150,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
     var confirmingSubmission by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf<Int?>(null) }
+    var confirmingSeed by remember { mutableStateOf(false) }
     Page(album.title.ifEmpty { "Untitled" }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             library.cover(album)?.let { cover ->
@@ -210,6 +213,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                 { confirmingSubmission = true },
                 enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
             ) { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") }
+            if (album.musicbrainzId == null) OutlinedButton({ confirmingSeed = true }) { Text("Add to MusicBrainz") }
         }
     }
     if (confirmingSubmission) {
@@ -236,6 +240,20 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
             confirmButton = { TextButton({ submitted = null }) { Text("OK") } },
             title = { Text("Sent") },
             text = { Text("$it fingerprints submitted to AcoustID") },
+        )
+    }
+    if (confirmingSeed) {
+        AlertDialog(
+            onDismissRequest = { confirmingSeed = false },
+            confirmButton = {
+                TextButton({
+                    confirmingSeed = false
+                    library.startMusicBrainz(id)?.let { CustomTabsIntent.Builder().build().launchUrl(context, it) }
+                }) { Text("Open MusicBrainz") }
+            },
+            dismissButton = { TextButton({ confirmingSeed = false }) { Text("Cancel") } },
+            title = { Text("Add to MusicBrainz?") },
+            text = { Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.") },
         )
     }
     exported?.let {

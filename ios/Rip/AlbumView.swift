@@ -1,3 +1,4 @@
+import AuthenticationServices
 import SwiftUI
 
 struct AlbumView: View {
@@ -10,6 +11,8 @@ struct AlbumView: View {
     @State private var confirmingSubmission = false
     @State private var submitting = false
     @State private var submitted: Int?
+    @State private var confirmingSeed = false
+    @Environment(\.webAuthenticationSession) private var session
 
     var body: some View {
         if let album = library.album(id) {
@@ -96,6 +99,9 @@ struct AlbumView: View {
             Section("Contribute") {
                 Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }
                     .disabled(submitting || !album.sides.contains { $0.tracks.contains { $0.musicbrainzRecording != nil } })
+                if album.musicbrainzId == nil {
+                    Button("Add to MusicBrainz", systemImage: "plus.rectangle.on.folder") { confirmingSeed = true }
+                }
             }
         }
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
@@ -114,6 +120,12 @@ struct AlbumView: View {
         } message: {
             Text("\(submitted ?? 0) fingerprints submitted to AcoustID")
         }
+        .alert("Add to MusicBrainz?", isPresented: $confirmingSeed) {
+            Button("Open MusicBrainz") { Task { await addToMusicBrainz() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.")
+        }
     }
 
     private func submit() {
@@ -121,6 +133,23 @@ struct AlbumView: View {
         Task { [id] in
             submitted = await library.detached { try $0.submitFingerprints(album: id) }?.count
             submitting = false
+        }
+    }
+
+    /// MusicBrainz's editor comes back to `rip://musicbrainz?release_mbid=` once the release is added.
+    private func addToMusicBrainz() async {
+        guard let page = library.run({ try servePage(page: library.ripper.musicbrainzSeed(album: id)) }) else { return }
+        let callback: URL
+        do {
+            callback = try await session.authenticate(using: URL(string: page)!, callbackURLScheme: "rip")
+        } catch let error as ASWebAuthenticationSessionError where error.code == .canceledLogin {
+            return
+        } catch {
+            library.error = "\(error)"
+            return
+        }
+        if let mbid = URLComponents(url: callback, resolvingAgainstBaseURL: false)?.queryItems?.first(where: { $0.name == "release_mbid" })?.value {
+            library.change { try $0.setMusicbrainzId(album: id, mbid: mbid) }
         }
     }
 
