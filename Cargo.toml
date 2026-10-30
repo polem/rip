@@ -4,6 +4,8 @@ members = [
     "adapters/acoustid",
     "adapters/capture-cpal",
     "adapters/files",
+    "adapters/discogs",
+    "adapters/musicbrainz",
     "hosts/ffi",
 ]
 resolver = "3"

@@ -1,0 +1,72 @@
+{
+  "count": 10,
+  "offset": 0,
+  "releases": [
+    {
+      "id": "bd3aadde-cd1b-468d-b3e4-ec7ce00abd5e",
+      "score": 100,
+      "title": "Never Gonna Give You Up",
+      "date": "2022-05-20",
+      "country": "GB",
+      "barcode": "",
+      "artist-credit": [
+        {
+          "name": "Rick Astley",
+          "joinphrase": null,
+          "artist": {
+            "id": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+            "name": "Rick Astley"
+          }
+        }
+      ],
+      "label-info": [
+        {
+          "catalog-number": "BMGCAT730CDX2-3",
+          "label": {
+            "id": "82ef9b02-7b42-49fe-a6bc-0d8ba816d72f",
+            "name": "BMG"
+          }
+        }
+      ],
+      "media": [
+        {
+          "format": "CD",
+          "track-count": 7
+        }
+      ]
+    },
+    {
+      "id": "dc919562-19c7-42c8-961c-7ed5520f00bb",
+      "score": 100,
+      "title": "Never Gonna Give You Up",
+      "date": "1987-07-27",
+      "country": "GB",
+      "barcode": "5012394144777",
+      "artist-credit": [
+        {
+          "name": "Rick Astley",
+          "joinphrase": null,
+          "artist": {
+            "id": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+            "name": "Rick Astley"
+          }
+        }
+      ],
+      "label-info": [
+        {
+          "catalog-number": "PB 41447",
+          "label": {
+            "id": "1ca5ed29-e00b-4ea5-b817-0bcca0e04946",
+            "name": "RCA"
+          }
+        }
+      ],
+      "media": [
+        {
+          "format": "7\" Vinyl",
+          "track-count": 2
+        }
+      ]
+    }
+  ]
+}

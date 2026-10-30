@@ -1,0 +1,89 @@
+{
+  "id": "dc919562-19c7-42c8-961c-7ed5520f00bb",
+  "title": "Never Gonna Give You Up",
+  "date": "1987-07-27",
+  "country": "GB",
+  "barcode": "5012394144777",
+  "status": "Official",
+  "cover-art-archive": {
+    "count": 4,
+    "artwork": true,
+    "darkened": false,
+    "front": true,
+    "back": true
+  },
+  "artist-credit": [
+    {
+      "name": "Rick Astley",
+      "joinphrase": "",
+      "artist": {
+        "id": "db92a151-1ac2-438b-bc43-b82e149ddd50",
+        "name": "Rick Astley"
+      }
+    }
+  ],
+  "label-info": [
+    {
+      "catalog-number": "PB 41447",
+      "label": {
+        "id": "1ca5ed29-e00b-4ea5-b817-0bcca0e04946",
+        "name": "RCA"
+      }
+    }
+  ],
+  "relations": [
+    {
+      "type": "discogs",
+      "target-type": "url",
+      "url": {
+        "id": "bedebcba-1620-4017-9ec7-63c497115473",
+        "resource": "https://www.discogs.com/release/249504"
+      }
+    }
+  ],
+  "media": [
+    {
+      "position": 1,
+      "format": "7\" Vinyl",
+      "track-count": 2,
+      "tracks": [
+        {
+          "id": "4bf46e65-a553-3a4a-884d-9c26be33bc56",
+          "number": "A",
+          "position": 1,
+          "title": "Never Gonna Give You Up",
+          "length": 212000,
+          "artist-credit": [
+            {
+              "name": "Rick Astley",
+              "joinphrase": ""
+            }
+          ],
+          "recording": {
+            "id": "8f3471b5-7e6a-48da-86a9-c1c07a0f47ae",
+            "title": "Never Gonna Give You Up",
+            "length": 212946
+          }
+        },
+        {
+          "id": "b4449c74-fbe1-345a-9d96-f468c63f494b",
+          "number": "B",
+          "position": 2,
+          "title": "Never Gonna Give You Up (instrumental)",
+          "length": 210000,
+          "artist-credit": [
+            {
+              "name": "Rick Astley",
+              "joinphrase": ""
+            }
+          ],
+          "recording": {
+            "id": "a45eb41b-5005-41b8-a0c9-17ba56ee3635",
+            "title": "Never Gonna Give You Up (instrumental)",
+            "length": 213000
+          }
+        }
+      ]
+    }
+  ]
+}
