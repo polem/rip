@@ -7,6 +7,9 @@ struct AlbumView: View {
     @State private var exporting = false
     @State private var exported: [Exported]?
     @State private var analysing = false
+    @State private var confirmingSubmission = false
+    @State private var submitting = false
+    @State private var submitted: Int?
 
     var body: some View {
         if let album = library.album(id) {
@@ -90,12 +93,34 @@ struct AlbumView: View {
             } footer: {
                 Text("Into \(Library.folder.appending(path: "Music").path(percentEncoded: false))")
             }
+            Section("Contribute") {
+                Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }
+                    .disabled(submitting || !album.sides.contains { $0.tracks.contains { $0.musicbrainzRecording != nil } })
+            }
         }
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
         .sheet(isPresented: $recording) { RecordView(id: id) }
         .alert("Exported", isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
         } message: {
             Text("\(exported?.count ?? 0) tracks")
+        }
+        .alert("Send fingerprints to AcoustID?", isPresented: $confirmingSubmission) {
+            Button("Send") { submit() }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Each track identified on MusicBrainz is sent as its audio fingerprint, length and MusicBrainz recording id, in the name of your AcoustID account.")
+        }
+        .alert("Sent", isPresented: Binding(get: { submitted != nil }, set: { if !$0 { submitted = nil } })) {
+        } message: {
+            Text("\(submitted ?? 0) fingerprints submitted to AcoustID")
+        }
+    }
+
+    private func submit() {
+        submitting = true
+        Task { [id] in
+            submitted = await library.detached { try $0.submitFingerprints(album: id) }?.count
+            submitting = false
         }
     }
 

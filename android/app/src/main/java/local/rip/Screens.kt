@@ -145,6 +145,9 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
     var exporting by remember { mutableStateOf(false) }
     var exported by remember { mutableStateOf<Int?>(null) }
     var analysing by remember { mutableStateOf(false) }
+    var confirmingSubmission by remember { mutableStateOf(false) }
+    var submitting by remember { mutableStateOf(false) }
+    var submitted by remember { mutableStateOf<Int?>(null) }
     Page(album.title.ifEmpty { "Untitled" }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             library.cover(album)?.let { cover ->
@@ -201,7 +204,39 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
             Spacer(Modifier.height(16.dp))
             Text("Sound", style = MaterialTheme.typography.titleMedium)
             SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
+            Spacer(Modifier.height(16.dp))
+            Text("Contribute", style = MaterialTheme.typography.titleMedium)
+            OutlinedButton(
+                { confirmingSubmission = true },
+                enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
+            ) { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") }
         }
+    }
+    if (confirmingSubmission) {
+        AlertDialog(
+            onDismissRequest = { confirmingSubmission = false },
+            confirmButton = {
+                TextButton({
+                    confirmingSubmission = false
+                    submitting = true
+                    scope.launch {
+                        submitted = library.background { it.submitFingerprints(id) }?.size
+                        submitting = false
+                    }
+                }) { Text("Send") }
+            },
+            dismissButton = { TextButton({ confirmingSubmission = false }) { Text("Cancel") } },
+            title = { Text("Send fingerprints to AcoustID?") },
+            text = { Text("Each track identified on MusicBrainz is sent as its audio fingerprint, length and MusicBrainz recording id, in the name of your AcoustID account.") },
+        )
+    }
+    submitted?.let {
+        AlertDialog(
+            onDismissRequest = { submitted = null },
+            confirmButton = { TextButton({ submitted = null }) { Text("OK") } },
+            title = { Text("Sent") },
+            text = { Text("$it fingerprints submitted to AcoustID") },
+        )
     }
     exported?.let {
         AlertDialog(
