@@ -2,7 +2,7 @@ use std::f32::consts::TAU;
 use std::process::Command;
 
 use fingerprints_acoustid::{AcoustId, fingerprint};
-use rip_core::ports::{FINGERPRINT_RATE, Fingerprints};
+use rip_core::ports::{FINGERPRINT_RATE, Fingerprints, Submission};
 
 /// 40 seconds of chords, two a second, over a little noise: the same samples every run.
 fn chords() -> Vec<i16> {
@@ -56,4 +56,23 @@ fn acoustid_answers_a_lookup() {
     let acoustid = AcoustId::new(std::env::var("ACOUSTID_CLIENT").unwrap());
 
     acoustid.releases(&chords(), 40).unwrap();
+}
+
+#[test]
+#[ignore = "submits a synthetic fingerprint to AcoustID's public database for the user in ACOUSTID_USER"]
+fn acoustid_takes_a_submission_and_reports_on_it() {
+    let acoustid = AcoustId::new(std::env::var("ACOUSTID_CLIENT").unwrap());
+
+    let ids = acoustid
+        .submit(
+            &std::env::var("ACOUSTID_USER").unwrap(),
+            &[Submission {
+                mono: chords(),
+                seconds: 40,
+                musicbrainz_recording: "b1a9c0e9-d987-4042-ae91-78d6a3267d69".to_string(),
+            }],
+        )
+        .unwrap();
+
+    assert_eq!(acoustid.submission_status(&ids).unwrap().len(), 1);
 }

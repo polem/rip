@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
-use rip_core::ports::{Capture, Catalog, Fingerprints, Glitches, Input, Opened, Store, TakeWriter};
+use rip_core::ports::{
+    Capture, Catalog, Fingerprints, Glitches, Input, Opened, Store, Submission, SubmissionStatus,
+    TakeWriter,
+};
 use rip_core::{
     Album, Candidate, Criteria, Export, Level, Release, ReleaseTrack, Ripper, Side, Source, Track,
 };
@@ -123,6 +126,14 @@ impl Fingerprints for Ear {
     fn releases(&self, mono: &[i16], seconds: u32) -> Result<Vec<Candidate>> {
         *self.0.lock().unwrap() = Some((mono.to_vec(), seconds));
         Ok(Vec::new())
+    }
+
+    fn submit(&self, _: &str, _: &[Submission]) -> Result<Vec<u64>> {
+        unimplemented!()
+    }
+
+    fn submission_status(&self, _: &[u64]) -> Result<Vec<SubmissionStatus>> {
+        unimplemented!()
     }
 }
 

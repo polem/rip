@@ -1,20 +1,25 @@
-//! The `Fingerprints` port on AcoustID: Chromaprint fingerprints looked up against MusicBrainz releases.
+//! The `Fingerprints` port on AcoustID: Chromaprint fingerprints looked up against MusicBrainz releases, and
+//! submitted for the recordings they were identified with.
 
 use std::collections::HashSet;
 use std::sync::Mutex;
 use std::thread::sleep;
 use std::time::{Duration, Instant};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rip_core::ports::{FINGERPRINT_RATE, Fingerprints};
+use rip_core::ports::{FINGERPRINT_RATE, Fingerprints, Submission, SubmissionStatus};
 use rip_core::{Candidate, Source};
 use rusty_chromaprint::{Configuration, FingerprintCompressor, Fingerprinter};
 use serde_json::Value;
 use ureq::Agent;
 
 const LOOKUP: &str = "https://api.acoustid.org/v2/lookup";
+const SUBMIT: &str = "https://api.acoustid.org/v2/submit";
+const SUBMISSION_STATUS: &str = "https://api.acoustid.org/v2/submission_status";
+/// Fingerprints AcoustID takes in one submission.
+const BATCH: usize = 10;
 /// AcoustID asks for no more than 3 requests a second.
 const INTERVAL: Duration = Duration::from_millis(334);
 const MIN_SCORE: f64 = 0.5;
@@ -36,23 +41,106 @@ impl AcoustId {
             next: Mutex::new(Instant::now()),
         }
     }
+
+    fn post(&self, url: &str, form: &[(String, String)]) -> Result<Value> {
+        let mut next = self.next.lock().unwrap();
+        sleep(next.saturating_duration_since(Instant::now()));
+        let response =
+            (self.agent.post(url)).send_form(form.iter().map(|(k, v)| (k.as_str(), v.as_str())));
+        *next = Instant::now() + INTERVAL;
+        ok(response?.body_mut().read_json()?)
+    }
 }
 
 impl Fingerprints for AcoustId {
     fn releases(&self, mono: &[i16], seconds: u32) -> Result<Vec<Candidate>> {
-        let fingerprint = fingerprint(mono);
-        let mut next = self.next.lock().unwrap();
-        sleep(next.saturating_duration_since(Instant::now()));
-        let response = self.agent.post(LOOKUP).send_form([
+        let form = [
             ("client", self.client_key.as_str()),
             ("duration", &seconds.to_string()),
-            ("fingerprint", &fingerprint),
+            ("fingerprint", &fingerprint(mono)),
             ("meta", "recordings releases tracks compress"),
             ("format", "json"),
-        ]);
-        *next = Instant::now() + INTERVAL;
-        candidates(&response?.body_mut().read_json()?)
+        ]
+        .map(|(k, v)| (k.to_string(), v.to_string()));
+        Ok(candidates(&self.post(LOOKUP, &form)?))
     }
+
+    fn submit(&self, user: &str, submissions: &[Submission]) -> Result<Vec<u64>> {
+        let mut ids = Vec::new();
+        for batch in submissions.chunks(BATCH) {
+            let fingerprinted: Vec<_> = (batch.iter())
+                .map(|s| {
+                    (
+                        fingerprint(&s.mono),
+                        s.seconds,
+                        s.musicbrainz_recording.as_str(),
+                    )
+                })
+                .collect();
+            let form = submit_form(&self.client_key, user, &fingerprinted);
+            ids.extend(submission_ids(&self.post(SUBMIT, &form)?)?);
+        }
+        Ok(ids)
+    }
+
+    fn submission_status(&self, ids: &[u64]) -> Result<Vec<SubmissionStatus>> {
+        let mut form = vec![
+            ("client".to_string(), self.client_key.clone()),
+            ("format".to_string(), "json".to_string()),
+        ];
+        form.extend(ids.iter().map(|id| ("id".to_string(), id.to_string())));
+        statuses(&self.post(SUBMISSION_STATUS, &form)?)
+    }
+}
+
+/// `fingerprints` as `(fingerprint, seconds, MusicBrainz recording)`, at most `BATCH`.
+fn submit_form(
+    client: &str,
+    user: &str,
+    fingerprints: &[(String, u32, &str)],
+) -> Vec<(String, String)> {
+    let mut form = vec![
+        ("client".to_string(), client.to_string()),
+        ("user".to_string(), user.to_string()),
+        ("format".to_string(), "json".to_string()),
+    ];
+    for (n, (fingerprint, seconds, recording)) in fingerprints.iter().enumerate() {
+        form.push((format!("duration.{n}"), seconds.to_string()));
+        form.push((format!("fingerprint.{n}"), fingerprint.clone()));
+        form.push((format!("mbid.{n}"), recording.to_string()));
+    }
+    form
+}
+
+fn ok(response: Value) -> Result<Value> {
+    if response["status"] != "ok" {
+        bail!("AcoustID: {}", text(&response["error"]["message"]));
+    }
+    Ok(response)
+}
+
+fn submission_ids(response: &Value) -> Result<Vec<u64>> {
+    list(&response["submissions"])
+        .map(|s| {
+            s["id"]
+                .as_u64()
+                .context("AcoustID: a submission without an id")
+        })
+        .collect()
+}
+
+fn statuses(response: &Value) -> Result<Vec<SubmissionStatus>> {
+    list(&response["submissions"])
+        .map(|s| {
+            Ok(SubmissionStatus {
+                id: s["id"]
+                    .as_u64()
+                    .context("AcoustID: a submission without an id")?,
+                status: text(&s["status"]),
+                acoustid: s["result"]["id"].as_str().map(str::to_string),
+            })
+        })
+        .collect()
 }
 
 /// Chromaprint's compressed fingerprint of `mono` at `FINGERPRINT_RATE`, as `fpcalc` prints it.
@@ -67,10 +155,7 @@ pub fn fingerprint(mono: &[i16]) -> String {
     URL_SAFE_NO_PAD.encode(FingerprintCompressor::from(&config).compress(printer.fingerprint()))
 }
 
-fn candidates(response: &Value) -> Result<Vec<Candidate>> {
-    if response["status"] != "ok" {
-        bail!("AcoustID: {}", text(&response["error"]["message"]));
-    }
+fn candidates(response: &Value) -> Vec<Candidate> {
     let mut results: Vec<&Value> = list(&response["results"])
         .filter(|r| r["score"].as_f64() >= Some(MIN_SCORE))
         .collect();
@@ -81,13 +166,13 @@ fn candidates(response: &Value) -> Result<Vec<Candidate>> {
             .unwrap()
     });
     let mut seen = HashSet::new();
-    Ok(results
+    results
         .into_iter()
         .flat_map(|r| list(&r["recordings"]))
         .flat_map(|recording| list(&recording["releases"]).map(move |release| (recording, release)))
         .filter(|(_, release)| seen.insert(release["id"].clone()))
         .map(|(recording, release)| candidate(recording, release))
-        .collect())
+        .collect()
 }
 
 fn candidate(recording: &Value, release: &Value) -> Candidate {
@@ -159,7 +244,7 @@ mod tests {
     fn releases_of_the_best_matches_come_first_once_each_and_weak_matches_are_dropped() {
         let response = serde_json::from_str(include_str!("../tests/lookup.json")).unwrap();
 
-        let candidates = candidates(&response).unwrap();
+        let candidates = candidates(&response);
 
         assert_eq!(
             candidates,
@@ -199,8 +284,71 @@ mod tests {
             "error": {"code": 4, "message": "invalid API key"}
         });
 
-        let error = candidates(&response).unwrap_err();
+        let error = ok(response).unwrap_err();
 
         assert!(error.to_string().contains("invalid API key"));
+    }
+
+    #[test]
+    fn a_submission_numbers_each_fingerprint_with_its_duration_and_recording() {
+        let form = submit_form(
+            "client-key",
+            "user-key",
+            &[
+                (
+                    "AQAAA".to_string(),
+                    245,
+                    "b1a9c0e9-d987-4042-ae91-78d6a3267d69",
+                ),
+                (
+                    "AQAAB".to_string(),
+                    312,
+                    "6e4f2c34-6c02-4b86-a6b2-c4c3d0e0b5f1",
+                ),
+            ],
+        );
+
+        assert_eq!(
+            form,
+            [
+                ("client", "client-key"),
+                ("user", "user-key"),
+                ("format", "json"),
+                ("duration.0", "245"),
+                ("fingerprint.0", "AQAAA"),
+                ("mbid.0", "b1a9c0e9-d987-4042-ae91-78d6a3267d69"),
+                ("duration.1", "312"),
+                ("fingerprint.1", "AQAAB"),
+                ("mbid.1", "6e4f2c34-6c02-4b86-a6b2-c4c3d0e0b5f1"),
+            ]
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+        );
+    }
+
+    #[test]
+    fn an_imported_submission_carries_its_acoustid_and_a_pending_one_none() {
+        let response = serde_json::json!({
+            "status": "ok",
+            "submissions": [
+                {"id": 123456789, "status": "imported", "result": {"id": "9ff43b6a-4f16-427c-93c2-92307ca505e0"}},
+                {"id": 123456790, "status": "pending"}
+            ]
+        });
+
+        assert_eq!(
+            statuses(&response).unwrap(),
+            vec![
+                SubmissionStatus {
+                    id: 123456789,
+                    status: "imported".to_string(),
+                    acoustid: Some("9ff43b6a-4f16-427c-93c2-92307ca505e0".to_string()),
+                },
+                SubmissionStatus {
+                    id: 123456790,
+                    status: "pending".to_string(),
+                    acoustid: None,
+                },
+            ]
+        );
     }
 }
