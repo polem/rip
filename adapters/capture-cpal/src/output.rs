@@ -16,12 +16,12 @@ impl Playback for Cpal {
         frames: Consumer<[f32; 2]>,
         played: Arc<AtomicU64>,
     ) -> Result<Opened> {
-        on_own_thread(move || open_stream(rate, frames, played))
+        on_own_thread(move || open_stream(rate, frames, played), |_| {})
     }
 }
 
 /// Stereo when there is, at `rate` when the device plays it, else at its default.
-fn output_config(device: &cpal::Device, rate: u32) -> Result<StreamConfig> {
+pub(crate) fn output_config(device: &cpal::Device, rate: u32) -> Result<StreamConfig> {
     let at_rate = (device.supported_output_configs()?)
         // AAudio converts floats for any device, as it does for inputs.
         .filter(|r| r.sample_format() == SampleFormat::F32 || cfg!(target_os = "android"))
@@ -48,15 +48,8 @@ fn open_stream(
             let chunk = frames.read_chunk(count).unwrap();
             let (first, second) = chunk.as_slices();
             let mut out = data.chunks_exact_mut(channels);
-            for (out, &[left, right]) in out.by_ref().zip(first.iter().chain(second)) {
-                match out {
-                    [mono] => *mono = (left + right) / 2.0,
-                    [l, r, rest @ ..] => {
-                        (*l, *r) = (left, right);
-                        rest.fill(0.0);
-                    }
-                    [] => {}
-                }
+            for (out, &frame) in out.by_ref().zip(first.iter().chain(second)) {
+                put(out, frame);
             }
             chunk.commit_all();
             out.flatten().for_each(|s| *s = 0.0);
@@ -68,4 +61,16 @@ fn open_stream(
     )?;
     stream.play()?;
     Ok((stream, rate))
+}
+
+/// A stereo frame into an output frame of any channels.
+pub(crate) fn put(out: &mut [f32], [left, right]: [f32; 2]) {
+    match out {
+        [mono] => *mono = (left + right) / 2.0,
+        [l, r, rest @ ..] => {
+            (*l, *r) = (left, right);
+            rest.fill(0.0);
+        }
+        [] => {}
+    }
 }

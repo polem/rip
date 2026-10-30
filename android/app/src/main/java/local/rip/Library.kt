@@ -2,6 +2,7 @@ package local.rip
 
 import android.content.ContentValues
 import android.content.Context
+import android.content.Intent
 import android.net.Uri
 import android.os.Environment
 import android.provider.MediaStore
@@ -9,6 +10,7 @@ import android.text.format.DateUtils
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
@@ -42,6 +44,17 @@ class Library(private val context: Context) {
         private set
     var searchMusicBrainz by mutableStateOf(settings.getBoolean(SEARCH_MUSICBRAINZ, true))
         private set
+    /** Plays the input in the headphones while recording. */
+    var listen by mutableStateOf(settings.getBoolean(LISTEN, false))
+        private set
+    /** Seconds of silence after music that end a recording, 0 for never. */
+    var stopAfterSilence by mutableStateOf(settings.getInt(STOP_AFTER_SILENCE, 20))
+        private set
+    /** The folder the user chose for exports, else MediaStore's Music/Rip. */
+    var exports by mutableStateOf(settings.getString(EXPORTS, null)?.let(Uri::parse))
+        private set
+    /** What to tell the user once a screen closed by itself. */
+    var notice by mutableStateOf<String?>(null)
 
     /** Discogs searches only as a signed-in user. */
     val sources get() = listOfNotNull(Source.DISCOGS.takeIf { searchDiscogs && discogsConnected }, Source.MUSIC_BRAINZ.takeIf { searchMusicBrainz })
@@ -57,7 +70,33 @@ class Library(private val context: Context) {
         acoustidKey = secrets.read(ACOUSTID)
         ripper.setAcoustidKey(acoustidKey)
         ripper.setSources(sources)
+        ripper.setMonitor(listen)
+        ripper.setStopAfterSilence(stopAfterSilence.toUInt())
     }
+
+    fun listenWhileRecording(on: Boolean) {
+        settings.edit().putBoolean(LISTEN, on).apply()
+        listen = on
+        ripper.setMonitor(on)
+    }
+
+    fun stopOnSilenceAfter(seconds: Int) {
+        settings.edit().putInt(STOP_AFTER_SILENCE, seconds).apply()
+        stopAfterSilence = seconds
+        ripper.setStopAfterSilence(seconds.toUInt())
+    }
+
+    /** Exports into the tree `uri`, kept allowed across restarts, or into Music/Rip when `null`. */
+    fun chooseExports(uri: Uri?) {
+        val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+        exports?.let { context.contentResolver.releasePersistableUriPermission(it, flags) }
+        uri?.let { context.contentResolver.takePersistableUriPermission(it, flags) }
+        settings.edit().putString(EXPORTS, uri?.toString()).apply()
+        exports = uri
+    }
+
+    /** Where exports go, as the user knows it. */
+    val exportsName get() = exports?.let { DocumentFile.fromTreeUri(context, it)?.name } ?: "Music/Rip"
 
     fun album(id: String) = albums.firstOrNull { it.id == id }
 
@@ -152,15 +191,28 @@ class Library(private val context: Context) {
     }
 
     /**
-     * Encodes the album's tracks, then files them into the shared Music folder under `Rip/`, where other apps
-     * find them: the app's own files are out of their reach. Blocks: call it off the main thread.
+     * Encodes the album's tracks, then files them into the folder the user chose, else into the shared Music folder
+     * under `Rip/`, where other apps find them: the app's own files are out of their reach. Blocks: call it off the
+     * main thread.
      */
     fun export(id: String): Int {
         val resolver = context.contentResolver
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val exported = ripper.export(id)
+        val tree = exports?.let { DocumentFile.fromTreeUri(context, it) }
         for (track in exported) {
             val file = File(music, "${track.folder}/${track.name}")
+            if (tree != null) {
+                val folder = track.folder.split("/").fold(tree) { parent, name ->
+                    parent.findFile(name) ?: parent.createDirectory(name) ?: error("Could not create $name")
+                }
+                // An export done again replaces the tracks filed before. Untyped, the name is kept as it is.
+                folder.findFile(file.name)?.delete()
+                val document = folder.createFile("application/octet-stream", file.name) ?: error("Could not create ${file.name}")
+                resolver.openOutputStream(document.uri)!!.use { out -> file.inputStream().use { it.copyTo(out) } }
+                file.delete()
+                continue
+            }
             val folder = "${Environment.DIRECTORY_MUSIC}/Rip/${track.folder}/"
             // An export done again replaces the tracks this app filed before.
             resolver.delete(
@@ -185,6 +237,9 @@ private const val DISCOGS = "discogs"
 private const val ACOUSTID = "acoustid"
 private const val SEARCH_DISCOGS = "searchDiscogs"
 private const val SEARCH_MUSICBRAINZ = "searchMusicBrainz"
+private const val LISTEN = "listen"
+private const val STOP_AFTER_SILENCE = "stopAfterSilence"
+private const val EXPORTS = "exports"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())
 

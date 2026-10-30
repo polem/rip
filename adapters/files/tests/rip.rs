@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
 use rip_core::ports::{Capture, Glitches, Input, Opened};
@@ -22,6 +22,7 @@ impl Capture for Turntable {
         _: Option<&str>,
         _: usize,
         mut frames: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
         glitches: Arc<Glitches>,
     ) -> Result<Opened> {
         let groove = |i: usize| if i.is_multiple_of(2) { 0.001 } else { -0.001 };

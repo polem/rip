@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use anyhow::{Result, bail};
@@ -24,6 +25,7 @@ impl Capture for NoCapture {
         _: Option<&str>,
         _: usize,
         _: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
         _: Arc<Glitches>,
     ) -> Result<Opened> {
         unreachable!()

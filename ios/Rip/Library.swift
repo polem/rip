@@ -3,7 +3,11 @@ import Observation
 
 /// The albums, kept in step with the ripper's: every change is saved at once.
 @MainActor @Observable final class Library {
-    let ripper: Ripper
+    private(set) var ripper: Ripper
+    /// Where albums and their takes are kept.
+    private(set) var recordings: URL
+    /// Where tracks are exported.
+    private(set) var exports: URL
     private(set) var albums: [Album] = []
     private(set) var discogsConnected = false
     private(set) var acoustidKey: String?
@@ -19,10 +23,26 @@ import Observation
             ripper.setSources(sources: sources)
         }
     }
+    /// Plays the input in the headphones while recording.
+    var listen = UserDefaults.standard.bool(forKey: "listen") {
+        didSet {
+            UserDefaults.standard.set(listen, forKey: "listen")
+            ripper.setMonitor(on: listen)
+        }
+    }
+    /// Seconds of silence after music that end a recording, 0 for never.
+    var stopAfterSilence = UserDefaults.standard.object(forKey: "stopAfterSilence") as? Int ?? 20 {
+        didSet {
+            UserDefaults.standard.set(stopAfterSilence, forKey: "stopAfterSilence")
+            ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
+        }
+    }
     var error: String?
+    /// What to tell the user once a screen closed by itself.
+    var notice: String?
 
     /// On a Mac, `~/Music/Rip`; on iOS, the app's Documents, which the Files app shows.
-    static let folder: URL = {
+    nonisolated static let folder: URL = {
         #if os(macOS)
         URL.musicDirectory.appending(path: "Rip")
         #else
@@ -30,19 +50,76 @@ import Observation
         #endif
     }()
 
-    private static let takes = folder.appending(path: "Takes")
+    /// A folder the user may choose instead of the app's own, kept as a bookmark.
+    enum Folder: String {
+        case recordings, exports
+
+        var standard: URL { Library.folder.appending(path: self == .recordings ? "Takes" : "Music") }
+    }
 
     init() {
-        ripper = try! Ripper(library: Self.takes.path(), music: Self.folder.appending(path: "Music").path(), encoder: AudioToolboxEncoder())
+        let (recordings, exports) = (Self.resolve(.recordings), Self.resolve(.exports))
+        (self.recordings, self.exports) = (recordings, exports)
+        ripper = try! Self.ripper(recordings, exports)
+        acoustidKey = Keychain.read("acoustid")
+        configure()
+        Task { albums = await detached { try $0.albums() } ?? [] }
+    }
+
+    private static func ripper(_ recordings: URL, _ exports: URL) throws -> Ripper {
+        try Ripper(library: recordings.path(percentEncoded: false), music: exports.path(percentEncoded: false), encoder: AudioToolboxEncoder())
+    }
+
+    /// Hands the ripper the user's accounts and settings.
+    private func configure() {
         if let saved = Keychain.read("discogs")?.split(separator: "\n").map(String.init), saved.count == 2 {
             ripper.setDiscogsToken(token: saved[0], secret: saved[1])
             discogsConnected = true
         }
-        acoustidKey = Keychain.read("acoustid")
         ripper.setAcoustidKey(key: acoustidKey)
         ripper.setSources(sources: sources)
+        ripper.setMonitor(on: listen)
+        ripper.setStopAfterSilence(seconds: UInt32(stopAfterSilence))
+    }
+
+    func isChosen(_ folder: Folder) -> Bool { UserDefaults.standard.data(forKey: folder.rawValue) != nil }
+
+    /// Keeps `folder` in `url`, the app's own when `nil`: albums recorded before stay where they were.
+    func choose(_ url: URL?, for folder: Folder) throws {
+        if let url {
+            let accessing = url.startAccessingSecurityScopedResource()
+            defer { if accessing { url.stopAccessingSecurityScopedResource() } }
+            let bookmark = try url.bookmarkData(options: Self.bookmarkCreation, includingResourceValuesForKeys: nil, relativeTo: nil)
+            UserDefaults.standard.set(bookmark, forKey: folder.rawValue)
+        } else {
+            UserDefaults.standard.removeObject(forKey: folder.rawValue)
+        }
+        let previous = [recordings, exports]
+        recordings = Self.resolve(.recordings)
+        exports = Self.resolve(.exports)
+        previous.forEach { $0.stopAccessingSecurityScopedResource() }
+        ripper = try Self.ripper(recordings, exports)
+        configure()
         Task { albums = await detached { try $0.albums() } ?? [] }
     }
+
+    /// The folder the user chose, accessed until it is changed, else the app's own: so too when it is gone.
+    private static func resolve(_ folder: Folder) -> URL {
+        var stale = false
+        guard let bookmark = UserDefaults.standard.data(forKey: folder.rawValue),
+              let url = try? URL(resolvingBookmarkData: bookmark, options: bookmarkResolution, bookmarkDataIsStale: &stale)
+        else { return folder.standard }
+        _ = url.startAccessingSecurityScopedResource()
+        return url
+    }
+
+    #if os(macOS)
+    private static let bookmarkCreation: URL.BookmarkCreationOptions = .withSecurityScope
+    private static let bookmarkResolution: URL.BookmarkResolutionOptions = .withSecurityScope
+    #else
+    private static let bookmarkCreation: URL.BookmarkCreationOptions = .minimalBookmark
+    private static let bookmarkResolution: URL.BookmarkResolutionOptions = []
+    #endif
 
     func album(_ id: String) -> Album? { albums.first { $0.id == id } }
 
@@ -52,7 +129,7 @@ import Observation
     }
 
     func cover(_ album: Album) -> URL? {
-        album.cover.map { Self.takes.appending(path: album.id).appending(path: $0) }
+        album.cover.map { recordings.appending(path: album.id).appending(path: $0) }
     }
 
     func setDiscogsToken(_ token: DiscogsToken?) throws {

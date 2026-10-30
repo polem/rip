@@ -1,4 +1,4 @@
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ impl Capture for NoCapture {
         _: Option<&str>,
         _: usize,
         _: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
         _: Arc<Glitches>,
     ) -> Result<Opened> {
         unreachable!()

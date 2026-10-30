@@ -38,13 +38,15 @@ struct MicrophoneDenied: LocalizedError {
         #endif
     }
 
-    /// Readies `input` and returns the id cpal opens it by, none for the system's default.
-    static func prepare(_ input: String?) async throws -> String? {
+    /// Readies `input`, and the output to `listen` to it on, and returns the id cpal opens it by, none for the
+    /// system's default.
+    static func prepare(_ input: String?, listen: Bool) async throws -> String? {
         guard await AVAudioApplication.requestRecordPermission() else { throw MicrophoneDenied() }
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
-        // Measurement: no gain control nor voice processing on the record.
-        try session.setCategory(.record, mode: .measurement)
+        // Measurement: no gain control nor voice processing on the record. Listening, no Bluetooth nor speaker: only
+        // wired or USB headphones hear it soon enough.
+        try session.setCategory(listen ? .playAndRecord : .record, mode: .measurement)
         // None clears the interface `channels` may have preferred.
         try session.setPreferredInput(session.availableInputs?.first { $0.uid == input })
         try session.setPreferredSampleRate(96_000)

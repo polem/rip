@@ -1,5 +1,7 @@
 package local.rip
 
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.material3.Button
 import androidx.compose.material3.MaterialTheme
@@ -11,6 +13,7 @@ import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -29,7 +32,27 @@ fun SettingsScreen(library: Library) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     var connecting by remember { mutableStateOf(false) }
+    val exportsTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        uri?.let { library.run { library.chooseExports(it) } }
+    }
     Page("Settings") {
+        Text("Recording", style = MaterialTheme.typography.titleMedium)
+        Text("Once music was heard, a recording ends by itself after this long below −50 dB. The silence stays out of the last track.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            val seconds = library.stopAfterSilence
+            Text(if (seconds == 0) "Never stop on silence" else "Stop after $seconds s of silence", Modifier.weight(1f))
+            TextButton({ library.stopOnSilenceAfter(maxOf(0, seconds - 5)) }, enabled = seconds > 0) { Text("−") }
+            TextButton({ library.stopOnSilenceAfter(minOf(120, seconds + 5)) }, enabled = seconds < 120) { Text("+") }
+        }
+        Spacer(Modifier.height(24.dp))
+        Text("Storage", style = MaterialTheme.typography.titleMedium)
+        Text("Recordings stay in the app's own storage. Exported tracks are copied into this folder, else into Music/Rip.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Exports folder: ${library.exportsName}", Modifier.weight(1f))
+            if (library.exports != null) TextButton({ library.run { library.chooseExports(null) } }) { Text("Default") }
+            TextButton({ exportsTree.launch(null) }) { Text("Choose") }
+        }
+        Spacer(Modifier.height(24.dp))
         Text("Search", style = MaterialTheme.typography.titleMedium)
         Text("Searched after reading photos, and for suggestions while typing. Discogs once connected.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {

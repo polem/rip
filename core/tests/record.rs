@@ -1,3 +1,4 @@
+use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -23,6 +24,7 @@ impl Capture for Interface {
         _: Option<&str>,
         pair: usize,
         mut producer: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
         _: Arc<Glitches>,
     ) -> Result<Opened> {
         let frames = self.frames.clone();
@@ -119,8 +121,9 @@ impl Store for Memory {
     }
 }
 
-/// Records `frames` from the pair `pair`: the status once they are all written, and the take.
-fn record(frames: Vec<[f32; 6]>, pair: usize) -> (Status, Vec<[f32; 2]>) {
+/// Records `frames` from the pair `pair`: the status once they are all written or the recording stopped by itself,
+/// the album, and the take.
+fn record(frames: Vec<[f32; 6]>, pair: usize) -> (Status, Album, Vec<[f32; 2]>) {
     let count = frames.len() as u64;
     let store = Arc::new(Memory::default());
     let ripper = Ripper::new(
@@ -133,26 +136,42 @@ fn record(frames: Vec<[f32; 6]>, pair: usize) -> (Status, Vec<[f32; 2]>) {
     ripper.start("1", None, pair).unwrap();
     let status = loop {
         let status = ripper.status();
-        if status.frames == count {
+        if status.frames == count || !status.recording {
             break status;
         }
         std::thread::yield_now();
     };
-    ripper.stop().unwrap();
+    let album = ripper.stop().unwrap();
     let take = store.take.lock().unwrap().clone();
-    (status, take)
+    (status, album, take)
+}
+
+/// `seconds` of a level held at `level`.
+fn held(seconds: f32, level: f32) -> Vec<[f32; 6]> {
+    vec![[level; 6]; (seconds * RATE as f32) as usize]
+}
+
+/// `seconds` of a groove's noise at −60 dBFS, a click every turn at 33 rpm.
+fn groove(seconds: f32) -> Vec<[f32; 6]> {
+    (0..(seconds * RATE as f32) as usize)
+        .map(|i| match i % 1800 {
+            900 => [0.5; 6],
+            i if i % 2 == 0 => [0.001; 6],
+            _ => [-0.001; 6],
+        })
+        .collect()
 }
 
 #[test]
 fn a_recording_takes_the_channels_of_its_pair() {
-    let (_, take) = record(vec![[0.0, 0.1, 0.2, 0.3, 0.4, 0.5]; 100], 2);
+    let (_, _, take) = record(vec![[0.0, 0.1, 0.2, 0.3, 0.4, 0.5]; 100], 2);
 
     assert_eq!(take, vec![[0.4, 0.5]; 100]);
 }
 
 #[test]
 fn ten_seconds_below_minus_40_dbfs_are_reported_quiet() {
-    let (status, _) = record(vec![[0.009; 6]; 10 * RATE as usize], 0);
+    let (status, _, _) = record(vec![[0.009; 6]; 10 * RATE as usize], 0);
 
     assert!(status.quiet);
 }
@@ -162,7 +181,36 @@ fn a_peak_above_minus_40_dbfs_in_the_last_ten_seconds_is_not_quiet() {
     let mut frames = vec![[0.009; 6]; 10 * RATE as usize];
     frames[500] = [0.5; 6];
 
-    let (status, _) = record(frames, 0);
+    let (status, _, _) = record(frames, 0);
 
     assert!(!status.quiet);
+}
+
+#[test]
+fn a_recording_stops_by_itself_after_twenty_seconds_of_silence_once_music_was_heard() {
+    let frames = [held(40.0, 0.5), groove(30.0), held(10.0, 0.5)].concat();
+
+    let (status, _, take) = record(frames, 0);
+
+    assert!(status.stopped_on_silence);
+    assert!((60 * RATE..61 * RATE).contains(&(take.len() as u32)));
+}
+
+#[test]
+fn the_silence_before_the_needle_drops_never_stops_a_recording() {
+    let frames = [groove(30.0), held(0.3, 0.5), groove(30.0), held(40.0, 0.5)].concat();
+
+    let (status, _, take) = record(frames, 0);
+
+    assert!(!status.stopped_on_silence);
+    assert_eq!(take.len(), 100_300);
+}
+
+#[test]
+fn the_last_track_of_a_recording_stopped_on_silence_ends_half_a_second_after_the_music() {
+    let frames = [held(40.0, 0.5), groove(30.0)].concat();
+
+    let (_, album, _) = record(frames, 0);
+
+    assert_eq!(album.sides[0].tracks.last().unwrap().end, 40_500);
 }

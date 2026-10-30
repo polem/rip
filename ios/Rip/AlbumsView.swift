@@ -38,5 +38,6 @@ struct AlbumsView: View {
         } message: {
             Text(library.error ?? "")
         }
+        .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {}
     }
 }

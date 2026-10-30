@@ -35,6 +35,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -101,6 +102,13 @@ fun Screens(library: Library) {
             onDismissRequest = { library.error = null },
             confirmButton = { TextButton({ library.error = null }) { Text("OK") } },
             title = { Text("Error") },
+            text = { Text(it) },
+        )
+    }
+    library.notice?.let {
+        AlertDialog(
+            onDismissRequest = { library.notice = null },
+            confirmButton = { TextButton({ library.notice = null }) { Text("OK") } },
             text = { Text(it) },
         )
     }
@@ -250,7 +258,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
             onDismissRequest = { exported = null },
             confirmButton = { TextButton({ exported = null }) { Text("OK") } },
             title = { Text("Exported") },
-            text = { Text("$it tracks into Music/Rip") },
+            text = { Text("$it tracks into ${library.exportsName}") },
         )
     }
 }
@@ -290,12 +298,13 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
     }
 
-    fun stop() {
+    fun stop(onSilence: Boolean = false) {
         recording = false
         busy = true
         scope.launch {
             library.changeInBackground { it.stop() }
             RecordingService.stop(context)
+            if (onSilence) library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
             done()
         }
     }
@@ -311,7 +320,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         while (recording) {
             val s = library.ripper.status()
             status = s
-            if (!s.recording) stop()
+            if (!s.recording) stop(s.stoppedOnSilence)
             delay(50)
         }
     }
@@ -345,6 +354,11 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Meter("L", status?.leftDb ?: -90f)
         Meter("R", status?.rightDb ?: -90f)
         Text("Keep the loudest passages under −1 dB.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text("Listen", Modifier.weight(1f))
+            Switch(library.listen, library::listenWhileRecording)
+        }
+        Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         status?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
             if (it.dropped > 0u || it.errors > 0u) {

@@ -91,3 +91,38 @@ pub fn overview(levels: &[Level], buckets: usize) -> Vec<f32> {
         })
         .collect()
 }
+
+/// Below it a level is silence: a lead-out groove's noise, never music. Fixed, as the side's own threshold needs
+/// the whole side: a noisy pressing or a faint input then keeps recording rather than stopping short.
+const SILENCE_DB: f32 = -50.0;
+
+/// How long a recording has been silent since music was heard: a second of it, so that a needle drop is not.
+#[derive(Default)]
+pub struct Silence {
+    /// The last five levels' RMS: their median ignores a click, as a lead-out groove makes every turn.
+    recent: [f32; 5],
+    pushed: usize,
+    heard: u32,
+    silent: u32,
+}
+
+impl Silence {
+    /// The levels silent in a row up to `level`: none until music was heard.
+    pub fn push(&mut self, level: Level) -> u32 {
+        self.recent[self.pushed % 5] = level.rms;
+        self.pushed += 1;
+        let mut sorted = self.recent;
+        sorted.sort_by(f32::total_cmp);
+        if 20.0 * sorted[2].max(1e-9).log10() < SILENCE_DB {
+            self.silent += 1;
+        } else {
+            self.heard += 1;
+            self.silent = 0;
+        }
+        if self.heard >= LEVELS_PER_SECOND {
+            self.silent
+        } else {
+            0
+        }
+    }
+}

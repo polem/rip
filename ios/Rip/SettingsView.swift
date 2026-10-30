@@ -1,15 +1,38 @@
 import AuthenticationServices
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(Library.self) private var library
     @Environment(\.webAuthenticationSession) private var session
     @State private var connecting = false
     @State private var acoustidKey = ""
+    @State private var choosing: Library.Folder?
+    @State private var importing = false
 
     var body: some View {
         @Bindable var library = library
         Form {
+            Section {
+                Stepper(library.stopAfterSilence == 0 ? "Never stop on silence" : "Stop after \(library.stopAfterSilence) s of silence",
+                        value: $library.stopAfterSilence, in: 0...120, step: 5)
+            } header: {
+                Text("Recording")
+            } footer: {
+                Text("Once music was heard, a recording ends by itself after this long below −50 dB. The silence stays out of the last track.")
+            }
+            Section {
+                folder("Recordings folder", .recordings)
+                folder("Exports folder", .exports)
+            } header: {
+                Text("Storage")
+            } footer: {
+                #if os(macOS)
+                Text("By default in ~/Music/Rip. Albums recorded before a change stay in the folder they were recorded into.")
+                #else
+                Text("By default in Files › On My iPhone › Rip. Albums recorded before a change stay in the folder they were recorded into.")
+                #endif
+            }
             Section {
                 Toggle("Search Discogs", isOn: $library.searchDiscogs)
                     .disabled(!library.discogsConnected)
@@ -43,6 +66,24 @@ struct SettingsView: View {
         }
         .navigationTitle("Settings")
         .onAppear { acoustidKey = library.acoustidKey ?? "" }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.folder]) { result in
+            guard let folder = choosing else { return }
+            library.run { try library.choose(try result.get(), for: folder) }
+        }
+    }
+
+    private func folder(_ title: String, _ folder: Library.Folder) -> some View {
+        LabeledContent(title) {
+            Button((folder == .recordings ? library.recordings : library.exports).lastPathComponent) {
+                choosing = folder
+                importing = true
+            }
+            if library.isChosen(folder) {
+                Button("Default") { library.run { try library.choose(nil, for: folder) } }
+            }
+        }
+        // Each button its own target: in a form row, a tap would trigger them all.
+        .buttonStyle(.borderless)
     }
 
     private func saveAcoustidKey() {
