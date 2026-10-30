@@ -17,6 +17,8 @@ pub struct Album {
     pub country: String,
     /// Discs in the set, `DISCTOTAL`: sides A and B are disc 1, C and D disc 2.
     pub discs: u32,
+    /// The discs' diameter: `7"`, `10"`, `12"`; empty when unknown.
+    pub size: String,
     pub discogs_id: Option<String>,
     pub musicbrainz_id: Option<String>,
     /// The cover's file in the album's folder.

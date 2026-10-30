@@ -50,6 +50,8 @@ pub struct Release {
     pub country: String,
     /// Discs in the set: two for a double album.
     pub discs: u32,
+    /// The discs' diameter as printed: `7"`, `10"`, `12"`; empty when unknown.
+    pub size: String,
     pub tracks: Vec<ReleaseTrack>,
     pub cover: Option<String>,
     /// The other catalogue's id, when one links to the other.

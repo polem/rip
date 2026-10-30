@@ -270,6 +270,8 @@ struct Identifier {
 struct Format {
     name: String,
     qty: String,
+    #[serde(default)]
+    descriptions: Vec<String>,
 }
 
 #[derive(Deserialize)]
@@ -300,6 +302,12 @@ pub fn release_from_json(json: &str) -> Result<Release> {
         .filter(|f| f.name == "Vinyl")
         .map(|f| f.qty.parse::<u32>())
         .sum::<Result<_, _>>()?;
+    let size = (r.formats.iter())
+        .filter(|f| f.name == "Vinyl")
+        .flat_map(|f| &f.descriptions)
+        .find(|d| ["7\"", "10\"", "12\""].contains(&d.as_str()))
+        .cloned()
+        .unwrap_or_default();
     let tracks = r
         .tracklist
         .into_iter()
@@ -333,6 +341,7 @@ pub fn release_from_json(json: &str) -> Result<Release> {
             .unwrap_or_default(),
         country: r.country.unwrap_or_default(),
         discs: vinyls.max(1),
+        size,
         tracks,
         cover: r
             .images

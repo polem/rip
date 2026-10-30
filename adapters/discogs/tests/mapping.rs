@@ -19,6 +19,7 @@ fn a_release_maps_to_the_domain() {
             barcode: "5012394144777".into(),
             country: "UK".into(),
             discs: 1,
+            size: "7\"".into(),
             tracks: vec![
                 ReleaseTrack {
                     position: "A".into(),

@@ -3,7 +3,10 @@
 #[cfg(target_os = "android")]
 mod android;
 
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
+use std::time::Duration;
 
 use capture_cpal::Cpal;
 use catalog_discogs::Discogs;
@@ -30,6 +33,7 @@ pub struct Album {
     pub barcode: String,
     pub country: String,
     pub discs: u32,
+    pub size: String,
     pub discogs_id: Option<String>,
     pub musicbrainz_id: Option<String>,
     pub cover: Option<String>,
@@ -410,6 +414,49 @@ impl Ripper {
     pub fn musicbrainz_seed(&self, album: String) -> Result<String> {
         Ok(self.ripper.musicbrainz_seed(&album)?)
     }
+
+    /// The release MusicBrainz's editor made from the album's seed, as its `rip://musicbrainz?release_mbid=`
+    /// redirect gives it.
+    pub fn set_musicbrainz_id(&self, album: String, mbid: String) -> Result<Album> {
+        Ok(self.ripper.set_musicbrainz_id(&album, mbid)?)
+    }
+}
+
+/// A loopback URL serving `page` to the first request made to it: the browsers apps open take only http(s) URLs.
+#[uniffi::export]
+pub fn serve_page(page: String) -> Result<String> {
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).map_err(anyhow::Error::from)?;
+    let url = format!(
+        "http://{}/",
+        listener.local_addr().map_err(anyhow::Error::from)?
+    );
+    std::thread::spawn(move || {
+        // Browsers open connections ahead, some never used: the page goes to the first that asks for it.
+        for stream in listener.incoming().flatten() {
+            if answer(stream, &page).is_ok() {
+                break;
+            }
+        }
+    });
+    Ok(url)
+}
+
+fn answer(mut stream: TcpStream, page: &str) -> std::io::Result<()> {
+    stream.set_read_timeout(Some(Duration::from_secs(5)))?;
+    // Read whole before answering: closing on an unread request resets the connection, losing the answer.
+    let mut request = Vec::new();
+    let mut buffer = [0; 4096];
+    while !request.ends_with(b"\r\n\r\n") {
+        match stream.read(&mut buffer)? {
+            0 => return Err(std::io::ErrorKind::UnexpectedEof.into()),
+            read => request.extend_from_slice(&buffer[..read]),
+        }
+    }
+    write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+        page.len()
+    )
 }
 
 /// Search criteria read off the photos' recognised text, one string per photo, and their decoded barcodes.

@@ -37,7 +37,10 @@ pub fn musicbrainz_seed(album: &Album) -> String {
     }
     for (disc, sides) in album.sides.chunks(2).enumerate() {
         let medium = format!("mediums.{disc}");
-        field(&format!("{medium}.format"), "12\" Vinyl");
+        field(
+            &format!("{medium}.format"),
+            format!("{} Vinyl", album.size).trim_start(),
+        );
         let tracks = sides.iter().enumerate().flat_map(|(s, side)| {
             (side.tracks.iter().enumerate()).map(move |(t, track)| (disc * 2 + s, side, t, track))
         });
@@ -136,6 +139,7 @@ mod tests {
             catalogue_number: "V 2821".to_string(),
             country: "UK".to_string(),
             discs: 2,
+            size: "12\"".to_string(),
             discogs_id: Some("4183".to_string()),
             sides: vec![
                 side(

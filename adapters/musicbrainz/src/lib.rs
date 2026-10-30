@@ -219,6 +219,10 @@ pub fn release_from_json(json: &str) -> Result<Release> {
     let artist = credits(&r.artist_credit);
     let (label, catalogue_number) = first_label(r.label_info);
     let discs = r.media.len() as u32;
+    let size = (r.media.iter())
+        .find_map(|m| m.format.as_deref()?.strip_suffix(" Vinyl"))
+        .unwrap_or_default()
+        .to_string();
     let tracks = r
         .media
         .into_iter()
@@ -242,6 +246,7 @@ pub fn release_from_json(json: &str) -> Result<Release> {
         barcode: r.barcode.unwrap_or_default(),
         country: r.country.unwrap_or_default(),
         discs,
+        size,
         tracks,
         cover: r
             .cover_art_archive

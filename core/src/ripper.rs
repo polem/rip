@@ -513,6 +513,7 @@ impl Ripper {
         album.barcode = release.barcode;
         album.country = release.country;
         album.discs = release.discs;
+        album.size = release.size;
         (album.discogs_id, album.musicbrainz_id) = match source {
             Source::Discogs => (Some(id.to_string()), release.musicbrainz_id),
             Source::MusicBrainz => (release.discogs_id, Some(id.to_string())),
@@ -607,7 +608,6 @@ impl Ripper {
             .submission_status(ids)
     }
 
-    /// A page opening MusicBrainz's release editor filled with the album, for a release missing from it.
     pub fn set_format(&self, album: &str, format: Format) -> Result<Album> {
         let mut album = self.store.album(album)?;
         album.format = format;
@@ -615,8 +615,17 @@ impl Ripper {
         Ok(album)
     }
 
+    /// A page opening MusicBrainz's release editor filled with the album, for a release missing from it.
     pub fn musicbrainz_seed(&self, album: &str) -> Result<String> {
         Ok(contributions::musicbrainz_seed(&self.store.album(album)?))
+    }
+
+    /// The release MusicBrainz's editor made from the album's seed.
+    pub fn set_musicbrainz_id(&self, album: &str, mbid: String) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        album.musicbrainz_id = Some(mbid);
+        self.store.save(&album)?;
+        Ok(album)
     }
 
     /// Up to the track's first `FINGERPRINT_SECONDS` in mono at `FINGERPRINT_RATE`, and its whole length in seconds.
