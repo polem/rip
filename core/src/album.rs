@@ -1,6 +1,7 @@
 use anyhow::{Context, Result, ensure};
 use serde::{Deserialize, Serialize};
 
+use crate::photo::Photo;
 use crate::sound::Sound;
 use crate::speed::SpeedCheck;
 
@@ -26,6 +27,32 @@ pub struct Album {
     pub sides: Vec<Side>,
     pub sound: Sound,
     pub format: Format,
+    /// The fields the user typed, which neither photos nor releases overwrite.
+    pub typed: Vec<Field>,
+    /// The sleeve's and labels' photos, as read.
+    pub photos: Vec<Photo>,
+}
+
+/// An album's details the user types, photos and releases fill.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Field {
+    Artist,
+    Title,
+    Year,
+    Label,
+    CatalogueNumber,
+    Barcode,
+}
+
+impl Field {
+    pub const ALL: [Field; 6] = [
+        Field::Artist,
+        Field::Title,
+        Field::Year,
+        Field::Label,
+        Field::CatalogueNumber,
+        Field::Barcode,
+    ];
 }
 
 /// What tracks are exported as: lossless, 24-bit at their take's rate.
@@ -138,6 +165,28 @@ impl Side {
 }
 
 impl Album {
+    pub fn field(&self, field: Field) -> &str {
+        match field {
+            Field::Artist => &self.artist,
+            Field::Title => &self.title,
+            Field::Year => &self.year,
+            Field::Label => &self.label,
+            Field::CatalogueNumber => &self.catalogue_number,
+            Field::Barcode => &self.barcode,
+        }
+    }
+
+    pub fn field_mut(&mut self, field: Field) -> &mut String {
+        match field {
+            Field::Artist => &mut self.artist,
+            Field::Title => &mut self.title,
+            Field::Year => &mut self.year,
+            Field::Label => &mut self.label,
+            Field::CatalogueNumber => &mut self.catalogue_number,
+            Field::Barcode => &mut self.barcode,
+        }
+    }
+
     /// Every track of every side as `Artist/Album (Year)/A1 - Title.flac` (or `.m4a`), numbered across the record,
     /// or within its disc when there are several, as Picard does: a side's only track is `A`, without a number.
     pub fn exports(&self) -> Vec<Export> {

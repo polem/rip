@@ -2,6 +2,8 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::album::Field;
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
     Discogs,
@@ -57,6 +59,19 @@ pub struct Release {
     /// The other catalogue's id, when one links to the other.
     pub discogs_id: Option<String>,
     pub musicbrainz_id: Option<String>,
+}
+
+impl Release {
+    pub fn field(&self, field: Field) -> &str {
+        match field {
+            Field::Artist => &self.artist,
+            Field::Title => &self.title,
+            Field::Year => &self.year,
+            Field::Label => &self.label,
+            Field::CatalogueNumber => &self.catalogue_number,
+            Field::Barcode => &self.barcode,
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]

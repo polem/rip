@@ -74,7 +74,6 @@ private sealed interface Screen {
     data class AlbumScreen(val id: String) : Screen
     data class Record(val id: String) : Screen
     data class SideScreen(val id: String, val index: Int) : Screen
-    data class Identify(val id: String) : Screen
     data class SoundMatch(val id: String, val side: Int, val track: Int) : Screen
     data object Settings : Screen
 }
@@ -86,7 +85,6 @@ fun Screens(library: Library) {
         screen = when (val s = screen) {
             is Screen.Record -> Screen.AlbumScreen(s.id)
             is Screen.SideScreen -> Screen.AlbumScreen(s.id)
-            is Screen.Identify -> Screen.AlbumScreen(s.id)
             is Screen.SoundMatch -> Screen.SideScreen(s.id, s.side)
             else -> Screen.Albums
         }
@@ -97,11 +95,9 @@ fun Screens(library: Library) {
             library,
             s.id,
             record = { screen = Screen.Record(s.id) },
-            identify = { screen = Screen.Identify(s.id) },
         ) { screen = Screen.SideScreen(s.id, it) }
         is Screen.Record -> RecordScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
         is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
-        is Screen.Identify -> IdentifyScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
         is Screen.SoundMatch -> SoundMatchScreen(library, s.id, s.side, s.track) { screen = Screen.SideScreen(s.id, s.side) }
         Screen.Settings -> SettingsScreen(library)
     }
@@ -141,7 +137,7 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, open: (String) 
 }
 
 @Composable
-private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identify: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -158,10 +154,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, identi
                 // Applying another release rewrites the same file.
                 Picture(album.discogsId ?: album.musicbrainzId, Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
             }
-            OutlinedTextField(album.artist, { a -> library.change { it.setDetails(id, a, album.title, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Artist") })
-            OutlinedTextField(album.title, { t -> library.change { it.setDetails(id, album.artist, t, album.year) } }, Modifier.fillMaxWidth(), label = { Text("Title") })
-            OutlinedTextField(album.year, { y -> library.change { it.setDetails(id, album.artist, album.title, y) } }, Modifier.fillMaxWidth(), label = { Text("Year") })
-            OutlinedButton(identify) { Text("Identify") }
+            AlbumDetails(library, album)
             Spacer(Modifier.height(16.dp))
             album.sides.forEachIndexed { index, side ->
                 Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {

@@ -7,7 +7,8 @@ use rip_core::ports::{
     TakeWriter,
 };
 use rip_core::{
-    Album, Candidate, Criteria, Export, Level, Release, ReleaseTrack, Ripper, Side, Source, Track,
+    Album, Candidate, Criteria, Export, Field, Level, Line, Photo, Release, ReleaseTrack, Ripper,
+    Side, Source, Track,
 };
 use rtrb::Producer;
 
@@ -355,4 +356,113 @@ fn a_track_is_heard_in_mono_at_the_fingerprint_rate() {
     let (mono, seconds) = ear.0.lock().unwrap().take().unwrap();
     assert_eq!((mono.len(), seconds), (33_075, 3));
     assert!((i32::from(mono[16_000]) - 13_107).abs() < 100);
+}
+
+fn photo(lines: &[(&str, f32)]) -> Photo {
+    Photo {
+        lines: (lines.iter())
+            .map(|&(text, height)| Line {
+                text: text.to_string(),
+                height,
+            })
+            .collect(),
+        barcodes: Vec::new(),
+    }
+}
+
+#[test]
+fn photos_fill_the_album_and_name_its_tracks_from_the_back_sleeve_s_tracklist() {
+    let front = photo(&[("Artist", 0.1), ("Record", 0.08)]);
+    let back = photo(&[
+        ("A1 First 1:00", 0.02),
+        ("A2 Second 0:50", 0.02),
+        ("Cat. No. STR 12345", 0.01),
+    ]);
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)]]);
+    let ripper = ripper(store, Vec::new(), None);
+
+    let album = ripper.apply_photos("1", vec![front, back]).unwrap();
+
+    assert_eq!(
+        (
+            album.artist.as_str(),
+            album.title.as_str(),
+            album.catalogue_number.as_str()
+        ),
+        ("Artist", "Record", "STR 12345")
+    );
+    let tracks: Vec<_> = (album.sides[0].tracks.iter())
+        .map(|t| (t.title.as_str(), t.release_seconds))
+        .collect();
+    assert_eq!(tracks, [("First", Some(60)), ("Second", Some(50))]);
+}
+
+#[test]
+fn a_release_replaces_what_photos_read_and_fills_the_rest_but_keeps_what_the_user_typed() {
+    let release = Release {
+        title: "Release Title".to_string(),
+        label: "Release Label".to_string(),
+        year: "1999".to_string(),
+        ..Release::default()
+    };
+    let ripper = ripper(
+        recorded(&[&[(90, -15.0)]]),
+        vec![discogs(release, None)],
+        None,
+    );
+    let sleeve = photo(&[
+        ("Photo Artist", 0.1),
+        ("Photo Title", 0.08),
+        ("Photo Records", 0.01),
+    ]);
+    ripper.apply_photos("1", vec![sleeve]).unwrap();
+    ripper
+        .set_field("1", Field::Title, "Typed Title".to_string())
+        .unwrap();
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    assert_eq!(album.artist, "Photo Artist");
+    assert_eq!(album.title, "Typed Title");
+    assert_eq!(album.label, "Release Label");
+    assert_eq!(album.year, "1999");
+}
+
+#[test]
+fn undoing_a_release_brings_the_album_back_as_it_was() {
+    let release = Release {
+        title: "Record".to_string(),
+        tracks: vec![release_track("A1", "First"), release_track("A2", "Second")],
+        ..Release::default()
+    };
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)]]);
+    let ripper = ripper(store, vec![discogs(release, None)], None);
+    let before = ripper.albums().unwrap().remove(0);
+    ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    let album = ripper.undo_release("1").unwrap();
+
+    assert_eq!(album, before);
+    assert_eq!(ripper.albums().unwrap(), [before]);
+}
+
+#[test]
+fn a_search_skips_the_catalogues_switched_off() {
+    let musicbrainz = Arc::new(Shelf {
+        source: Source::MusicBrainz,
+        candidates: Some(vec![candidate("m1")]),
+        release: Release::default(),
+        image: None,
+    });
+    let ripper = ripper(
+        Memory::default(),
+        vec![shelf(Some(&["d1"])), musicbrainz],
+        None,
+    );
+    ripper.set_sources(vec![Source::MusicBrainz]);
+
+    let found = ripper.search(&Criteria::default()).unwrap();
+
+    let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["m1"]);
 }

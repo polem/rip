@@ -16,8 +16,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Candidate, Colour, Criteria, Exported, Format, Playhead, Side, Sound, Source, Status,
-    Track,
+    Album, Candidate, Colour, Exported, Field, Format, Line, Photo, Playhead, Side, Sound, Source,
+    Status, Track,
 };
 use store_files::Files;
 
@@ -41,6 +41,30 @@ pub struct Album {
     pub sides: Vec<Side>,
     pub sound: Sound,
     pub format: Format,
+    pub typed: Vec<Field>,
+    pub photos: Vec<Photo>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Field {
+    Artist,
+    Title,
+    Year,
+    Label,
+    CatalogueNumber,
+    Barcode,
+}
+
+#[uniffi::remote(Record)]
+pub struct Photo {
+    pub lines: Vec<Line>,
+    pub barcodes: Vec<String>,
+}
+
+#[uniffi::remote(Record)]
+pub struct Line {
+    pub text: String,
+    pub height: f32,
 }
 
 #[uniffi::remote(Enum)]
@@ -145,16 +169,6 @@ pub struct Exported {
 pub enum Source {
     Discogs,
     MusicBrainz,
-}
-
-#[uniffi::remote(Record)]
-pub struct Criteria {
-    pub barcode: Option<String>,
-    pub catalogue_number: Option<String>,
-    pub label: Option<String>,
-    pub year: Option<String>,
-    pub artist: Option<String>,
-    pub title: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -304,14 +318,26 @@ impl Ripper {
         Ok(self.ripper.create_album()?)
     }
 
-    pub fn set_details(
-        &self,
-        id: String,
-        artist: String,
-        title: String,
-        year: String,
-    ) -> Result<Album> {
-        Ok(self.ripper.set_details(&id, artist, title, year)?)
+    pub fn set_field(&self, id: String, field: Field, value: String) -> Result<Album> {
+        Ok(self.ripper.set_field(&id, field, value)?)
+    }
+
+    pub fn set_sources(&self, sources: Vec<Source>) {
+        self.ripper.set_sources(sources);
+    }
+
+    pub fn apply_photos(&self, album: String, photos: Vec<Photo>) -> Result<Album> {
+        Ok(self.ripper.apply_photos(&album, photos)?)
+    }
+
+    /// Blocks: call it off the main thread.
+    pub fn search_album(&self, album: String) -> Result<Vec<Candidate>> {
+        Ok(self.ripper.search_album(&album)?)
+    }
+
+    /// Blocks: call it off the main thread, a while after the user stopped typing.
+    pub fn suggest(&self, field: Field, typed: String) -> Result<Vec<String>> {
+        Ok(self.ripper.suggest(field, &typed)?)
     }
 
     pub fn set_track_title(
@@ -400,10 +426,6 @@ impl Ripper {
         Ok(self.ripper.export(&album)?)
     }
 
-    pub fn search(&self, criteria: Criteria) -> Result<Vec<Candidate>> {
-        Ok(self.ripper.search(&criteria)?)
-    }
-
     pub fn identify_by_sound(
         &self,
         album: String,
@@ -417,6 +439,10 @@ impl Ripper {
 
     pub fn apply_release(&self, album: String, source: Source, id: String) -> Result<Album> {
         Ok(self.ripper.apply_release(&album, source, &id)?)
+    }
+
+    pub fn undo_release(&self, album: String) -> Result<Album> {
+        Ok(self.ripper.undo_release(&album)?)
     }
 
     /// Measures every track's tempo, key and tuning, and checks each side's speed: call it off the main thread.
@@ -509,10 +535,10 @@ fn answer(mut stream: TcpStream, page: &str) -> std::io::Result<()> {
     )
 }
 
-/// Search criteria read off the photos' recognised text, one string per photo, and their decoded barcodes.
+/// What the photos show that could fill `field`, likeliest first.
 #[uniffi::export]
-pub fn criteria(texts: Vec<String>, barcodes: Vec<String>) -> Criteria {
-    rip_core::photo::criteria(&texts, &barcodes)
+pub fn photo_suggestions(photos: Vec<Photo>, field: Field) -> Vec<String> {
+    rip_core::photo::suggestions(&photos, field)
 }
 
 /// Whether the side's speed is off enough to tell the user.

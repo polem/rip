@@ -8,7 +8,17 @@ struct SettingsView: View {
     @State private var acoustidKey = ""
 
     var body: some View {
+        @Bindable var library = library
         Form {
+            Section {
+                Toggle("Search Discogs", isOn: $library.searchDiscogs)
+                    .disabled(!library.discogsConnected)
+                Toggle("Search MusicBrainz", isOn: $library.searchMusicBrainz)
+            } header: {
+                Text("Search")
+            } footer: {
+                Text("Searched after reading photos, and for suggestions while typing. Discogs once connected.")
+            }
             Section {
                 if library.discogsConnected {
                     Button("Disconnect", role: .destructive) { library.run { try library.setDiscogsToken(nil) } }

@@ -1,12 +1,39 @@
-use rip_core::Criteria;
-use rip_core::photo::criteria;
+use rip_core::photo::{criteria, read, tracklist};
+use rip_core::{Criteria, Line, Photo, ReleaseTrack};
 
-fn texts(texts: &[&str]) -> Vec<String> {
-    texts.iter().map(|t| t.to_string()).collect()
+/// A photo whose lines all have the same height.
+fn photo(text: &str) -> Photo {
+    sized(&text.lines().map(|l| (l, 0.02)).collect::<Vec<_>>())
+}
+
+fn sized(lines: &[(&str, f32)]) -> Photo {
+    Photo {
+        lines: lines
+            .iter()
+            .map(|&(text, height)| Line {
+                text: text.to_string(),
+                height,
+            })
+            .collect(),
+        barcodes: Vec::new(),
+    }
+}
+
+fn lines(text: &str) -> Vec<Line> {
+    photo(text).lines
+}
+
+fn track(position: &str, title: &str, seconds: Option<u32>) -> ReleaseTrack {
+    ReleaseTrack {
+        position: position.to_string(),
+        title: title.to_string(),
+        seconds,
+        ..ReleaseTrack::default()
+    }
 }
 
 #[test]
-fn a_back_sleeve_gives_its_catalogue_number_marked_year_and_printed_barcode() {
+fn a_back_sleeve_gives_its_catalogue_number_marked_year_label_and_printed_barcode() {
     let back = "Side One\n\
                 1. Opening 4:12\n\
                 Recorded at Abbey Road, 1993\n\
@@ -15,13 +42,14 @@ fn a_back_sleeve_gives_its_catalogue_number_marked_year_and_printed_barcode() {
                 ℗ 1994 Strictly Records Ltd.\n\
                 5 099749 123458";
 
-    let found = criteria(&texts(&[back]), &[]);
+    let found = criteria(&[photo(back)]);
 
     assert_eq!(
         found,
         Criteria {
             barcode: Some("5099749123458".to_string()),
             catalogue_number: Some("STR-12345".to_string()),
+            label: Some("Strictly Records".to_string()),
             year: Some("1994".to_string()),
             ..Criteria::default()
         }
@@ -30,13 +58,13 @@ fn a_back_sleeve_gives_its_catalogue_number_marked_year_and_printed_barcode() {
 
 #[test]
 fn the_label_s_code_wins_over_the_sleeve_s_and_a_scanned_barcode_over_the_text() {
-    let sleeve = "Distributed by PIAS\nMS 9\n0 42284 63262 1";
-    let label = "SIDE A\n45 RPM\nSTEREO\nXL-123\n2003";
+    let sleeve = photo("Distributed by PIAS\nMS 9\n0 42284 63262 1");
+    let label = Photo {
+        barcodes: vec!["5012345678901".to_string(), "5012345678900".to_string()],
+        ..photo("SIDE A\n45 RPM\nSTEREO\nXL-123\n2003")
+    };
 
-    let found = criteria(
-        &texts(&[sleeve, label]),
-        &["5012345678901".to_string(), "5012345678900".to_string()],
-    );
+    let found = criteria(&[sleeve, label]);
 
     assert_eq!(found.catalogue_number.as_deref(), Some("XL-123"));
     assert_eq!(found.barcode.as_deref(), Some("5012345678900"));
@@ -47,7 +75,7 @@ fn the_label_s_code_wins_over_the_sleeve_s_and_a_scanned_barcode_over_the_text()
 fn a_code_with_a_format_in_the_middle_is_read_whole() {
     let back = "Made in England\nZTT 12IS 1\n© 1983 ZTT Records";
 
-    let found = criteria(&texts(&[back]), &[]);
+    let found = criteria(&[photo(back)]);
 
     assert_eq!(found.catalogue_number.as_deref(), Some("ZTT 12IS 1"));
     assert_eq!(found.year.as_deref(), Some("1983"));
@@ -57,7 +85,7 @@ fn a_code_with_a_format_in_the_middle_is_read_whole() {
 fn a_barcode_with_a_wrong_check_digit_is_not_one() {
     let back = "5 012345 678901\nKR 012";
 
-    let found = criteria(&texts(&[back]), &[]);
+    let found = criteria(&[photo(back)]);
 
     assert_eq!(found.barcode, None);
     assert_eq!(found.catalogue_number.as_deref(), Some("KR 012"));
@@ -67,7 +95,65 @@ fn a_barcode_with_a_wrong_check_digit_is_not_one() {
 fn speeds_sizes_label_codes_and_side_names_give_nothing() {
     let label = "SIDE 1\nSTEREO\n33 1/3 RPM\n12\" LP\nLC 0309\nMONO 2";
 
-    let found = criteria(&texts(&[label]), &[]);
+    let found = read(&[photo(label)]);
 
-    assert_eq!(found, Criteria::default());
+    assert_eq!(found.artist, "");
+    assert_eq!(found.tracks, []);
+    assert_eq!(criteria(&[photo(label)]), Criteria::default());
+}
+
+#[test]
+fn the_two_biggest_names_are_the_artist_and_the_title_in_the_order_printed() {
+    let front = sized(&[
+        ("Parental Advisory", 0.03),
+        ("DAFT PUNK", 0.12),
+        ("2001", 0.15),
+        ("Discovery", 0.10),
+        ("Virgin", 0.04),
+    ]);
+
+    let found = read(&[front]);
+
+    assert_eq!(
+        (found.artist.as_str(), found.title.as_str()),
+        ("DAFT PUNK", "Discovery")
+    );
+}
+
+#[test]
+fn tracks_are_read_from_their_positions_with_or_without_lengths() {
+    let back = "A1 One More Time 5:20\n\
+                A2. Aerodynamic\n\
+                B1 - Digital Love (4:58)\n\
+                Made in France";
+
+    assert_eq!(
+        tracklist(&lines(back)),
+        [
+            track("A1", "One More Time", Some(320)),
+            track("A2", "Aerodynamic", None),
+            track("B1", "Digital Love", Some(298)),
+        ]
+    );
+}
+
+#[test]
+fn numbered_tracks_under_a_side_s_header_take_its_letter() {
+    let back = "Side A\n1. Opening 4:12\n2 Closing\nSide Two\n1) Return 3:05";
+
+    assert_eq!(
+        tracklist(&lines(back)),
+        [
+            track("A1", "Opening", Some(252)),
+            track("A2", "Closing", None),
+            track("B1", "Return", Some(185)),
+        ]
+    );
+}
+
+#[test]
+fn numbers_out_of_sequence_are_no_tracks() {
+    let label = "SIDE A\n45 RPM\nXL-123\n2003\n5 099749 123458";
+
+    assert_eq!(tracklist(&lines(label)), []);
 }

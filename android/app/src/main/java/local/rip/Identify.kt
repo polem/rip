@@ -13,6 +13,8 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -20,7 +22,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.material3.Button
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.ModalBottomSheet
+import androidx.compose.material3.SuggestionChip
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -53,84 +58,133 @@ import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.net.URL
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.Candidate
-import uniffi.rip_ffi.Criteria
+import uniffi.rip_ffi.Field
+import uniffi.rip_ffi.Line
+import uniffi.rip_ffi.Photo
+import uniffi.rip_ffi.photoSuggestions
 import uniffi.rip_ffi.Source
-import uniffi.rip_ffi.criteria
 
-/** Reads the sleeve's and labels' photos into search criteria, searches the catalogues, and names the album after the release picked. */
+/**
+ * The album's details, each with what its photos show and, as it is typed, what the catalogues know, to tap in; photos
+ * of the sleeve and labels fill them, then the releases they match are searched.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun IdentifyScreen(library: Library, id: String, done: () -> Unit) {
+fun AlbumDetails(library: Library, album: Album) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var texts by remember { mutableStateOf(emptyList<String>()) }
-    var barcodes by remember { mutableStateOf(emptyList<String>()) }
     var reading by remember { mutableIntStateOf(0) }
-    var search by remember { mutableStateOf(Criteria(null, null, null, null, null, null)) }
     var searching by remember { mutableStateOf(false) }
     var candidates by remember { mutableStateOf<List<Candidate>?>(null) }
+    var undoable by remember { mutableStateOf(false) }
     var photo by remember { mutableStateOf<Uri?>(null) }
+
+    fun search() {
+        searching = true
+        scope.launch {
+            candidates = library.background { it.searchAlbum(album.id) }
+            searching = false
+        }
+    }
 
     fun read(uri: Uri) {
         reading++
         scope.launch {
-            library.background { recognise(context, uri) }?.let { (text, found) ->
-                texts = texts + text
-                barcodes = barcodes + found
-                val read = criteria(texts, barcodes)
-                search = search.copy(barcode = read.barcode, catalogueNumber = read.catalogueNumber, year = read.year)
-            }
-            reading--
+            library.background { recognise(context, uri) }?.let { read -> library.change { it.applyPhotos(album.id, listOf(read)) } }
+            if (--reading == 0 && library.sources.isNotEmpty()) search()
         }
     }
 
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { it.forEach(::read) }
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> photo?.takeIf { taken }?.let(::read) }
 
-    Page("Identify") {
-        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }) { Text("Choose photos") }
-                OutlinedButton({
-                    val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")
-                    photo = FileProvider.getUriForFile(context, "local.rip.photos", file).also(take::launch)
-                }) { Text("Take a photo") }
+    DetailField(library, album, Field.ARTIST, "Artist")
+    DetailField(library, album, Field.TITLE, "Title")
+    DetailField(library, album, Field.YEAR, "Year")
+    DetailField(library, album, Field.LABEL, "Label")
+    DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
+    DetailField(library, album, Field.BARCODE, "Barcode")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0) {
+            Text(if (reading > 0) "Reading…" else "Read photos")
+        }
+        OutlinedButton({
+            val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")
+            photo = FileProvider.getUriForFile(context, "local.rip.photos", file).also(take::launch)
+        }) { Text("Take a photo") }
+    }
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        if (library.sources.isNotEmpty()) OutlinedButton(::search, enabled = !searching) { Text(if (searching) "Searching…" else "Search releases") }
+        if (undoable) {
+            TextButton({
+                undoable = false
+                library.change { it.undoRelease(album.id) }
+            }) { Text("Undo release") }
+        }
+    }
+    candidates?.let {
+        ModalBottomSheet({ candidates = null }) {
+            Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
+                Candidates(library, album.id, it) {
+                    candidates = null
+                    undoable = true
+                }
             }
-            Text(if (reading > 0) "Reading…" else "${texts.size} photos read", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            Field("Barcode", search.barcode) { search = search.copy(barcode = it) }
-            Field("Catalogue number", search.catalogueNumber) { search = search.copy(catalogueNumber = it) }
-            Field("Label", search.label) { search = search.copy(label = it) }
-            Field("Year", search.year) { search = search.copy(year = it) }
-            Field("Artist", search.artist) { search = search.copy(artist = it) }
-            Field("Title", search.title) { search = search.copy(title = it) }
-            Button(
-                {
-                    searching = true
-                    scope.launch {
-                        candidates = library.background { it.search(search) }
-                        searching = false
-                    }
-                },
-                enabled = !searching,
-            ) { Text(if (searching) "Searching…" else "Search") }
-            candidates?.let { Candidates(library, id, it, done) }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun Field(label: String, value: String?, change: (String?) -> Unit) =
-    OutlinedTextField(value.orEmpty(), { change(it.ifEmpty { null }) }, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true)
+private fun DetailField(library: Library, album: Album, field: Field, label: String) {
+    val value = album.value(field)
+    var typed by remember { mutableStateOf<String?>(null) }
+    var online by remember { mutableStateOf(emptyList<String>()) }
+    LaunchedEffect(typed) {
+        online = emptyList()
+        val typed = typed?.takeIf { it.isNotEmpty() && library.sources.isNotEmpty() } ?: return@LaunchedEffect
+        delay(400)
+        online = withContext(Dispatchers.IO) { runCatching { library.ripper.suggest(field, typed) }.getOrDefault(emptyList()) }
+    }
+    fun set(value: String) = library.change { it.setField(album.id, field, value) }
+    OutlinedTextField(value, {
+        set(it)
+        typed = it
+    }, Modifier.fillMaxWidth(), label = { Text(label) }, singleLine = true)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        (online + photoSuggestions(album.photos, field)).distinct().filter { it != value }.forEach { chip ->
+            SuggestionChip({
+                online = emptyList()
+                set(chip)
+            }, { Text(chip) })
+        }
+    }
+}
 
-/** The photo's text, its lines joined, and its EAN and UPC barcodes. Blocks. */
-private fun recognise(context: Context, photo: Uri): Pair<String, List<String>> {
+private fun Album.value(field: Field) = when (field) {
+    Field.ARTIST -> artist
+    Field.TITLE -> title
+    Field.YEAR -> year
+    Field.LABEL -> label
+    Field.CATALOGUE_NUMBER -> catalogueNumber
+    Field.BARCODE -> barcode
+}
+
+/** The photo's text, line by line with each one's height, and its EAN and UPC barcodes. Blocks. */
+private fun recognise(context: Context, photo: Uri): Photo {
     val image = InputImage.fromFilePath(context, photo)
     val text = TextRecognition.getClient(TextRecognizerOptions.DEFAULT_OPTIONS).use { Tasks.await(it.process(image)) }
     val formats = BarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_EAN_13, Barcode.FORMAT_UPC_A, Barcode.FORMAT_UPC_E).build()
     val barcodes = BarcodeScanning.getClient(formats).use { Tasks.await(it.process(image)) }
-    return text.text to barcodes.mapNotNull { it.rawValue }
+    // Boxes are upright, as the image is once rotated.
+    val height = if (image.rotationDegrees % 180 == 0) image.height else image.width
+    val lines = text.textBlocks.flatMap { it.lines }.map { Line(it.text, (it.boundingBox?.height() ?: 0).toFloat() / height) }
+    return Photo(lines, barcodes.mapNotNull { it.rawValue })
 }
 
 /** The releases holding a track, found by its sound. */
@@ -149,7 +203,7 @@ fun SoundMatchScreen(library: Library, id: String, side: Int, track: Int, done: 
 
 /** Releases found: picking one names the album and its tracks after it. */
 @Composable
-private fun Candidates(library: Library, id: String, candidates: List<Candidate>, applied: () -> Unit) {
+fun Candidates(library: Library, id: String, candidates: List<Candidate>, applied: () -> Unit) {
     val scope = rememberCoroutineScope()
     var applying by remember { mutableStateOf(false) }
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
