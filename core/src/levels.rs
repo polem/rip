@@ -1,6 +1,10 @@
 /// Levels summarise a side twenty times a second: enough to find its silences and draw it.
 pub const LEVELS_PER_SECOND: u32 = 20;
 
+/// Levels measure a side above it: its turntable's rumble and an idle input's mains hum are below, and fill a
+/// record's gaps 20 dB over its groove noise.
+pub const HIGH_PASS_HZ: f32 = 150.0;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Level {
     pub rms: f32,
@@ -12,13 +16,14 @@ pub fn window(rate: u32) -> u64 {
     u64::from(rate / LEVELS_PER_SECOND)
 }
 
-/// Turns frames, as they come, into levels.
+/// Turns frames, as they come, into levels of their sound above `HIGH_PASS_HZ`.
 pub struct Meter {
     window: u64,
     frames: u64,
     squares: f64,
     peak: f32,
-    /// Each channel's loudest sample since they were last taken.
+    high_pass: HighPass,
+    /// Each channel's loudest sample since they were last taken, whatever its pitch.
     peaks: [f32; 2],
 }
 
@@ -29,16 +34,18 @@ impl Meter {
             frames: 0,
             squares: 0.0,
             peak: 0.0,
+            high_pass: HighPass::new(rate, HIGH_PASS_HZ),
             peaks: [0.0; 2],
         }
     }
 
     pub fn push(&mut self, frames: &[[f32; 2]], levels: &mut Vec<Level>) {
-        for [l, r] in frames {
-            self.squares += f64::from(l * l + r * r);
+        for &frame in frames {
             let [left, right] = &mut self.peaks;
-            *left = left.max(l.abs());
-            *right = right.max(r.abs());
+            *left = left.max(frame[0].abs());
+            *right = right.max(frame[1].abs());
+            let [l, r] = self.high_pass.next(frame);
+            self.squares += f64::from(l * l + r * r);
             self.peak = self.peak.max(l.abs()).max(r.abs());
             self.frames += 1;
             if self.frames == self.window {
@@ -54,6 +61,35 @@ impl Meter {
 
     pub fn take_peaks(&mut self) -> [f32; 2] {
         std::mem::take(&mut self.peaks)
+    }
+}
+
+/// Two first-order high-pass filters in a row, on each channel.
+struct HighPass {
+    a: f32,
+    input: [[f32; 2]; 2],
+    output: [[f32; 2]; 2],
+}
+
+impl HighPass {
+    fn new(rate: u32, hz: f32) -> Self {
+        let rc = 1.0 / (std::f32::consts::TAU * hz);
+        Self {
+            a: rc / (rc + 1.0 / rate as f32),
+            input: [[0.0; 2]; 2],
+            output: [[0.0; 2]; 2],
+        }
+    }
+
+    fn next(&mut self, mut frame: [f32; 2]) -> [f32; 2] {
+        for (input, output) in self.input.iter_mut().zip(&mut self.output) {
+            for c in 0..2 {
+                output[c] = self.a * (output[c] + frame[c] - input[c]);
+                input[c] = frame[c];
+                frame[c] = output[c];
+            }
+        }
+        frame
     }
 }
 

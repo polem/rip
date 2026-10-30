@@ -15,7 +15,7 @@ use rtrb::{Consumer, RingBuffer};
 use serde::Serialize;
 
 use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
-use crate::levels::{self, LEVELS_PER_SECOND, Level, Meter, Silence, db, quantile};
+use crate::levels::{self, HIGH_PASS_HZ, LEVELS_PER_SECOND, Level, Meter, Silence, db, quantile};
 use crate::locked_groove::LockedGroove;
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
@@ -58,9 +58,6 @@ const RESPLIT_SECONDS: usize = 5;
 const PRE_ROLL_SECONDS: usize = 10;
 /// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
 const MUSIC_LAG_SECONDS: usize = 10;
-/// An armed recording measures its level above this: an idle input's mains hum, a needle drop's thump and the
-/// turntable's rumble are below.
-const HIGH_PASS_HZ: f32 = 150.0;
 /// How far above the surface noise the level of a record's music stays, and for how long, once it starts: a pop or
 /// a knock on the turntable is shorter.
 const START_ABOVE_DB: f32 = 12.0;
@@ -1575,9 +1572,6 @@ struct Armed {
     preroll: VecDeque<[f32; 2]>,
     /// The input's second the pre-roll starts on.
     second: usize,
-    high_pass: HighPass,
-    /// Measures the input above `HIGH_PASS_HZ`.
-    above: Meter,
     /// The last `PRE_ROLL_SECONDS` of levels above `HIGH_PASS_HZ`, in dBFS.
     heard: VecDeque<f32>,
     /// The surface noise: the level above `HIGH_PASS_HZ` nine in ten of `heard` exceed.
@@ -1593,8 +1587,6 @@ impl Armed {
             meter: Meter::new(rate),
             preroll: VecDeque::new(),
             second: 0,
-            high_pass: HighPass::new(rate, HIGH_PASS_HZ),
-            above: Meter::new(rate),
             heard: VecDeque::new(),
             floor_db: db(0.0),
             loud: 0,
@@ -1609,10 +1601,8 @@ impl Armed {
             self.preroll.drain(..second);
             self.second += 1;
         }
-        measure(&mut self.meter, part, &mut Vec::new(), shared);
-        let high: Vec<[f32; 2]> = part.iter().map(|&f| self.high_pass.next(f)).collect();
         let mut heard = Vec::new();
-        self.above.push(&high, &mut heard);
+        measure(&mut self.meter, part, &mut heard, shared);
         for level in heard {
             self.heard.push_back(db(level.rms));
             if self.heard.len() > PRE_ROLL_SECONDS * LEVELS_PER_SECOND as usize {
@@ -1641,35 +1631,6 @@ impl Armed {
             );
             (self.second, why)
         })
-    }
-}
-
-/// Two first-order high-pass filters in a row, on each channel.
-struct HighPass {
-    a: f32,
-    input: [[f32; 2]; 2],
-    output: [[f32; 2]; 2],
-}
-
-impl HighPass {
-    fn new(rate: u32, hz: f32) -> Self {
-        let rc = 1.0 / (std::f32::consts::TAU * hz);
-        Self {
-            a: rc / (rc + 1.0 / rate as f32),
-            input: [[0.0; 2]; 2],
-            output: [[0.0; 2]; 2],
-        }
-    }
-
-    fn next(&mut self, mut frame: [f32; 2]) -> [f32; 2] {
-        for (input, output) in self.input.iter_mut().zip(&mut self.output) {
-            for c in 0..2 {
-                output[c] = self.a * (output[c] + frame[c] - input[c]);
-                input[c] = frame[c];
-                frame[c] = output[c];
-            }
-        }
-        frame
     }
 }
 
