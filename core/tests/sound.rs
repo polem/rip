@@ -355,7 +355,7 @@ fn clicks_in_music_are_repaired_and_the_rest_left_untouched() {
     for (i, (out, clean)) in out.iter().zip(&music).enumerate() {
         if near(i) {
             let error = (out[0] - clean[0]).abs().max((out[1] - clean[1]).abs());
-            assert!(error < 0.1, "error {error} at {i}");
+            assert!(error < 0.05, "error {error} at {i}");
         } else {
             assert_eq!(out, clean, "at {i}");
         }

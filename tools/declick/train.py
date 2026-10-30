@@ -1,7 +1,7 @@
 """Trains the click detector of core/src/sound/declick.rs, whose weights are core/src/sound/declick.bin.
 
     python3 -I -m venv venv && venv/bin/pip install torch numpy scipy soundfile
-    venv/bin/python -I tools/declick/train.py take.wav core/src/sound/declick.bin 6
+    venv/bin/python -I tools/declick/train.py take.wav core/src/sound/declick.bin 4
 
 The last argument is the logit a click needs, taken off the weights. Training is kept beside them (`.pt`) and reused,
 to choose it again from the validation figures without training anew.
