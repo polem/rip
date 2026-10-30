@@ -3,7 +3,8 @@
 use std::ops::Range;
 
 use crate::album::Track;
-use crate::levels::{LEVELS_PER_SECOND, Level};
+use crate::levels::{LEVELS_PER_SECOND, Level, MUSIC};
+use crate::locked_groove::locked_groove;
 
 const MIN_GAP_SECONDS: usize = 1;
 const MIN_TRACK_SECONDS: usize = 30;
@@ -13,11 +14,23 @@ const SEARCH_SECONDS: usize = 8;
 const MARGIN_LEVELS: usize = LEVELS_PER_SECOND as usize / 2;
 /// Below it, nothing was playing: not the record's surface noise.
 const DIGITAL_SILENCE_DB: f32 = -90.0;
+/// The classifier's window: a shorter gap never fills one, so its probability of music cannot dip.
+const CLASSIFIED_GAP_SECONDS: usize = 3;
 
 /// The tracks of a side summarised by `levels`, a level per `window` frames, `frames` long; `count` when the
-/// sleeve says how many there are.
-pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) -> Vec<Track> {
-    split(levels, window, frames, |_, first, last, mut gaps| {
+/// sleeve says how many there are. With `music`, a probability per second, a quiet passage still heard as music is
+/// no gap between songs.
+pub fn tracks(
+    levels: &[Level],
+    window: u64,
+    frames: u64,
+    count: Option<usize>,
+    music: &[f32],
+) -> Vec<Track> {
+    split(levels, window, frames, music, |_, first, last, mut gaps| {
+        if count.is_none() {
+            gaps.retain(|gap| !played(gap, music));
+        }
         gaps.sort_by_key(|g| std::cmp::Reverse(g.len()));
         let min_track = MIN_TRACK_SECONDS * LEVELS_PER_SECOND as usize;
         let mut cuts: Vec<Range<usize>> = Vec::new();
@@ -41,8 +54,14 @@ pub fn tracks(levels: &[Level], window: u64, frames: u64, count: Option<usize>) 
 
 /// The tracks of a side as `tracks` finds them, cut near where the lengths in `seconds` put each one's end: at the
 /// nearest gap, else, for songs blended into each other, at the quietest moment around it.
-pub fn timed_tracks(levels: &[Level], window: u64, frames: u64, seconds: &[u32]) -> Vec<Track> {
-    split(levels, window, frames, |db, first, last, gaps| {
+pub fn timed_tracks(
+    levels: &[Level],
+    window: u64,
+    frames: u64,
+    seconds: &[u32],
+    music: &[f32],
+) -> Vec<Track> {
+    split(levels, window, frames, music, |db, first, last, gaps| {
         let per_second = LEVELS_PER_SECOND as f32;
         let expected = seconds.iter().sum::<u32>() as f32 * per_second;
         // A side played a little fast or slow; further off, 33 for 45 maybe, which the speed check reports.
@@ -80,11 +99,12 @@ pub fn timed_tracks(levels: &[Level], window: u64, frames: u64, seconds: &[u32])
 }
 
 /// The side's tracks between the cuts that `cut` picks from its levels in dB, its first and last sound and the
-/// gaps between, in order: each cut a stretch belonging to neither track.
+/// gaps between, in order: each cut a stretch belonging to neither track. Its locked groove is no sound of it.
 fn split(
     levels: &[Level],
     window: u64,
     frames: u64,
+    music: &[f32],
     cut: impl FnOnce(&[f32], usize, usize, Vec<Range<usize>>) -> Vec<Range<usize>>,
 ) -> Vec<Track> {
     if levels.is_empty() {
@@ -101,9 +121,11 @@ fn split(
         ..Track::default()
     };
     let db = db(levels);
+    let lead_out = locked_groove(levels, music).unwrap_or(db.len());
     let Some((threshold, first, last)) = threshold(&db).and_then(|threshold| {
-        let first = db.iter().position(|&d| d >= threshold)?;
-        Some((threshold, first, db.iter().rposition(|&d| d >= threshold)?))
+        let sound = |&i: &usize| db[i] >= threshold;
+        let first = (0..lead_out).find(sound)?;
+        Some((threshold, first, (0..lead_out).rfind(sound)?))
     }) else {
         return vec![track(0, levels.len())];
     };
@@ -164,6 +186,16 @@ fn db(levels: &[Level]) -> Vec<f32> {
             .map(|l| 20.0 * l.rms.max(1e-9).log10())
             .collect::<Vec<_>>(),
     )
+}
+
+/// Whether a gap long enough for the classifier to judge stayed music throughout, a second around it included.
+fn played(gap: &Range<usize>, music: &[f32]) -> bool {
+    let per_second = LEVELS_PER_SECOND as usize;
+    let seconds =
+        (gap.start / per_second).saturating_sub(1)..(gap.end / per_second + 2).min(music.len());
+    gap.len() >= CLASSIFIED_GAP_SECONDS * per_second
+        && !seconds.is_empty()
+        && music[seconds].iter().all(|&p| p >= MUSIC)
 }
 
 fn middle(gap: &Range<usize>) -> usize {

@@ -9,6 +9,7 @@ fn side(tracks: Vec<Track>) -> Side {
         frames: tracks.last().unwrap().end,
         tracks,
         speed: None,
+        music: Vec::new(),
     }
 }
 

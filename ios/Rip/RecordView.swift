@@ -14,6 +14,7 @@ struct RecordView: View {
     @State private var stoppedOnSilence = false
     /// The session plays as it records: on iOS, listening can be switched only then.
     @State private var sessionPlays = false
+    @State private var classifier: MusicClassifier?
 
     var body: some View {
         @Bindable var library = library
@@ -79,6 +80,7 @@ struct RecordView: View {
             while recording, !Task.isCancelled {
                 let status = library.ripper.status()
                 self.status = status
+                classifier?.feed()
                 if !status.recording {
                     stoppedOnSilence = status.stoppedOnSilence
                     stop()
@@ -137,6 +139,7 @@ struct RecordView: View {
                 let device = try await AudioSession.prepare(input, listen: listen)
                 sessionPlays = listen
                 try await Task.detached { try ripper.start(album: id, input: device, pair: UInt16(pair)) }.value
+                classifier = MusicClassifier(ripper: ripper)
                 recording = true
                 setIdleTimer(disabled: true)
             } catch {
@@ -150,6 +153,8 @@ struct RecordView: View {
         recording = false
         busy = true
         setIdleTimer(disabled: false)
+        classifier?.finish()
+        classifier = nil
         Task {
             await library.changeDetached { try $0.stop() }
             AudioSession.end()

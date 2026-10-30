@@ -16,6 +16,7 @@ fn side(bounds: &[(u64, u64)]) -> Side {
             })
             .collect(),
         speed: None,
+        music: Vec::new(),
     }
 }
 
@@ -98,6 +99,7 @@ fn a_handle_snaps_5_ms_before_the_nearest_beat_of_the_track_it_is_in() {
             track(30_000, 60_000, 100.0, 30_100),
         ],
         speed: None,
+        music: Vec::new(),
     };
 
     assert_eq!(side.beat_near(1180), 1245);

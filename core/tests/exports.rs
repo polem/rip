@@ -7,6 +7,7 @@ fn side(file: &str, track: Track) -> Side {
         frames: 8000,
         tracks: vec![track],
         speed: None,
+        music: Vec::new(),
     }
 }
 

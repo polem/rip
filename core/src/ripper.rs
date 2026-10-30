@@ -14,6 +14,7 @@ use rtrb::{Consumer, RingBuffer};
 
 use crate::album::{Album, BeatGrid, Exported, Field, Format, Side, SnapMode, Track, side_name};
 use crate::levels::{self, LEVELS_PER_SECOND, Meter, Silence};
+use crate::locked_groove::LockedGroove;
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
@@ -45,6 +46,12 @@ const CATALOGUE_COVER: &str = "cover.jpg";
 /// The best candidates whose Discogs release is fetched for its barcode and runouts: Discogs allows 25 requests a
 /// minute without an account.
 const DETAILED: usize = 3;
+/// What the host's sound classifier works at; the take is decimated to the nearest rate above it.
+const ANALYSIS_RATE: u32 = 16_000;
+/// How much sound waits for the host's classifier at most.
+const ANALYSIS_SECONDS: usize = 10;
+/// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
+const MUSIC_LAG_SECONDS: usize = 10;
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
@@ -106,6 +113,46 @@ struct Shared {
     loud: AtomicU64,
     stopped_on_silence: AtomicBool,
     glitches: Arc<Glitches>,
+    /// What the host's classifier has yet to take.
+    analysis: Mutex<Analysis>,
+    /// The probability of music in each second, as the host's classifier pushes it.
+    music: Mutex<Vec<f32>>,
+}
+
+/// The take's sound for the host's sound classifier: mono, near `ANALYSIS_RATE`, from its frame `start` at `rate`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Analysis {
+    pub rate: u32,
+    pub start: u64,
+    pub samples: Vec<f32>,
+}
+
+/// Averages a take's frames into the mono, decimated sound its analysis takes.
+struct Mono {
+    factor: usize,
+    sum: f32,
+    count: usize,
+}
+
+impl Mono {
+    fn push(&mut self, frames: &[[f32; 2]], analysis: &Mutex<Analysis>) {
+        let mut samples = Vec::with_capacity(frames.len() / self.factor + 1);
+        for [l, r] in frames {
+            self.sum += l + r;
+            self.count += 1;
+            if self.count == self.factor {
+                samples.push(self.sum / (2 * self.factor) as f32);
+                (self.sum, self.count) = (0.0, 0);
+            }
+        }
+        let mut analysis = analysis.lock().unwrap();
+        analysis.samples.extend(samples);
+        // Never taken on hosts without a classifier: the oldest are dropped.
+        let excess =
+            (analysis.samples.len()).saturating_sub(ANALYSIS_SECONDS * analysis.rate as usize);
+        analysis.samples.drain(..excess);
+        analysis.start += excess as u64;
+    }
 }
 
 impl Ripper {
@@ -127,7 +174,13 @@ impl Ripper {
                     continue;
                 };
                 side.frames = frames;
-                side.tracks = split::tracks(&levels, levels::window(side.rate), side.frames, None);
+                side.tracks = split::tracks(
+                    &levels,
+                    levels::window(side.rate),
+                    side.frames,
+                    None,
+                    &side.music,
+                );
                 recovered |= side.frames > 0;
             }
             if recovered {
@@ -438,8 +491,11 @@ impl Ripper {
             frames: 0,
             tracks: Vec::new(),
             speed: None,
+            music: Vec::new(),
         });
         self.store.save(&record)?;
+        let factor = (opened.rate / ANALYSIS_RATE).max(1);
+        shared.analysis.lock().unwrap().rate = opened.rate / factor;
         let writer = Writer {
             stream: Some(opened.stream),
             frames: consumer,
@@ -449,7 +505,12 @@ impl Ripper {
             album: album.to_string(),
             file,
             rate: opened.rate,
-            stop_after_silence: self.stop_after_silence.load(Ordering::Relaxed) * LEVELS_PER_SECOND,
+            mono: Mono {
+                factor: factor as usize,
+                sum: 0.0,
+                count: 0,
+            },
+            stop_after_silence: self.stop_after_silence.load(Ordering::Relaxed),
             shared: Arc::clone(&shared),
         };
         *recording = Some(Recording {
@@ -493,6 +554,38 @@ impl Ripper {
             errors: r.shared.glitches.errors.load(Ordering::Relaxed),
             quiet: frames.saturating_sub(loud) >= QUIET_SECONDS * u64::from(r.rate),
         }
+    }
+
+    /// The recording's sound since last taken, for the host's sound classifier: none when not recording.
+    pub fn analysis(&self) -> Analysis {
+        let recording = self.recording.lock().unwrap();
+        let Some(r) = recording.as_ref() else {
+            return Analysis::default();
+        };
+        let mut analysis = r.shared.analysis.lock().unwrap();
+        let samples = std::mem::take(&mut analysis.samples);
+        let taken = Analysis {
+            samples,
+            ..*analysis
+        };
+        analysis.start += taken.samples.len() as u64;
+        taken
+    }
+
+    /// The probability of music around `seconds` into the recording, by the host's sound classifier: once it
+    /// pushes them, they rather than the levels end the recording on its silence, and confirm its gaps.
+    pub fn push_music(&self, seconds: f64, probability: f32) {
+        let recording = self.recording.lock().unwrap();
+        // A classifier lagging behind a stopped recording pushes into none.
+        let Some(r) = recording.as_ref() else {
+            return;
+        };
+        let mut music = r.shared.music.lock().unwrap();
+        let second = seconds as usize;
+        if second >= music.len() {
+            music.resize(second + 1, probability);
+        }
+        music[second] = probability;
     }
 
     /// Ends the recording: its side is split into tracks. Should the take's writer have failed, the side is kept
@@ -625,7 +718,13 @@ impl Ripper {
     pub fn resplit(&self, album: &str, side: usize, count: Option<usize>) -> Result<Album> {
         self.edit(album, side, |store, id, side| {
             let levels = store.levels(id, &side.file)?;
-            side.tracks = split::tracks(&levels, levels::window(side.rate), side.frames, count);
+            side.tracks = split::tracks(
+                &levels,
+                levels::window(side.rate),
+                side.frames,
+                count,
+                &side.music,
+            );
             Ok(())
         })
     }
@@ -849,8 +948,16 @@ impl Ripper {
                 let levels = self.store.levels(&album.id, &side.file)?;
                 let window = levels::window(side.rate);
                 side.tracks = match tracks.iter().map(|t| t.seconds).collect::<Option<Vec<_>>>() {
-                    Some(seconds) => split::timed_tracks(&levels, window, side.frames, &seconds),
-                    None => split::tracks(&levels, window, side.frames, Some(tracks.len())),
+                    Some(seconds) => {
+                        split::timed_tracks(&levels, window, side.frames, &seconds, &side.music)
+                    }
+                    None => split::tracks(
+                        &levels,
+                        window,
+                        side.frames,
+                        Some(tracks.len()),
+                        &side.music,
+                    ),
                 };
             }
             for (track, named) in side.tracks.iter_mut().zip(tracks) {
@@ -1038,7 +1145,8 @@ struct Writer {
     album: String,
     file: String,
     rate: u32,
-    /// Levels of silence after music that end the recording, 0 for never.
+    mono: Mono,
+    /// Seconds of silence after music that end the recording, 0 for never.
     stop_after_silence: u32,
     shared: Arc<Shared>,
 }
@@ -1047,6 +1155,7 @@ impl Writer {
     fn run(mut self) -> Result<Album> {
         let mut levels = Vec::new();
         let mut silence = Silence::default();
+        let mut groove = LockedGroove::default();
         let mut taken = 0;
         let mut flushed = Instant::now();
         let window = levels::window(self.rate) as usize;
@@ -1065,6 +1174,7 @@ impl Writer {
                         let from = levels.len();
                         self.meter.push(part, &mut levels);
                         self.take.write(part, &levels[from..])?;
+                        self.mono.push(part, &self.shared.analysis);
                         let peaks = self.meter.take_peaks();
                         for (peak, loudest) in self.shared.peaks.iter().zip(peaks) {
                             peak.fetch_max(loudest.to_bits(), Ordering::Relaxed);
@@ -1076,9 +1186,13 @@ impl Writer {
                         // Released after `loud`: a status reading these frames reads it as of them.
                         self.shared.frames.store(taken, Ordering::Release);
                         let silent = levels[from..].iter().map(|&l| silence.push(l)).max();
-                        if self.stop_after_silence > 0
-                            && silent.is_some_and(|s| s >= self.stop_after_silence)
-                        {
+                        let music = self.shared.music.lock().unwrap();
+                        let locked = (from + 1..=levels.len())
+                            .any(|n| groove.push(&levels[..n], &music).is_some());
+                        let ended =
+                            locked || ended(&music, self.stop_after_silence, silent, levels.len());
+                        drop(music);
+                        if self.stop_after_silence > 0 && ended {
                             self.shared
                                 .stopped_on_silence
                                 .store(true, Ordering::Release);
@@ -1107,11 +1221,28 @@ impl Writer {
             .find(|s| s.file == self.file)
             .context("the side was deleted")?;
         side.frames = frames;
-        side.tracks = split::tracks(&levels, levels::window(self.rate), frames, None);
+        side.music = std::mem::take(&mut self.shared.music.lock().unwrap());
+        side.tracks = split::tracks(
+            &levels,
+            levels::window(self.rate),
+            frames,
+            None,
+            &side.music,
+        );
         self.store.save(&album)?;
         written
             .and(finished)
             .context("the side is kept up to the failure")?;
         Ok(album)
     }
+}
+
+/// Whether a recording's music ended `seconds` ago, as of its `levels`th level: by the classifier's probabilities
+/// of `music` while they keep up, else by its levels, `silent` in a row.
+fn ended(music: &[f32], seconds: u32, silent: Option<u32>, levels: usize) -> bool {
+    let elapsed = levels / LEVELS_PER_SECOND as usize;
+    if music.is_empty() || music.len() + MUSIC_LAG_SECONDS < elapsed {
+        return silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND);
+    }
+    levels::music_ended(&music[..music.len().min(elapsed)], seconds as usize)
 }

@@ -221,6 +221,7 @@ fn recorded(sides: &[&[(usize, f32)]]) -> Memory {
                 ..Track::default()
             }],
             speed: None,
+            music: Vec::new(),
         });
         takes.insert(file, levels(stretches));
     }
@@ -352,6 +353,7 @@ fn a_track_is_heard_in_mono_at_the_fingerprint_rate() {
                 ..Track::default()
             }],
             speed: None,
+            music: Vec::new(),
         }],
         ..Album::default()
     };

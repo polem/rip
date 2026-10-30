@@ -16,8 +16,8 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, PhotoKind, Playhead,
-    Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
+    Album, Analysis, BeatGrid, Candidate, Colour, Exported, Field, Format, Line, Photo, PhotoKind,
+    Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound, Source, Status, Track,
 };
 use store_files::Files;
 
@@ -147,6 +147,7 @@ pub struct Side {
     pub frames: u64,
     pub tracks: Vec<Track>,
     pub speed: Option<SpeedCheck>,
+    pub music: Vec<f32>,
 }
 
 #[uniffi::remote(Record)]
@@ -204,6 +205,13 @@ pub struct Status {
     pub errors: u64,
     pub quiet: bool,
     pub stopped_on_silence: bool,
+}
+
+#[uniffi::remote(Record)]
+pub struct Analysis {
+    pub rate: u32,
+    pub start: u64,
+    pub samples: Vec<f32>,
 }
 
 #[uniffi::remote(Record)]
@@ -455,6 +463,17 @@ impl Ripper {
 
     pub fn stop(&self) -> Result<Album> {
         Ok(self.ripper.stop()?)
+    }
+
+    /// The recording's sound since last taken, mono near 16 kHz, for a sound classifier: none when not recording.
+    pub fn analysis(&self) -> Analysis {
+        self.ripper.analysis()
+    }
+
+    /// The classifier's probability of music around `seconds` into the recording: it then ends the recording on
+    /// its silence and confirms its gaps.
+    pub fn push_music(&self, seconds: f64, probability: f32) {
+        self.ripper.push_music(seconds, probability);
     }
 
     /// Plays the recording's input on the output, for headphones: on iOS, under a `.playAndRecord` session.

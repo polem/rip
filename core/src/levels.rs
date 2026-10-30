@@ -126,3 +126,17 @@ impl Silence {
         }
     }
 }
+
+/// Below it a second of a side is not music, by the host's sound classifier: its confidence over three seconds
+/// centred on it. On a real lead-out it stayed under 0.44, its mean at 0.25, and within the music it fell below
+/// 0.5 for a second at most.
+pub const MUSIC: f32 = 0.4;
+
+/// Whether `music`, a probability per second, heard music and then nine in ten of its last `seconds` were not.
+pub fn music_ended(music: &[f32], seconds: usize) -> bool {
+    let Some(last) = music.len().checked_sub(seconds) else {
+        return false;
+    };
+    let low = music[last..].iter().filter(|&&p| p < MUSIC).count();
+    music.iter().any(|&p| p >= MUSIC) && low >= seconds * 9 / 10
+}

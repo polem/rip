@@ -90,6 +90,9 @@ pub struct Side {
     pub tracks: Vec<Track>,
     #[serde(default)]
     pub speed: Option<SpeedCheck>,
+    /// The probability of music in each second of the take, when the host classified its sound while recording.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub music: Vec<f32>,
 }
 
 /// A track's frames in its side's take.
