@@ -232,7 +232,7 @@ fn neutral_without_processing_is_a_bit_identical_passthrough() {
     assert_eq!(out, noise);
 }
 
-/// Two bars at 125 bpm and 96 kHz: a kick on every beat over a 55 Hz bass, and a spiky hi-hat on every sixteenth that
+/// linear prediction took for clicks.
 /// the declicker takes for clicks.
 fn house(level: f32) -> Vec<[f32; 2]> {
     let rate = 96_000.0;
@@ -268,7 +268,8 @@ fn process_at_96_khz(sound: &Sound, frames: &[[f32; 2]], gain: f32) -> (Vec<[f32
 }
 
 #[test]
-fn the_default_sound_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filter_alone() {
+fn the_default_sound_declicks_but_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filter_alone()
+ {
     let music = house(0.9);
     let rumble = Sound {
         rumble: true,
@@ -277,6 +278,7 @@ fn the_default_sound_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filte
 
     let (out, clicks) = process_at_96_khz(&Sound::default(), &music, 1.0);
 
+    assert!(Sound::default().declick);
     assert_eq!(clicks, 0);
     assert_eq!(out, process_at_96_khz(&rumble, &music, 1.0).0);
 }
@@ -295,4 +297,79 @@ fn the_full_chain_on_loud_kick_and_bass_peaks_at_minus_1_dbfs_without_clipping()
 
     let peak = (out.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
     assert!((20.0 * peak.log10() + 1.0).abs() < 1e-3, "peak {peak}");
+}
+
+const DECLICK: Sound = Sound {
+    declick: true,
+    ..NOTHING
+};
+
+fn declick_at_96_khz_in_blocks_of(block: usize, frames: &[[f32; 2]]) -> (Vec<[f32; 2]>, usize) {
+    let mut processor = Processor::new(96_000, &DECLICK);
+    let mut out = Vec::new();
+    for block in frames.chunks(block) {
+        processor.process(block, &mut out);
+    }
+    processor.finish(&mut out);
+    (out, processor.clicks())
+}
+
+/// At 96 kHz between `house`'s hi-hats: a 0.1 ms impulse, a 0.3 ms crackle at 9 kHz, and a 0.2 ms spike ringing
+/// at 4 kHz for a millisecond.
+fn add_clicks(frames: &mut [[f32; 2]]) -> [usize; 3] {
+    let at = [66_600, 181_800, 297_000];
+    let mut click = |start: usize, shape: &[f32]| {
+        for (frame, x) in frames[start..].iter_mut().zip(shape) {
+            frame[0] += x;
+            frame[1] += 0.8 * x;
+        }
+    };
+    click(at[0], &[0.4; 10]);
+    let crackle: Vec<f32> = (0..30)
+        .map(|i| 0.3 * (TAU * i as f32 / 60.0).sin() * (TAU * 9000.0 * i as f32 / 96_000.0).sin())
+        .collect();
+    click(at[1], &crackle);
+    let ringing: Vec<f32> = (0..96)
+        .map(|i| {
+            let t = i as f32 / 96_000.0;
+            if i < 20 {
+                0.3
+            } else {
+                0.2 * (-t / 3e-4).exp() * (TAU * 4000.0 * t).sin()
+            }
+        })
+        .collect();
+    click(at[2], &ringing);
+    at
+}
+
+#[test]
+fn clicks_in_music_are_repaired_and_the_rest_left_untouched() {
+    let music = house(0.5);
+    let mut clicked = music.clone();
+    let at = add_clicks(&mut clicked);
+
+    let (out, _) = declick_at_96_khz_in_blocks_of(4096, &clicked);
+
+    let near = |i: usize| at.iter().any(|&a| (a - 300..a + 400).contains(&i));
+    for (i, (out, clean)) in out.iter().zip(&music).enumerate() {
+        if near(i) {
+            let error = (out[0] - clean[0]).abs().max((out[1] - clean[1]).abs());
+            assert!(error < 0.1, "error {error} at {i}");
+        } else {
+            assert_eq!(out, clean, "at {i}");
+        }
+    }
+}
+
+#[test]
+fn the_declicker_answers_the_same_whatever_the_blocks() {
+    let mut clicked = house(0.5);
+    add_clicks(&mut clicked);
+
+    let whole = declick_at_96_khz_in_blocks_of(4096, &clicked);
+
+    assert_eq!(whole.0.len(), clicked.len());
+    assert_eq!(declick_at_96_khz_in_blocks_of(1, &clicked), whole);
+    assert_eq!(declick_at_96_khz_in_blocks_of(1000, &clicked), whole);
 }

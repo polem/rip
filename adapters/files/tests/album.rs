@@ -4,12 +4,12 @@ use rip_core::ports::Store;
 use store_files::Files;
 
 #[test]
-fn an_album_saved_with_the_old_declick_default_loads_with_declick_off() {
+fn an_album_saved_with_the_previous_declicker_off_loads_with_the_learned_one_on() {
     let library = tempfile::tempdir().unwrap();
     fs::create_dir(library.path().join("1")).unwrap();
     fs::write(
         library.path().join("1/album.json"),
-        r#"{"id": "1", "sound": {"declick": true, "rumble": true, "normalise": true, "colour": "Neutral", "intensity": 0.5}}"#,
+        r#"{"id": "1", "sound": {"repair_clicks": false, "rumble": true, "normalise": true, "colour": "Neutral", "intensity": 0.5}}"#,
     )
     .unwrap();
 
@@ -17,6 +17,6 @@ fn an_album_saved_with_the_old_declick_default_loads_with_declick_off() {
         .album("1")
         .unwrap();
 
-    assert!(!album.sound.declick);
+    assert!(album.sound.declick);
     assert!(album.sound.rumble);
 }
