@@ -9,10 +9,11 @@ use capture_cpal::Cpal;
 use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
-use rip_core::ports::{Catalog, Fingerprints, Input};
+use rip_core::ports::{Catalog, Fingerprints, Input, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Candidate, Colour, Criteria, Exported, Playhead, Side, Sound, Source, Status, Track,
+    Album, Candidate, Colour, Criteria, Exported, Format, Playhead, Side, Sound, Source, Status,
+    Track,
 };
 use store_files::Files;
 
@@ -34,6 +35,20 @@ pub struct Album {
     pub cover: Option<String>,
     pub sides: Vec<Side>,
     pub sound: Sound,
+    pub format: Format,
+}
+
+#[uniffi::remote(Enum)]
+pub enum Format {
+    Flac,
+    Alac,
+}
+
+#[uniffi::remote(Record)]
+pub struct SubmissionStatus {
+    pub id: u64,
+    pub status: String,
+    pub acoustid: Option<String>,
 }
 
 #[uniffi::remote(Record)]
@@ -376,6 +391,24 @@ impl Ripper {
 
     pub fn set_acoustid_key(&self, key: Option<String>) {
         self.ripper.set_acoustid_key(key);
+    }
+
+    pub fn set_format(&self, album: String, format: Format) -> Result<Album> {
+        Ok(self.ripper.set_format(&album, format)?)
+    }
+
+    /// Only once the user agreed to it; blocks: call it off the main thread.
+    pub fn submit_fingerprints(&self, album: String) -> Result<Vec<u64>> {
+        Ok(self.ripper.submit_fingerprints(&album)?)
+    }
+
+    pub fn submission_status(&self, ids: Vec<u64>) -> Result<Vec<SubmissionStatus>> {
+        Ok(self.ripper.submission_status(&ids)?)
+    }
+
+    /// A page posting the album to MusicBrainz's release editor, to open in the browser.
+    pub fn musicbrainz_seed(&self, album: String) -> Result<String> {
+        Ok(self.ripper.musicbrainz_seed(&album)?)
     }
 }
 

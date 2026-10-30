@@ -12,7 +12,7 @@ use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
-use crate::album::{Album, Exported, Side, Track, side_name};
+use crate::album::{Album, Exported, Format, Side, Track, side_name};
 use crate::levels::{self, Meter};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
@@ -572,9 +572,11 @@ impl Ripper {
         Ok(album)
     }
 
-    /// Submits to the fingerprint service, in the name of the user whose API key is `user`, the sound of every
-    /// track identified with a MusicBrainz recording: only once the user agreed to it.
-    pub fn submit_fingerprints(&self, album: &str, user: &str) -> Result<Vec<u64>> {
+    /// Submits to the fingerprint service, in the name of the user whose key was set, the sound of every track
+    /// identified with a MusicBrainz recording: only once the user agreed to it.
+    pub fn submit_fingerprints(&self, album: &str) -> Result<Vec<u64>> {
+        let user = (self.acoustid_key.lock().unwrap().clone())
+            .context("no AcoustID user key: add it in Settings")?;
         let fingerprints = self
             .fingerprints
             .as_ref()
@@ -596,7 +598,7 @@ impl Ripper {
             !submissions.is_empty(),
             "no track has a MusicBrainz recording"
         );
-        fingerprints.submit(user, &submissions)
+        fingerprints.submit(&user, &submissions)
     }
 
     pub fn submission_status(&self, ids: &[u64]) -> Result<Vec<SubmissionStatus>> {
@@ -606,6 +608,13 @@ impl Ripper {
     }
 
     /// A page opening MusicBrainz's release editor filled with the album, for a release missing from it.
+    pub fn set_format(&self, album: &str, format: Format) -> Result<Album> {
+        let mut album = self.store.album(album)?;
+        album.format = format;
+        self.store.save(&album)?;
+        Ok(album)
+    }
+
     pub fn musicbrainz_seed(&self, album: &str) -> Result<String> {
         Ok(contributions::musicbrainz_seed(&self.store.album(album)?))
     }
