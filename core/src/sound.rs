@@ -1,15 +1,17 @@
-//! The processing chain from a take to a track: DC and rumble removal, declick, decrackle, de-essing, colour, then the
-//! normalising gain, the same for preview and export.
+//! The processing chain from a take to a track: DC and rumble removal, mono bass, declick, decrackle, de-essing,
+//! colour, then the normalising gain, the same for preview and export.
 
-use std::f64::consts::TAU;
+use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use serde::{Deserialize, Serialize};
 
 use declick::{CLICKS, Declicker, crackle};
 use deess::Deesser;
+use punch::Punch;
 
 mod declick;
 mod deess;
+mod punch;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Colour {
@@ -18,6 +20,10 @@ pub enum Colour {
     Warm,
     Bright,
     Club,
+    /// Peaks of three bands gently compressed.
+    Punch,
+    /// The side widened between 300 Hz and 8 kHz.
+    Wide,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -33,6 +39,12 @@ pub struct Sound {
     pub decrackle_sensitivity: f32,
     /// Also removes the DC offset.
     pub rumble: bool,
+    /// 20 to 30: the rumble filter's cutoff.
+    pub rumble_hz: f32,
+    /// Left and right summed below `mono_bass_hz`, 80 to 150: records are cut with mono bass, so what differs there
+    /// is the turntable's vertical rumble.
+    pub mono_bass: bool,
+    pub mono_bass_hz: f32,
     /// Peak to −1 dBFS over the whole track.
     pub normalise: bool,
     pub colour: Colour,
@@ -50,6 +62,9 @@ impl Default for Sound {
             decrackle: true,
             decrackle_sensitivity: 0.5,
             rumble: true,
+            rumble_hz: 20.0,
+            mono_bass: true,
+            mono_bass_hz: 100.0,
             normalise: true,
             colour: Colour::Neutral,
             intensity: 0.5,
@@ -71,12 +86,15 @@ pub fn normalising_gain(peak: f32) -> f32 {
 /// Processes a track's frames as they come, in blocks of any size: as many come out as go in.
 pub struct Processor {
     dc: Option<[OnePole; 2]>,
-    rumble: Vec<[Biquad; 2]>,
+    rumble: Option<[Biquad; 2]>,
+    mono_bass: Option<[Crossover; 2]>,
     declicker: Option<Declicker>,
     decrackler: Option<Declicker>,
     deesser: Option<Deesser>,
     shelves: Vec<[Biquad; 2]>,
     saturation: f64,
+    punch: Option<Punch>,
+    wide: Option<Wide>,
     gain: f32,
 }
 
@@ -84,14 +102,13 @@ impl Processor {
     pub fn new(rate: u32, sound: &Sound) -> Self {
         let rate = f64::from(rate);
         let stereo = |b: Biquad| [b.clone(), b];
-        let mut rumble = Vec::new();
-        if sound.rumble {
-            // A 4th-order Butterworth high-pass: two biquads at these Qs; 20 Hz is below any record's music.
-            rumble.extend([0.5412, 1.3066].map(|q| stereo(Biquad::high_pass(rate, 20.0, q))));
-        }
-        let db = 2.5 * f64::from(sound.intensity.clamp(0.0, 1.0));
+        let rumble_hz = f64::from(sound.rumble_hz.clamp(20.0, 30.0));
+        let mono_bass_hz = f64::from(sound.mono_bass_hz.clamp(80.0, 150.0));
+        let intensity = f64::from(sound.intensity.clamp(0.0, 1.0));
+        let db = 2.5 * intensity;
         let mut shelves = Vec::new();
         let mut saturation = 0.0;
+        let (mut punch, mut wide) = (None, None);
         if db > 0.0 {
             let mut shelf = |shelf: fn(f64, f64, f64) -> Biquad, hz: f64, db: f64| {
                 // Shelves past Nyquist do not exist: low rates move them down.
@@ -108,13 +125,18 @@ impl Processor {
                     shelf(Biquad::low_shelf, 100.0, db);
                     saturation = 0.2 * db / 2.5;
                 }
+                Colour::Punch => punch = Some(Punch::new(rate, intensity)),
+                Colour::Wide => wide = Some(Wide::new(rate, intensity)),
             }
         }
         Self {
             dc: sound
                 .rumble
                 .then(|| [OnePole::new(rate), OnePole::new(rate)]),
-            rumble,
+            rumble: (sound.rumble)
+                .then(|| stereo(Biquad::high_pass(rate, rumble_hz, FRAC_1_SQRT_2))),
+            mono_bass: (sound.mono_bass)
+                .then(|| [(); 2].map(|_| Crossover::new(rate, mono_bass_hz))),
             declicker: sound.declick.then(|| Declicker::new(rate, &CLICKS)),
             decrackler: (sound.decrackle)
                 .then(|| Declicker::new(rate, &crackle(sound.decrackle_sensitivity))),
@@ -123,6 +145,8 @@ impl Processor {
                 .then(|| Deesser::new(rate, sound.deess_intensity)),
             shelves,
             saturation,
+            punch,
+            wide,
             gain: 1.0,
         }
     }
@@ -179,11 +203,25 @@ impl Processor {
                 *x = dc.run(*x);
             }
         }
-        run(&mut self.rumble, frame.map(|x| x as f32))
+        if let Some(rumble) = &mut self.rumble {
+            for (x, biquad) in frame.iter_mut().zip(rumble) {
+                *x = biquad.run(*x);
+            }
+        }
+        if let Some(split) = &mut self.mono_bass {
+            let [(left_low, left), (right_low, right)] = [0, 1].map(|c| split[c].split(frame[c]));
+            let low = (left_low + right_low) / 2.0;
+            frame = [low + left, low + right];
+        }
+        frame.map(|x| x as f32)
     }
 
     fn colour_and_gain(&mut self, from: usize, out: &mut [[f32; 2]]) {
-        if self.shelves.is_empty() && self.gain == 1.0 {
+        if self.shelves.is_empty()
+            && self.punch.is_none()
+            && self.wide.is_none()
+            && self.gain == 1.0
+        {
             return;
         }
         // Soft saturation with a unit slope at zero: it thickens peaks without changing the level of the rest.
@@ -191,6 +229,12 @@ impl Processor {
         let saturation = self.saturation as f32;
         for frame in &mut out[from..] {
             *frame = run(&mut self.shelves, *frame);
+            if let Some(punch) = &mut self.punch {
+                *frame = punch.run(*frame);
+            }
+            if let Some(wide) = &mut self.wide {
+                *frame = wide.run(*frame);
+            }
         }
         for x in out[from..].as_flattened_mut() {
             if saturation > 0.0 {
@@ -198,6 +242,55 @@ impl Processor {
             }
             *x *= self.gain;
         }
+    }
+}
+
+/// A 4th-order Linkwitz-Riley crossover: its two sides sum back to an all-pass, flat.
+struct Crossover {
+    low: [Biquad; 2],
+    high: [Biquad; 2],
+}
+
+impl Crossover {
+    fn new(rate: f64, hz: f64) -> Self {
+        let twice = |b: Biquad| [b.clone(), b];
+        Self {
+            low: twice(Biquad::low_pass(rate, hz, FRAC_1_SQRT_2)),
+            high: twice(Biquad::high_pass(rate, hz, FRAC_1_SQRT_2)),
+        }
+    }
+
+    fn split(&mut self, x: f64) -> (f64, f64) {
+        let run = |biquads: &mut [Biquad; 2]| biquads.iter_mut().fold(x, |x, b| b.run(x));
+        (run(&mut self.low), run(&mut self.high))
+    }
+}
+
+/// The side raised by up to 2 dB between shelves at 300 Hz and 8 kHz: the bass stays mono, the crackle above stays
+/// narrow, and the mid is untouched.
+struct Wide {
+    shelves: [Biquad; 2],
+    gain: f64,
+}
+
+impl Wide {
+    fn new(rate: f64, intensity: f64) -> Self {
+        let db = 2.0 * intensity;
+        Self {
+            shelves: [
+                Biquad::low_shelf(rate, 300.0, -db),
+                Biquad::high_shelf(rate, 8000.0, -db),
+            ],
+            gain: 10f64.powf(db / 20.0),
+        }
+    }
+
+    fn run(&mut self, [left, right]: [f32; 2]) -> [f32; 2] {
+        let (left, right) = (f64::from(left), f64::from(right));
+        let mid = (left + right) / 2.0;
+        let side =
+            self.gain * (self.shelves.iter_mut()).fold((left - right) / 2.0, |x, b| b.run(x));
+        [(mid + side) as f32, (mid - side) as f32]
     }
 }
 
@@ -249,6 +342,13 @@ impl Biquad {
             a: [a[1] / a[0], a[2] / a[0]],
             s: [0.0; 2],
         }
+    }
+
+    fn low_pass(rate: f64, hz: f64, q: f64) -> Self {
+        let (cos, sin) = ((TAU * hz / rate).cos(), (TAU * hz / rate).sin());
+        let alpha = sin / (2.0 * q);
+        let b = (1.0 - cos) / 2.0;
+        Self::new([b, 2.0 * b, b], [1.0 + alpha, -2.0 * cos, 1.0 - alpha])
     }
 
     fn high_pass(rate: f64, hz: f64, q: f64) -> Self {

@@ -11,9 +11,14 @@ struct SoundControls: View {
         LabeledContent("Decrackle sensitivity") { Slider(value: bind(\.decrackleSensitivity), in: 0...1) }
             .disabled(!sound.decrackle)
         Toggle("Remove rumble", isOn: bind(\.rumble))
+        LabeledContent("Rumble below \(Int(sound.rumbleHz)) Hz") { Slider(value: bind(\.rumbleHz), in: 20...30, step: 1) }
+            .disabled(!sound.rumble)
+        Toggle("Mono bass", isOn: bind(\.monoBass))
+        LabeledContent("Mono below \(Int(sound.monoBassHz)) Hz") { Slider(value: bind(\.monoBassHz), in: 80...150, step: 10) }
+            .disabled(!sound.monoBass)
         Toggle("Normalise", isOn: bind(\.normalise))
         Picker("Colour", selection: bind(\.colour)) {
-            ForEach([Colour.neutral, .warm, .bright, .club], id: \.self) { Text(String(describing: $0).capitalized) }
+            ForEach([Colour.neutral, .warm, .bright, .club, .punch, .wide], id: \.self) { Text(String(describing: $0).capitalized) }
         }
         LabeledContent("Intensity") { Slider(value: bind(\.intensity), in: 0...1) }
             .disabled(sound.colour == .neutral)

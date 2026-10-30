@@ -11,6 +11,9 @@ const NOTHING: Sound = Sound {
     decrackle: false,
     decrackle_sensitivity: 0.0,
     rumble: false,
+    rumble_hz: 20.0,
+    mono_bass: false,
+    mono_bass_hz: 100.0,
     normalise: false,
     colour: Colour::Neutral,
     intensity: 1.0,
@@ -105,20 +108,67 @@ fn a_dc_offset_is_removed() {
     assert!(mean.abs() < 1e-4, "mean {mean}");
 }
 
+fn steady_db(frames: &[[f32; 2]]) -> [f32; 2] {
+    let steady = &frames[2 * RATE as usize..];
+    [0, 1].map(|c| rms_db(&steady.iter().map(|f| f[c]).collect::<Vec<_>>()))
+}
+
+fn steady_change_db(sound: &Sound, frames: &[[f32; 2]]) -> [f32; 2] {
+    let [before, after] = [frames, &process(sound, frames).0].map(steady_db);
+    [after[0] - before[0], after[1] - before[1]]
+}
+
 #[test]
-fn rumble_at_10_hz_is_cut_by_20_db_while_1_khz_passes_within_half_a_db() {
-    let rumble_only = Sound {
-        rumble: true,
-        ..NOTHING
-    };
+fn the_rumble_filter_is_3_db_down_at_its_cutoff_and_12_db_an_octave_below_while_1_khz_passes() {
+    for hz in [20.0, 30.0] {
+        let rumble = Sound {
+            rumble: true,
+            rumble_hz: hz,
+            ..NOTHING
+        };
 
-    let rumble = left(&process(&rumble_only, &sine(10.0, 0.5, 4.0)).0);
-    let tone = left(&process(&rumble_only, &sine(1000.0, 0.5, 4.0)).0);
+        let [cutoff, _] = steady_change_db(&rumble, &sine(hz, 0.5, 4.0));
+        let [octave_below, _] = steady_change_db(&rumble, &sine(hz / 2.0, 0.5, 4.0));
+        let [tone, _] = steady_change_db(&rumble, &sine(1000.0, 0.5, 4.0));
 
-    let steady = 2 * RATE as usize..;
-    let original = rms_db(&left(&sine(10.0, 0.5, 4.0))[steady.clone()]);
-    assert!(rms_db(&rumble[steady.clone()]) - original < -20.0);
-    assert!((rms_db(&tone[steady]) - original).abs() < 0.5);
+        // The DC filter's 5 Hz corner takes up to 1 dB more an octave below 20 Hz.
+        assert!((-3.5..-2.9).contains(&cutoff), "{hz} Hz: {cutoff}");
+        assert!(
+            (-13.5..-12.0).contains(&octave_below),
+            "{hz} Hz: {octave_below}"
+        );
+        assert!(tone.abs() < 0.1, "{hz} Hz: {tone}");
+    }
+}
+
+const MONO_BASS: Sound = Sound {
+    mono_bass: true,
+    ..NOTHING
+};
+
+fn panned(frames: Vec<[f32; 2]>, right: f32) -> Vec<[f32; 2]> {
+    frames.into_iter().map(|[l, _]| [l, right * l]).collect()
+}
+
+#[test]
+fn mono_bass_removes_anti_phase_bass_below_its_crossover() {
+    let [left, right] = steady_change_db(&MONO_BASS, &panned(sine(40.0, 0.5, 4.0), -1.0));
+
+    assert!(left < -30.0 && right < -30.0, "{left} {right}");
+}
+
+#[test]
+fn mono_bass_leaves_in_phase_bass_and_a_one_sided_tone_above_its_crossover_unchanged() {
+    let bass = steady_change_db(&MONO_BASS, &sine(40.0, 0.5, 4.0));
+    let one_sided = process(&MONO_BASS, &panned(sine(1000.0, 0.5, 4.0), 0.0)).0;
+
+    assert!(bass.iter().all(|db| db.abs() < 0.1), "{bass:?}");
+    let [left, right] = steady_db(&one_sided);
+    assert!(
+        (left - steady_db(&sine(1000.0, 0.5, 4.0))[0]).abs() < 0.1,
+        "{left}"
+    );
+    assert!(right < -60.0, "{right}");
 }
 
 #[test]
@@ -228,6 +278,80 @@ fn club_lifts_the_bass_by_at_most_3_db() {
     assert!(0.5 < low && low <= 3.0, "low {low}");
 }
 
+const PUNCH: Sound = Sound {
+    colour: Colour::Punch,
+    ..NOTHING
+};
+
+#[test]
+fn punch_turns_down_swells_against_the_music_around_them() {
+    // 150 ms 12 dB swells every 2 s, rising over 40 ms: slower than the attack.
+    let swells: Vec<_> = (pink(10).into_iter().enumerate())
+        .map(|(i, frame)| {
+            let t = (i % (2 * RATE as usize)) as f32 / RATE as f32;
+            let rise = (t / 0.04).min(1.0).min((0.19 - t) / 0.04).max(0.0);
+            frame.map(|x| x * (1.0 + 3.0 * rise))
+        })
+        .collect();
+    // The last swell's steady top, and the music after it.
+    let contrast_db = |frames: &[[f32; 2]]| {
+        let swell = 8 * RATE as usize;
+        rms_db(&left(&frames[swell + 2000..swell + 7000]))
+            - rms_db(&left(&frames[swell + 20_000..swell + 80_000]))
+    };
+
+    let (out, _) = process(&PUNCH, &swells);
+
+    let lowered = contrast_db(&swells) - contrast_db(&out);
+    assert!(lowered > 0.5, "{lowered}");
+}
+
+/// The level of `quiet` after `loud`, both processed and normalised as export does.
+fn normalised_quiet_db(sound: &Sound, loud: &[[f32; 2]], quiet: &[[f32; 2]]) -> f32 {
+    let track = [loud, quiet].concat();
+    let (measured, _) = process_at_96_khz(sound, &track, 1.0);
+    let peak = (measured.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    let (out, _) = process_at_96_khz(sound, &track, normalising_gain(peak));
+    rms_db(&left(&out[loud.len()..]))
+}
+
+#[test]
+fn punch_raises_a_quiet_passage_after_loud_music_by_at_most_1_db_once_normalised() {
+    let loud = [house(0.9), house(0.9)].concat();
+    let quiet = house(0.009);
+
+    let raised =
+        normalised_quiet_db(&PUNCH, &loud, &quiet) - normalised_quiet_db(&NOTHING, &loud, &quiet);
+
+    assert!((0.0..=1.0).contains(&raised), "{raised}");
+}
+
+const WIDE: Sound = Sound {
+    colour: Colour::Wide,
+    ..NOTHING
+};
+
+#[test]
+fn wide_leaves_mono_content_unchanged() {
+    let noise = pink(1);
+
+    let (out, _) = process(&WIDE, &noise);
+
+    assert_eq!(out, noise);
+}
+
+#[test]
+fn wide_raises_the_side_by_up_to_2_db_between_300_hz_and_8_khz_but_not_the_bass_or_the_top_octave()
+{
+    let side = |hz: f32| steady_change_db(&WIDE, &panned(sine(hz, 0.5, 4.0), -1.0))[0];
+
+    let (bass, middle, top) = (side(100.0), side(2000.0), side(16_000.0));
+
+    assert!((1.5..=2.0).contains(&middle), "{middle}");
+    assert!(bass.abs() < 0.3, "{bass}");
+    assert!(top.abs() < 0.3, "{top}");
+}
+
 #[test]
 fn neutral_without_processing_is_a_bit_identical_passthrough() {
     let noise = pink(1);
@@ -273,11 +397,12 @@ fn process_at_96_khz(sound: &Sound, frames: &[[f32; 2]], gain: f32) -> (Vec<[f32
 }
 
 #[test]
-fn the_default_sound_declicks_but_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filter_alone()
+fn the_default_sound_declicks_but_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filter_and_mono_bass_alone()
  {
     let music = house(0.9);
-    let rumble = Sound {
+    let filters = Sound {
         rumble: true,
+        mono_bass: true,
         ..NOTHING
     };
 
@@ -285,7 +410,7 @@ fn the_default_sound_declicks_but_leaves_spiky_hi_hats_over_kick_and_bass_to_the
 
     assert!(Sound::default().declick);
     assert_eq!(clicks, 0);
-    assert_eq!(out, process_at_96_khz(&rumble, &music, 1.0).0);
+    assert_eq!(out, process_at_96_khz(&filters, &music, 1.0).0);
 }
 
 #[test]

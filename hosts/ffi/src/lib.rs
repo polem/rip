@@ -130,6 +130,9 @@ pub struct Sound {
     pub decrackle: bool,
     pub decrackle_sensitivity: f32,
     pub rumble: bool,
+    pub rumble_hz: f32,
+    pub mono_bass: bool,
+    pub mono_bass_hz: f32,
     pub normalise: bool,
     pub colour: Colour,
     pub intensity: f32,
@@ -143,6 +146,8 @@ pub enum Colour {
     Warm,
     Bright,
     Club,
+    Punch,
+    Wide,
 }
 
 #[uniffi::remote(Record)]

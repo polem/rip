@@ -37,6 +37,27 @@ fun SoundControls(sound: Sound, set: (Sound) -> Unit) {
         onValueChangeFinished = { set(sound.copy(decrackleSensitivity = sensitivity)) },
     )
     Toggle("Remove rumble", sound.rumble) { set(sound.copy(rumble = it)) }
+    var rumbleHz by remember(sound.rumbleHz) { mutableFloatStateOf(sound.rumbleHz) }
+    Text("Rumble below ${rumbleHz.toInt()} Hz")
+    Slider(
+        rumbleHz,
+        { rumbleHz = it },
+        enabled = sound.rumble,
+        valueRange = 20f..30f,
+        steps = 9,
+        onValueChangeFinished = { set(sound.copy(rumbleHz = rumbleHz)) },
+    )
+    Toggle("Mono bass", sound.monoBass) { set(sound.copy(monoBass = it)) }
+    var monoBassHz by remember(sound.monoBassHz) { mutableFloatStateOf(sound.monoBassHz) }
+    Text("Mono below ${monoBassHz.toInt()} Hz")
+    Slider(
+        monoBassHz,
+        { monoBassHz = it },
+        enabled = sound.monoBass,
+        valueRange = 80f..150f,
+        steps = 6,
+        onValueChangeFinished = { set(sound.copy(monoBassHz = monoBassHz)) },
+    )
     Toggle("Normalise", sound.normalise) { set(sound.copy(normalise = it)) }
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Colour.entries.forEach { colour ->
