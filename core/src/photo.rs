@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::album::Field;
+use crate::names;
 use crate::release::{Criteria, ReleaseTrack};
 
 /// Words printed beside numbers on sleeves and labels that are no catalogue number's prefix.
@@ -61,6 +62,13 @@ pub struct Reading {
     pub catalogue_number: String,
     pub barcode: String,
     pub tracks: Vec<ReleaseTrack>,
+    pub remixer: String,
+    pub producer: String,
+    /// As printed: `℗ 1997 Strictly Records Ltd.`.
+    pub copyright: String,
+    /// The artist and title a language model would search the release by, when it read the photos.
+    pub search_artist: String,
+    pub search_title: String,
 }
 
 impl Reading {
@@ -95,6 +103,8 @@ pub fn read(photos: &[Photo]) -> Reading {
     names.truncate(2);
     names.sort_by_key(|(order, _)| *order);
     let mut names = names.into_iter().map(|(_, name)| name);
+    let texts = texts(photos);
+    let (remixer, producer, copyright) = names::credits(&lines(&texts).collect::<Vec<_>>());
     Reading {
         artist: names.next().unwrap_or_default(),
         title: names.next().unwrap_or_default(),
@@ -103,6 +113,10 @@ pub fn read(photos: &[Photo]) -> Reading {
         catalogue_number: found.catalogue_number.unwrap_or_default(),
         barcode: found.barcode.unwrap_or_default(),
         tracks: tracks(photos),
+        remixer,
+        producer,
+        copyright,
+        ..Reading::default()
     }
 }
 

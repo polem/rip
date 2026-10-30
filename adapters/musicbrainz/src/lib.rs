@@ -235,6 +235,7 @@ pub fn release_from_json(json: &str) -> Result<Release> {
             title: t.title,
             seconds: t.length.map(|ms| (ms + 500) / 1000),
             musicbrainz_recording: Some(t.recording.id),
+            ..ReleaseTrack::default()
         })
         .collect();
     Ok(Release {

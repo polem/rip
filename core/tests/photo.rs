@@ -144,6 +144,8 @@ fn a_sleeve_s_front_and_back_read_as_a_whole_reading() {
                 track("A1", "One More Time", Some(320)),
                 track("A2", "Aerodynamic", None),
             ],
+            copyright: "℗ 2001 Virgin Records Ltd.".to_string(),
+            ..Reading::default()
         }
     );
 }

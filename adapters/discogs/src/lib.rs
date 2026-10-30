@@ -319,7 +319,7 @@ pub fn release_from_json(json: &str) -> Result<Release> {
             position: t.position,
             title: t.title,
             seconds: seconds(&t.duration),
-            musicbrainz_recording: None,
+            ..ReleaseTrack::default()
         })
         .collect();
     Ok(Release {

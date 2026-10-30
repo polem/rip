@@ -4,6 +4,7 @@ pub mod album;
 pub mod contributions;
 pub mod inputs;
 pub mod levels;
+pub mod names;
 pub mod photo;
 pub mod player;
 pub mod ports;

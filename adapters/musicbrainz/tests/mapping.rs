@@ -27,6 +27,7 @@ fn a_release_maps_to_the_domain() {
                     artist: "".into(),
                     seconds: Some(212),
                     musicbrainz_recording: Some("8f3471b5-7e6a-48da-86a9-c1c07a0f47ae".into()),
+                    ..ReleaseTrack::default()
                 },
                 ReleaseTrack {
                     position: "B".into(),
@@ -34,6 +35,7 @@ fn a_release_maps_to_the_domain() {
                     artist: "".into(),
                     seconds: Some(210),
                     musicbrainz_recording: Some("a45eb41b-5005-41b8-a0c9-17ba56ee3635".into()),
+                    ..ReleaseTrack::default()
                 },
             ],
             cover: Some(
@@ -73,6 +75,7 @@ fn a_release_spans_its_media_with_each_tracks_own_artist() {
                 artist: "".into(),
                 seconds: None,
                 musicbrainz_recording: Some("r1".into()),
+                ..ReleaseTrack::default()
             },
             ReleaseTrack {
                 position: "C1".into(),
@@ -80,6 +83,7 @@ fn a_release_spans_its_media_with_each_tracks_own_artist() {
                 artist: "A feat. C".into(),
                 seconds: Some(61),
                 musicbrainz_recording: Some("r2".into()),
+                ..ReleaseTrack::default()
             },
         ]
     );

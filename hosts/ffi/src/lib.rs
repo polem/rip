@@ -33,6 +33,9 @@ pub struct Album {
     pub catalogue_number: String,
     pub barcode: String,
     pub country: String,
+    pub remixer: String,
+    pub producer: String,
+    pub copyright: String,
     pub discs: u32,
     pub size: String,
     pub discogs_id: Option<String>,
@@ -56,6 +59,11 @@ pub struct Reading {
     pub catalogue_number: String,
     pub barcode: String,
     pub tracks: Vec<ReleaseTrack>,
+    pub remixer: String,
+    pub producer: String,
+    pub copyright: String,
+    pub search_artist: String,
+    pub search_title: String,
 }
 
 #[uniffi::remote(Record)]
@@ -65,6 +73,8 @@ pub struct ReleaseTrack {
     pub artist: String,
     pub seconds: Option<u32>,
     pub musicbrainz_recording: Option<String>,
+    pub remixer: String,
+    pub producer: String,
 }
 
 #[uniffi::remote(Enum)]
@@ -159,6 +169,8 @@ pub struct Track {
     pub tuning_cents: Option<f32>,
     pub sound: Option<Sound>,
     pub grid: Option<BeatGrid>,
+    pub remixer: String,
+    pub producer: String,
 }
 
 #[uniffi::remote(Record)]
@@ -373,6 +385,11 @@ impl Ripper {
 
     pub fn set_sources(&self, sources: Vec<Source>) {
         self.ripper.set_sources(sources);
+    }
+
+    /// Whether names read off photos are cleaned: shouted capitals in title case, versions in brackets.
+    pub fn set_clean_names(&self, on: bool) {
+        self.ripper.set_clean_names(on);
     }
 
     pub fn apply_photos(&self, album: String, photos: Vec<Photo>) -> Result<Album> {

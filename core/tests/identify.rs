@@ -643,3 +643,28 @@ fn a_field_a_reading_leaves_empty_stays_the_next_reading_s_to_replace() {
 
     assert_eq!(album.artist, "Artist");
 }
+
+#[test]
+fn a_reading_s_names_are_cleaned_unless_switched_off_and_its_credits_fill_the_album_and_tracks() {
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+    let reading = || Reading {
+        artist: "DJ SNEAK".to_string(),
+        copyright: "℗ 1997 Strictly Rhythm".to_string(),
+        tracks: vec![ReleaseTrack {
+            remixer: "Silk".to_string(),
+            ..read_track("A", "YOU CAN'T HIDE", None)
+        }],
+        ..Reading::default()
+    };
+
+    let cleaned = ripper.apply_reading("1", reading()).unwrap();
+    ripper.set_clean_names(false);
+    let printed = ripper.apply_reading("1", reading()).unwrap();
+
+    assert_eq!(cleaned.artist, "DJ Sneak");
+    assert_eq!(titles(&cleaned, 0), ["You Can't Hide"]);
+    assert_eq!(cleaned.copyright, "℗ 1997 Strictly Rhythm");
+    assert_eq!(cleaned.sides[0].tracks[0].remixer, "Silk");
+    assert_eq!(printed.artist, "DJ SNEAK");
+    assert_eq!(titles(&printed, 0), ["YOU CAN'T HIDE"]);
+}

@@ -44,6 +44,9 @@ class Library(private val context: Context) {
         private set
     var searchMusicBrainz by mutableStateOf(settings.getBoolean(SEARCH_MUSICBRAINZ, true))
         private set
+    /** Title-cases shouted names read off photos and puts their versions in brackets. */
+    var cleanNames by mutableStateOf(settings.getBoolean(CLEAN_NAMES, true))
+        private set
     /** Plays the input in the headphones while recording. */
     var listen by mutableStateOf(settings.getBoolean(LISTEN, false))
         private set
@@ -73,6 +76,7 @@ class Library(private val context: Context) {
         acoustidKey = secrets.read(ACOUSTID)
         ripper.setAcoustidKey(acoustidKey)
         ripper.setSources(sources)
+        ripper.setCleanNames(cleanNames)
         ripper.setMonitor(listen)
         ripper.setStopAfterSilence(stopAfterSilence.toUInt())
     }
@@ -157,6 +161,12 @@ class Library(private val context: Context) {
         searchDiscogs = discogs
         searchMusicBrainz = musicBrainz
         ripper.setSources(sources)
+    }
+
+    fun cleanNames(on: Boolean) {
+        settings.edit().putBoolean(CLEAN_NAMES, on).apply()
+        cleanNames = on
+        ripper.setCleanNames(on)
     }
 
     fun saveAcoustidKey(key: String?) {
@@ -251,6 +261,7 @@ private const val DISCOGS = "discogs"
 private const val ACOUSTID = "acoustid"
 private const val SEARCH_DISCOGS = "searchDiscogs"
 private const val SEARCH_MUSICBRAINZ = "searchMusicBrainz"
+private const val CLEAN_NAMES = "cleanNames"
 private const val LISTEN = "listen"
 private const val STOP_AFTER_SILENCE = "stopAfterSilence"
 private const val EXPORTS = "exports"

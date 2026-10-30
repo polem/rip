@@ -16,6 +16,10 @@ pub struct Album {
     pub catalogue_number: String,
     pub barcode: String,
     pub country: String,
+    pub remixer: String,
+    pub producer: String,
+    /// As printed: `℗ 1997 Strictly Records Ltd.`.
+    pub copyright: String,
     /// Discs in the set, `DISCTOTAL`: sides A and B are disc 1, C and D disc 2.
     pub discs: u32,
     /// The discs' diameter: `7"`, `10"`, `12"`; empty when unknown.
@@ -107,6 +111,9 @@ pub struct Track {
     /// Overrides the album's.
     pub sound: Option<Sound>,
     pub grid: Option<BeatGrid>,
+    /// Empty when it is the album's, as are its producer.
+    pub remixer: String,
+    pub producer: String,
 }
 
 /// A track's steady beat.
@@ -335,6 +342,9 @@ impl Album {
                     ("VINYLTRACK", &position),
                     ("BPM", &bpm),
                     ("INITIALKEY", track.key.as_deref().unwrap_or_default()),
+                    ("REMIXER", or(&track.remixer, self.remixer.trim())),
+                    ("PRODUCER", or(&track.producer, self.producer.trim())),
+                    ("COPYRIGHT", self.copyright.trim()),
                 ]
                 .into_iter()
                 .filter(|(_, v)| !v.is_empty())

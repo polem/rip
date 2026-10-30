@@ -50,6 +50,7 @@ fn mp4(file: Vec<u8>, tags: &[(String, String)], jpeg: Option<Vec<u8>>) -> Resul
             "DISCNUMBER" => atoms.set_disc_number(value.parse()?),
             "DISCTOTAL" => atoms.set_total_discs(value.parse()?),
             "BPM" => atoms.set_bpm(value.parse()?),
+            "COPYRIGHT" => atoms.set_copyright(value),
             key => {
                 let name = match key {
                     "MUSICBRAINZ_ALBUMID" => "MusicBrainz Album Id",
