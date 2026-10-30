@@ -10,6 +10,8 @@ export CXX_aarch64_linux_android=$bin/aarch64-linux-android29-clang++
 export AR_aarch64_linux_android=$bin/llvm-ar
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 cd "$(dirname "$0")/.."
+# Discogs and AcoustID keys, kept out of git.
+[ -f .env ] && . ./.env
 cargo build -p rip-ffi --release --lib --target aarch64-linux-android
 library=target/aarch64-linux-android/release/librip_ffi.so
 app=android/app/src/main

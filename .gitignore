@@ -9,3 +9,4 @@ android/app/src/main/jniLibs/
 android/app/src/main/java/uniffi/
 ios/build/
 .claude/
+.env

@@ -5,6 +5,8 @@ set -eu
 export IPHONEOS_DEPLOYMENT_TARGET=18.0 MACOSX_DEPLOYMENT_TARGET=15.0
 export CARGO_PROFILE_RELEASE_LTO=fat CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1
 cd "$(dirname "$0")/.."
+# Discogs and AcoustID keys, kept out of git.
+[ -f .env ] && . ./.env
 generated=ios/Generated
 for target in aarch64-apple-ios aarch64-apple-ios-sim aarch64-apple-darwin; do
     cargo build -p rip-ffi --release --lib --target "$target"
