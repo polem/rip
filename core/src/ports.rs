@@ -79,6 +79,27 @@ pub trait Catalog: Send + Sync {
 pub trait Fingerprints: Send + Sync {
     /// `mono` is up to the first two minutes of a track at `FINGERPRINT_RATE`; `seconds` the whole track's length.
     fn releases(&self, mono: &[i16], seconds: u32) -> Result<Vec<Candidate>>;
+    /// Contributes the fingerprints in the name of the user whose API key is `user`: returns each submission's
+    /// id, in order.
+    fn submit(&self, user: &str, submissions: &[Submission]) -> Result<Vec<u64>>;
+    fn submission_status(&self, ids: &[u64]) -> Result<Vec<SubmissionStatus>>;
+}
+
+/// A recording's sound, to fingerprint for the catalogue.
+pub struct Submission {
+    /// As `Fingerprints::releases` takes them.
+    pub mono: Vec<i16>,
+    pub seconds: u32,
+    pub musicbrainz_recording: String,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct SubmissionStatus {
+    pub id: u64,
+    /// `pending` or `imported`.
+    pub status: String,
+    /// The AcoustID it was imported into.
+    pub acoustid: Option<String>,
 }
 
 /// What fingerprints are taken at: Chromaprint's own rate, so the adapter resamples nothing.

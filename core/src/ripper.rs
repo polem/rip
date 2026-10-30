@@ -11,13 +11,14 @@ use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, RingBuffer};
 
-use crate::album::{Album, Exported, Side, side_name};
+use crate::album::{Album, Exported, Side, Track, side_name};
 use crate::levels::{self, Meter};
 use crate::ports::{
-    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Store, TakeWriter,
+    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Store, Submission,
+    SubmissionStatus, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
-use crate::{speed, split};
+use crate::{contributions, speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
 const BUFFER_FRAMES: usize = 4 * 96_000;
@@ -392,17 +393,8 @@ impl Ripper {
         let album = self.store.album(album)?;
         let side = album.sides.get(side).context("no such side")?;
         let track = side.tracks.get(track).context("no such track")?;
-        let length = track.end - track.start;
-        let frames = length.min(FINGERPRINT_SECONDS * u64::from(side.rate));
-        let mut mono = Vec::with_capacity(usize::try_from(frames)?);
-        self.store
-            .read(&album.id, &side.file, track.start, frames, &mut |chunk| {
-                mono.extend(chunk.iter().map(|[l, r]| (l + r) / 2.0));
-            })?;
-        fingerprints.releases(
-            &resample(&mono, side.rate, FINGERPRINT_RATE),
-            u32::try_from(length / u64::from(side.rate))?,
-        )
+        let (mono, seconds) = self.fingerprint_sound(&album.id, side, track)?;
+        fingerprints.releases(&mono, seconds)
     }
 
     /// Names the album and its tracks after a catalogue's release: a side whose track count differs from the
@@ -478,6 +470,64 @@ impl Ripper {
         f(self.store.as_ref(), &album.id, s)?;
         self.store.save(&album)?;
         Ok(album)
+    }
+
+    /// Submits to the fingerprint service, in the name of the user whose API key is `user`, the sound of every
+    /// track identified with a MusicBrainz recording: only once the user agreed to it.
+    pub fn submit_fingerprints(&self, album: &str, user: &str) -> Result<Vec<u64>> {
+        let fingerprints = self
+            .fingerprints
+            .as_ref()
+            .context("no fingerprint service")?;
+        let album = self.store.album(album)?;
+        let submissions = (album.sides.iter())
+            .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
+            .filter_map(|(side, track)| Some((side, track, track.musicbrainz_recording.clone()?)))
+            .map(|(side, track, recording)| {
+                let (mono, seconds) = self.fingerprint_sound(&album.id, side, track)?;
+                Ok(Submission {
+                    mono,
+                    seconds,
+                    musicbrainz_recording: recording,
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        ensure!(
+            !submissions.is_empty(),
+            "no track has a MusicBrainz recording"
+        );
+        fingerprints.submit(user, &submissions)
+    }
+
+    pub fn submission_status(&self, ids: &[u64]) -> Result<Vec<SubmissionStatus>> {
+        (self.fingerprints.as_ref())
+            .context("no fingerprint service")?
+            .submission_status(ids)
+    }
+
+    /// A page opening MusicBrainz's release editor filled with the album, for a release missing from it.
+    pub fn musicbrainz_seed(&self, album: &str) -> Result<String> {
+        Ok(contributions::musicbrainz_seed(&self.store.album(album)?))
+    }
+
+    /// Up to the track's first `FINGERPRINT_SECONDS` in mono at `FINGERPRINT_RATE`, and its whole length in seconds.
+    fn fingerprint_sound(
+        &self,
+        album: &str,
+        side: &Side,
+        track: &Track,
+    ) -> Result<(Vec<i16>, u32)> {
+        let length = track.end - track.start;
+        let frames = length.min(FINGERPRINT_SECONDS * u64::from(side.rate));
+        let mut mono = Vec::with_capacity(usize::try_from(frames)?);
+        self.store
+            .read(album, &side.file, track.start, frames, &mut |chunk| {
+                mono.extend(chunk.iter().map(|[l, r]| (l + r) / 2.0));
+            })?;
+        Ok((
+            resample(&mono, side.rate, FINGERPRINT_RATE),
+            u32::try_from(length / u64::from(side.rate))?,
+        ))
     }
 }
 

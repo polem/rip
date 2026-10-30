@@ -1,6 +1,7 @@
 //! Ripping vinyl: a record's sides are recorded, split into tracks at their silences, and exported tagged.
 
 pub mod album;
+pub mod contributions;
 pub mod levels;
 pub mod photo;
 pub mod ports;
