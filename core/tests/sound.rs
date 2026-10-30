@@ -231,3 +231,68 @@ fn neutral_without_processing_is_a_bit_identical_passthrough() {
 
     assert_eq!(out, noise);
 }
+
+/// Two bars at 125 bpm and 96 kHz: a kick on every beat over a 55 Hz bass, and a spiky hi-hat on every sixteenth that
+/// the declicker takes for clicks.
+fn house(level: f32) -> Vec<[f32; 2]> {
+    let rate = 96_000.0;
+    let sixteenth = (rate * 60.0 / 125.0 / 4.0) as usize;
+    let mut state = 0x9e37_79b9_u32;
+    (0..32 * sixteenth)
+        .map(|i| {
+            let t = i as f32 / rate;
+            let since_beat = (i % (4 * sixteenth)) as f32 / rate;
+            let since_hat = (i % sixteenth) as f32 / rate;
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            let noise = state as f32 / u32::MAX as f32 - 0.5;
+            let kick = (-since_beat / 0.08).exp()
+                * (TAU * (50.0 + 100.0 * (-since_beat / 0.02).exp()) * since_beat).sin();
+            let bass = (TAU * 55.0 * t).sin();
+            let hat = noise * noise * noise * 8.0 * (-since_hat / 0.04).exp();
+            let x = level * (0.5 * kick + 0.3 * bass + 0.2 * hat);
+            [x, 0.9 * x]
+        })
+        .collect()
+}
+
+fn process_at_96_khz(sound: &Sound, frames: &[[f32; 2]], gain: f32) -> (Vec<[f32; 2]>, usize) {
+    let mut processor = Processor::new(96_000, sound).with_gain(gain);
+    let mut out = Vec::new();
+    for block in frames.chunks(4096) {
+        processor.process(block, &mut out);
+    }
+    processor.finish(&mut out);
+    (out, processor.clicks())
+}
+
+#[test]
+fn the_default_sound_leaves_spiky_hi_hats_over_kick_and_bass_to_the_rumble_filter_alone() {
+    let music = house(0.9);
+    let rumble = Sound {
+        rumble: true,
+        ..NOTHING
+    };
+
+    let (out, clicks) = process_at_96_khz(&Sound::default(), &music, 1.0);
+
+    assert_eq!(clicks, 0);
+    assert_eq!(out, process_at_96_khz(&rumble, &music, 1.0).0);
+}
+
+#[test]
+fn the_full_chain_on_loud_kick_and_bass_peaks_at_minus_1_dbfs_without_clipping() {
+    let music = house(1.0);
+    let sound = Sound {
+        declick: true,
+        ..Sound::default()
+    };
+    let (measured, _) = process_at_96_khz(&sound, &music, 1.0);
+    let peak = (measured.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+
+    let (out, _) = process_at_96_khz(&sound, &music, normalising_gain(peak));
+
+    let peak = (out.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    assert!((20.0 * peak.log10() + 1.0).abs() < 1e-3, "peak {peak}");
+}

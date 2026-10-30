@@ -17,6 +17,9 @@ pub enum Colour {
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Sound {
+    /// Off by default: on real records it still mistakes hi-hats and other transients for clicks and audibly smears
+    /// them. Stored under a new key so the `true` every album saved from the old default is dropped.
+    #[serde(rename = "repair_clicks")]
     pub declick: bool,
     /// Also removes the DC offset.
     pub rumble: bool,
@@ -30,7 +33,7 @@ pub struct Sound {
 impl Default for Sound {
     fn default() -> Self {
         Self {
-            declick: true,
+            declick: false,
             rumble: true,
             normalise: true,
             colour: Colour::Neutral,
@@ -353,13 +356,19 @@ impl Declicker {
         let base = self.mean[c].max(FLOOR);
         let mut residual = self.residual(c, n).abs();
         if self.decided >= self.clear[c] && residual > ONSET * base {
-            let end = (n..n + self.gap)
-                .rev()
-                .find(|&i| self.residual(c, i).abs() > END * base)
-                .unwrap_or(n);
+            // The click ends at the last loud residual followed by a whole predictor's reach of quiet ones: music's
+            // residual crosses END somewhere in any 2 ms, so the last crossing in the window is no end.
+            let mut end = n;
+            let mut i = n + 1;
+            while i <= end + ORDER && i < n + self.gap + ORDER {
+                if self.residual(c, i).abs() > END * base {
+                    end = i;
+                }
+                i += 1;
+            }
             let after = end + 1 + ORDER..end + 1 + ORDER + self.gap;
             let settled = after.map(|i| self.residual(c, i).abs()).sum::<f32>() / self.gap as f32;
-            if settled < SETTLED * base && self.repair(c, n, end) {
+            if end < n + self.gap && settled < SETTLED * base && self.repair(c, n, end) {
                 self.clear[c] = self.decided + end + 1 + ORDER - n;
                 self.clicks += 1;
                 residual = self.residual(c, n).abs();
