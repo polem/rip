@@ -17,7 +17,9 @@ use serde::Serialize;
 use crate::album::{
     Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode, Track, side_name,
 };
-use crate::levels::{self, HIGH_PASS_HZ, LEVELS_PER_SECOND, Level, Meter, Silence, db, quantile};
+use crate::levels::{
+    self, LEVELS_PER_SECOND, Level, Meter, SILENCE_DB, Silence, db, quantile, window,
+};
 use crate::locked_groove::LockedGroove;
 use crate::loudness::{self, Loudness};
 use crate::photo::{self, Photo, PhotoKind, Reading};
@@ -69,10 +71,16 @@ const RESPLIT_SECONDS: usize = 5;
 const PRE_ROLL_SECONDS: usize = 10;
 /// Seconds of a recording the classifier's probabilities may lag behind before its levels decide when it stops.
 const MUSIC_LAG_SECONDS: usize = 10;
-/// How far above the surface noise the level of a record's music stays, and for how long, once it starts: a pop or
-/// a knock on the turntable is shorter.
+/// How far above the floor heard while armed, the needle up, the level stays once the needle drops, and for how long:
+/// its surface noise rises about 20 dB over the hum, a beat-only intro carries little above 150 Hz, and a pop or a
+/// knock on the turntable is shorter.
 const START_ABOVE_DB: f32 = 12.0;
-const START_LEVELS: u32 = 2 * LEVELS_PER_SECOND;
+const START_LEVELS: u32 = LEVELS_PER_SECOND;
+/// Armed this long with nine levels in ten over `SILENCE_DB`, the needle was already playing: the take starts at once.
+const PLAYING_LEVELS: usize = 2 * LEVELS_PER_SECOND as usize;
+/// Armed this long at or below `NO_SIGNAL_DB`, the input carries nothing: the wrong interface or pair.
+const NO_SIGNAL_DB: f32 = -90.0;
+const NO_SIGNAL_LEVELS: u32 = 3 * LEVELS_PER_SECOND;
 
 pub struct Ripper {
     capture: Arc<dyn Capture>,
@@ -110,6 +118,8 @@ pub struct Status {
     pub recording: bool,
     /// Waiting for the record to start: the meters run, nothing is written yet.
     pub armed: bool,
+    /// Armed, the input stayed at digital silence for the last few seconds: the wrong interface or pair.
+    pub no_signal: bool,
     pub rate: u32,
     pub frames: u64,
     /// Each channel's peak in dBFS, held and falling back as meters do.
@@ -158,6 +168,13 @@ struct Recording {
     polled: Instant,
 }
 
+impl Recording {
+    fn close(self) -> Result<Album> {
+        self.shared.stop.store(true, Ordering::Release);
+        (self.writer.join()).map_err(|_| anyhow!("the take's writer panicked"))?
+    }
+}
+
 #[derive(Default)]
 struct Shared {
     stop: AtomicBool,
@@ -173,6 +190,8 @@ struct Shared {
     armed: AtomicBool,
     /// Asked to start the take now.
     begin: AtomicBool,
+    /// Armed on an input at digital silence.
+    no_signal: AtomicBool,
     /// Frames of the take readable from the store.
     flushed: AtomicU64,
     /// The take is written: its tracks are found whole, no longer as it goes.
@@ -294,8 +313,8 @@ impl Ripper {
     }
 
     /// Whether the next recording waits for the record to start: its input open, nothing is written until the level
-    /// stays 12 dB above the surface noise for two seconds, or the host's classifier surely hears music for two; the
-    /// take then starts with the `PRE_ROLL_SECONDS` before.
+    /// stays 12 dB above the floor heard while armed for a second, or the host's classifier surely hears music for
+    /// two, or at once when the needle was already playing; the take then starts with the `PRE_ROLL_SECONDS` before.
     pub fn set_auto_start(&self, on: bool) {
         self.auto_start.store(on, Ordering::Relaxed);
     }
@@ -567,7 +586,8 @@ impl Ripper {
         self.open(album, input, pair, Some(false))
     }
 
-    /// Starts the take of an armed recording now, without what it heard before.
+    /// Starts the take of an open input now: an armed recording's with the `PRE_ROLL_SECONDS` before, a listened
+    /// one's without.
     pub fn begin(&self) {
         if let Some(r) = self.recording.lock().unwrap().as_ref() {
             r.shared.begin.store(true, Ordering::Release);
@@ -677,6 +697,8 @@ impl Ripper {
             recording: !r.writer.is_finished(),
             stop_reason: r.shared.stop_reason.get().copied(),
             armed: r.shared.armed.load(Ordering::Acquire),
+            no_signal: r.shared.armed.load(Ordering::Acquire)
+                && r.shared.no_signal.load(Ordering::Relaxed),
             tracks: r.shared.live.lock().unwrap().clone(),
             rate: r.rate,
             frames,
@@ -726,10 +748,14 @@ impl Ripper {
     /// as far as it was written, and the failure returned.
     pub fn stop(&self) -> Result<Album> {
         let r = (self.recording.lock().unwrap().take()).context("not recording")?;
-        r.shared.stop.store(true, Ordering::Release);
-        r.writer
-            .join()
-            .map_err(|_| anyhow!("the take's writer panicked"))?
+        r.close()
+    }
+
+    /// Closes the input of an armed or listened recording, none open being no failure: a take started meanwhile is
+    /// saved as `stop` saves it.
+    pub fn disarm(&self) -> Result<()> {
+        let recording = self.recording.lock().unwrap().take();
+        recording.map_or(Ok(()), |r| r.close().map(drop))
     }
 
     /// Plays side `side` from frame `from`, through its tracks' sound when `processed`: switching between raw and
@@ -1529,15 +1555,20 @@ impl Writer {
                             State::Armed(armed) => {
                                 let begun = self.shared.begin.load(Ordering::Acquire);
                                 let started = armed.push(part, &self.shared);
-                                let Some((head, why)) = started.or_else(|| {
-                                    begun.then(|| (armed.now(), "start: by the user".to_string()))
-                                }) else {
+                                let Some(why) = started
+                                    .or_else(|| begun.then(|| "start: by the user".to_string()))
+                                else {
                                     self.log.hear(part, Some(armed.floor_db));
                                     continue;
                                 };
                                 self.log.decide(why);
+                                let head = if armed.auto {
+                                    armed.second
+                                } else {
+                                    armed.now()
+                                };
                                 let mut preroll = std::mem::take(&mut armed.preroll);
-                                if begun {
+                                if !armed.auto {
                                     preroll.clear();
                                 }
                                 let mut recorded = Recorded::begin(
@@ -1597,7 +1628,15 @@ impl Writer {
             (Ok(()), Some(_)) => {}
         }
         let music = self.shared.music.lock().unwrap().clone();
-        let logged = (self.store).save_log(&self.album, &self.file, &self.log.finish(&music));
+        let log = match self.state {
+            State::Recording(_) => self.file.clone(),
+            // Beside the album's sides, for a record that never started to tell why.
+            State::Armed(_) => format!(
+                "armed-{}",
+                SystemTime::now().duration_since(UNIX_EPOCH)?.as_millis()
+            ),
+        };
+        let logged = (self.store).save_log(&self.album, &log, &self.log.finish(&music));
         let State::Recording(recorded) = self.state else {
             // Stopped before the record started: no side was made of it.
             written.and(logged)?;
@@ -1730,12 +1769,20 @@ struct Armed {
     preroll: VecDeque<[f32; 2]>,
     /// The input's second the pre-roll starts on.
     second: usize,
-    /// The last `PRE_ROLL_SECONDS` of levels above `HIGH_PASS_HZ`, in dBFS.
+    /// The sum of squares and the frames of the level being heard, over the whole band: a beat-only intro's kick and
+    /// the needle's rumble are below `HIGH_PASS_HZ`.
+    squares: f64,
+    frames: u64,
+    /// The last `PRE_ROLL_SECONDS` of levels, in dBFS.
     heard: VecDeque<f32>,
-    /// The surface noise: the level above `HIGH_PASS_HZ` nine in ten of `heard` exceed.
+    /// Levels heard since the input opened.
+    levels: usize,
+    /// The floor: the level nine in ten of `heard` exceed, the hum of an idle input until the needle drops.
     floor_db: f32,
-    /// Levels `START_ABOVE_DB` above the surface noise in a row.
+    /// Levels `START_ABOVE_DB` above the floor in a row.
     loud: u32,
+    /// Levels at or below `NO_SIGNAL_DB` in a row.
+    silent: u32,
     /// Whether the record starts the take, rather than `begin`.
     auto: bool,
 }
@@ -1747,9 +1794,13 @@ impl Armed {
             meter: Meter::new(rate),
             preroll: VecDeque::new(),
             second: 0,
+            squares: 0.0,
+            frames: 0,
             heard: VecDeque::new(),
+            levels: 0,
             floor_db: db(0.0),
             loud: 0,
+            silent: 0,
             auto,
         }
     }
@@ -1759,22 +1810,36 @@ impl Armed {
         self.second + self.preroll.len() / self.rate as usize
     }
 
-    /// Hears `part`: once the record started, the input's second its pre-roll starts on, and why it started.
-    fn push(&mut self, part: &[[f32; 2]], shared: &Shared) -> Option<(usize, String)> {
+    /// Hears `part`: why the record started, once it did.
+    fn push(&mut self, part: &[[f32; 2]], shared: &Shared) -> Option<String> {
         let second = self.rate as usize;
         self.preroll.extend(part);
         while self.preroll.len() >= (PRE_ROLL_SECONDS + 1) * second {
             self.preroll.drain(..second);
             self.second += 1;
         }
-        let mut heard = Vec::new();
-        measure(&mut self.meter, part, &mut heard, shared);
-        for level in heard {
-            self.heard.push_back(db(level.rms));
+        measure(&mut self.meter, part, &mut Vec::new(), shared);
+        let mut playing = false;
+        for [l, r] in part {
+            self.squares += f64::from(l * l + r * r);
+            self.frames += 1;
+            if self.frames < window(self.rate) {
+                continue;
+            }
+            let level = db((self.squares / (2 * self.frames) as f64).sqrt() as f32);
+            (self.squares, self.frames) = (0.0, 0);
+            self.heard.push_back(level);
             if self.heard.len() > PRE_ROLL_SECONDS * LEVELS_PER_SECOND as usize {
                 self.heard.pop_front();
             }
+            self.levels += 1;
             self.floor_db = quantile(self.heard.iter().copied(), 0.1);
+            playing |= self.levels == PLAYING_LEVELS && self.floor_db >= SILENCE_DB;
+            self.silent = if level <= NO_SIGNAL_DB {
+                self.silent + 1
+            } else {
+                0
+            };
             // The median of the last five levels: a pop's or a click's level is not the record's.
             let level = quantile(self.heard.iter().rev().take(5).copied(), 0.5);
             self.loud = match level >= self.floor_db + START_ABOVE_DB {
@@ -1782,23 +1847,28 @@ impl Armed {
                 false => 0,
             };
         }
+        (shared.no_signal).store(self.silent >= NO_SIGNAL_LEVELS, Ordering::Relaxed);
         if !self.auto {
             return None;
         }
-        if self.loud >= START_LEVELS {
-            let why = format!(
-                "start: {START_ABOVE_DB} dB above the surface noise ({:.1} dBFS over {HIGH_PASS_HZ} Hz) for 2 s",
+        if playing {
+            return Some(format!(
+                "start: playing as armed, {:.1} dBFS for 2 s",
                 self.floor_db
-            );
-            return Some((self.second, why));
+            ));
+        }
+        if self.loud >= START_LEVELS {
+            return Some(format!(
+                "start: {START_ABOVE_DB} dB above the floor ({:.1} dBFS) for 1 s",
+                self.floor_db
+            ));
         }
         let heard_music = levels::music_heard(&shared.music.lock().unwrap());
         heard_music.then(|| {
-            let why = format!(
+            format!(
                 "start: music by the classifier at {} for 2 s",
                 levels::SURE_MUSIC
-            );
-            (self.second, why)
+            )
         })
     }
 }
@@ -1811,7 +1881,7 @@ pub struct Second {
     pub time: u32,
     /// The input's RMS over the second.
     pub level_db: f32,
-    /// While armed, the surface noise over `HIGH_PASS_HZ` the level must rise `START_ABOVE_DB` above.
+    /// While armed, the floor the level must rise `START_ABOVE_DB` above.
     pub floor_db: Option<f32>,
     /// The host's classifier's probability of music around the second, when it gave one.
     pub music: Option<f32>,

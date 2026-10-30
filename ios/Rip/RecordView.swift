@@ -36,12 +36,12 @@ struct RecordView: View {
                     Text("Default").tag(String?.none)
                     ForEach(inputs) { Text($0.name).tag(String?.some($0.id)) }
                 }
-                .disabled(recording && !waiting)
+                .disabled((recording && !waiting) || busy)
                 if pairs.count > 1 {
                     Picker("Channels", selection: $pair) {
                         ForEach(pairs.indices, id: \.self) { Text(pairs[$0]).tag($0) }
                     }
-                    .disabled(recording && !waiting)
+                    .disabled((recording && !waiting) || busy)
                 }
                 if let choice, let letter = phonoInput(name: choice.name, pair: UInt16(pair)) {
                     Label("Set input \(letter) to Phono in the interface's settings", systemImage: "info.circle")
@@ -59,7 +59,7 @@ struct RecordView: View {
                     Text("Plays the input in wired or USB headphones while recording.")
                 }
                 Section {
-                    Toggle("Auto-start", isOn: $library.autoStart).disabled(recording && !waiting)
+                    Toggle("Auto-start", isOn: $library.autoStart).disabled((recording && !waiting) || busy)
                 } footer: {
                     Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.")
                 }
@@ -67,7 +67,12 @@ struct RecordView: View {
                     LabelPhoto(id: id, side: sideName(index: UInt32(album.sides.count)), reading: $readingLabel)
                 }
                 if let status, status.armed {
-                    if !listening { Label("Waiting for the record…", systemImage: "hourglass") }
+                    if status.noSignal {
+                        Label("No signal on this input — check the interface and pair", systemImage: "exclamationmark.triangle")
+                            .foregroundStyle(.orange)
+                    } else if !listening {
+                        Label("Waiting for the record…", systemImage: "hourglass")
+                    }
                 } else if let status {
                     LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
                     LabeledContent("Rate", value: "\(status.rate) Hz · 24-bit")
@@ -91,8 +96,8 @@ struct RecordView: View {
                         }
                     }
                 }
-                let stops = recording && !listening
-                Button(stops ? "Stop" : "Record", systemImage: stops ? "stop.fill" : "record.circle") {
+                let stops = recording && !listening && !waiting
+                Button(stops ? "Stop" : waiting && !listening ? "Record now" : "Record", systemImage: stops ? "stop.fill" : "record.circle") {
                     if stops {
                         stop()
                     } else if recording {
@@ -113,6 +118,10 @@ struct RecordView: View {
         .interactiveDismissDisabled(recording || busy)
         .onAppear {
             inputs = AudioSession.inputs(library.ripper)
+            if let remembered = UserDefaults.standard.string(forKey: Self.inputKey), inputs.contains(where: { $0.id == remembered }) {
+                input = remembered
+                choosePair()
+            }
             open()
         }
         .onDisappear {
@@ -124,8 +133,8 @@ struct RecordView: View {
             }
         }
         .onChange(of: input) {
-            choosePair()
-            reopen()
+            UserDefaults.standard.set(input, forKey: Self.inputKey)
+            reopen(choosingPair: true)
         }
         .onChange(of: pair) {
             if let choice { UserDefaults.standard.set(pair, forKey: Self.pairKey(choice)) }
@@ -166,8 +175,11 @@ struct RecordView: View {
         #endif
     }
 
-    /// Each interface's pair last recorded, by its name.
-    private static func pairKey(_ input: InputChoice) -> String { "pair.\(input.name)" }
+    /// The input last chosen, opened again when present.
+    private static let inputKey = "input"
+
+    /// Each interface's pair last recorded, by its name: those chosen under the Audio 6's former names are dropped.
+    private static func pairKey(_ input: InputChoice) -> String { "inputPair.\(input.name)" }
 
     private func choosePair() {
         pairs = []
@@ -179,7 +191,8 @@ struct RecordView: View {
             library.error = "\(error)"
             return
         }
-        pair = min(UserDefaults.standard.integer(forKey: Self.pairKey(choice)), pairs.count - 1)
+        let remembered = UserDefaults.standard.object(forKey: Self.pairKey(choice)) as? Int
+        pair = min(remembered ?? Int(defaultPair(name: choice.name)), pairs.count - 1)
     }
 
     private var checklist: some View {
@@ -289,12 +302,16 @@ struct RecordView: View {
         }
     }
 
-    /// Opens the input again on the input, pair, listening and auto-start chosen, while nothing was taken yet.
-    private func reopen() {
+    /// Opens the input again on the input, pair, listening and auto-start chosen, while nothing was taken yet. Busy
+    /// at once: choosing the pair changes it, which must not close the input a second time. The open input is closed
+    /// before the pair is chosen, as the session must not change under its stream.
+    private func reopen(choosingPair: Bool = false) {
         guard !busy, !recording || waiting else { return }
-        guard waiting else { return open() }
+        busy = true
         Task {
-            await closeArmed()
+            if waiting { await closeArmed() }
+            if choosingPair { choosePair() }
+            busy = false
             open()
         }
     }
@@ -303,15 +320,14 @@ struct RecordView: View {
     private func closeArmed() async {
         recording = false
         listening = false
-        busy = true
         classifier?.finish()
         classifier = nil
-        _ = await library.detached { try $0.stop() }
+        _ = await library.detached { try $0.disarm() }
         status = nil
-        busy = false
     }
 
     private func close() {
+        busy = true
         Task {
             if waiting {
                 await closeArmed()

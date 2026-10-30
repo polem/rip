@@ -1,7 +1,7 @@
 //! Hands cpal the app's Java VM and context: on Android it lists and opens audio
 //! devices through Java, and only an app's own code can reach them.
 
-use anyhow::Context;
+use anyhow::anyhow;
 use jni_sys::{JNIEnv, JavaVM, jclass, jobject};
 
 /// `RustContext.initContext(context)`, called once before the ripper is made.
@@ -39,10 +39,12 @@ pub fn set_traktor_phono(fd: i32, pair: u16) -> crate::Result<()> {
     const CONTROL: libc::Ioctl =
         ((3 << 30) | (size_of::<CtrlTransfer>() << 16) | ((b'U' as usize) << 8)) as libc::Ioctl;
     const PHONO: u8 = 0x02;
-    /// Each pair's request index.
-    const PAIRS: [u16; 2] = [0x03, 0x05];
-    let index =
-        *(PAIRS.get(usize::from(pair))).context("only inputs A and B have a phono preamp")?;
+    // The request's index is the input's first channel: A is on 3–4, B on 5–6.
+    let index = match pair {
+        1 => 0x03,
+        2 => 0x05,
+        _ => Err(anyhow!("only inputs A and B have a phono preamp"))?,
+    };
     let mut transfer = CtrlTransfer {
         request_type: 0x40,
         request: PHONO,

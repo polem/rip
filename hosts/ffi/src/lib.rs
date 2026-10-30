@@ -209,6 +209,7 @@ pub struct Input {
 pub struct Status {
     pub recording: bool,
     pub armed: bool,
+    pub no_signal: bool,
     pub rate: u32,
     pub frames: u64,
     pub left_db: f32,
@@ -507,6 +508,11 @@ impl Ripper {
         Ok(self.ripper.stop()?)
     }
 
+    /// Closes the input of an armed or listened recording, none open being no failure.
+    pub fn disarm(&self) -> Result<()> {
+        Ok(self.ripper.disarm()?)
+    }
+
     /// The recording's sound since last taken, mono near 16 kHz, for a sound classifier: none when not recording.
     pub fn analysis(&self) -> Analysis {
         self.ripper.analysis()
@@ -778,6 +784,12 @@ pub fn input_pairs(name: String, channels: u16) -> Vec<String> {
 #[uniffi::export]
 pub fn phono_input(name: String, pair: u16) -> Option<String> {
     rip_core::inputs::phono_input(&name, pair).map(String::from)
+}
+
+/// The pair a recording takes from the input named `name` when none was chosen on it.
+#[uniffi::export]
+pub fn default_pair(name: String) -> u16 {
+    rip_core::inputs::default_pair(&name)
 }
 
 /// A, B, C… for side `index`.

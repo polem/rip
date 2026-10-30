@@ -12,13 +12,19 @@ use rtrb::Producer;
 
 const RATE: u32 = 1000;
 
-/// A six-channel interface at `rate` whose every frame is `frames`' next, once, from when `playing` until `played`.
+/// A six-channel interface at `rate` whose every frame is `frames`' next, once, from when `playing` until `played`:
+/// then `rest`'s, once the writer `drained` the frames and the test `resumed`.
 #[derive(Default)]
 struct Interface {
     rate: u32,
     frames: Vec<[f32; 6]>,
     playing: Arc<AtomicBool>,
     played: Arc<AtomicBool>,
+    rest: Vec<[f32; 6]>,
+    drained: Arc<AtomicBool>,
+    resumed: Arc<AtomicBool>,
+    /// The inputs opened, in turn.
+    opened: Mutex<Vec<Option<String>>>,
 }
 
 impl Capture for Interface {
@@ -28,24 +34,39 @@ impl Capture for Interface {
 
     fn open(
         &self,
-        _: Option<&str>,
+        input: Option<&str>,
         pair: usize,
         _: Option<u32>,
         mut producer: Producer<[f32; 2]>,
         _: Arc<AtomicBool>,
         _: Arc<Glitches>,
     ) -> Result<Opened> {
-        let frames = self.frames.clone();
+        self.opened.lock().unwrap().push(input.map(str::to_string));
+        let (frames, rest) = (self.frames.clone(), self.rest.clone());
         let playing = Arc::clone(&self.playing);
         let played = Arc::clone(&self.played);
+        let (drained, resumed) = (Arc::clone(&self.drained), Arc::clone(&self.resumed));
         let pusher = std::thread::spawn(move || {
             while !playing.load(Ordering::Acquire) {
                 std::thread::yield_now();
             }
-            for frame in frames {
-                while producer.push(stereo(&frame, pair)).is_err() {
+            let push = |producer: &mut Producer<[f32; 2]>, frames: Vec<[f32; 6]>| {
+                for frame in frames {
+                    while producer.push(stereo(&frame, pair)).is_err() {
+                        std::thread::yield_now();
+                    }
+                }
+            };
+            push(&mut producer, frames);
+            if !rest.is_empty() {
+                while producer.slots() < producer.buffer().capacity() {
                     std::thread::yield_now();
                 }
+                drained.store(true, Ordering::Release);
+                while !resumed.load(Ordering::Acquire) {
+                    std::thread::yield_now();
+                }
+                push(&mut producer, rest);
             }
             played.store(true, Ordering::Release);
         });
@@ -70,6 +91,8 @@ struct Memory {
     album: Mutex<Album>,
     take: Arc<Mutex<Vec<[f32; 2]>>>,
     log: Mutex<Vec<Second>>,
+    /// The file the log was kept beside.
+    logged: Mutex<String>,
 }
 
 struct MemoryTake(Arc<Mutex<Vec<[f32; 2]>>>);
@@ -143,8 +166,9 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn save_log(&self, _: &str, _: &str, log: &[Second]) -> Result<()> {
+    fn save_log(&self, _: &str, file: &str, log: &[Second]) -> Result<()> {
         *self.log.lock().unwrap() = log.to_vec();
+        *self.logged.lock().unwrap() = file.to_string();
         Ok(())
     }
 }
@@ -196,6 +220,7 @@ fn recording_at(
         frames,
         playing: Arc::clone(&playing),
         played: Arc::clone(&played),
+        ..Interface::default()
     };
     let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
     ripper.set_auto_start(auto_start);
@@ -611,4 +636,167 @@ fn ten_seconds_of_sound_below_minus_30_dbfs_are_too_low() {
     let (status, _, _) = record(held(12.0, 0.01), 0);
 
     assert_eq!(status.level_advice, Some(LevelAdvice::Low));
+}
+
+#[test]
+fn a_kick_only_intro_after_the_needle_drop_starts_within_one_and_a_half_seconds_of_the_drop() {
+    // The needle drops at 6.5 s: the log's second 7 holds 0.5 to 1.5 s after it.
+    let frames = [hum(6.5), beat_only_intro(20.0)].concat();
+
+    let (_, album, take, log) = recording_at(RATE, frames, 0, &[0.2; 27], true, None);
+
+    assert_eq!(started(&log), Some(7));
+    assert_eq!(album.sides.len(), 1);
+    assert!(take.len() >= 26 * RATE as usize);
+}
+
+#[test]
+fn a_two_tenths_of_a_second_knock_never_starts_an_armed_recording() {
+    let frames = [hum(5.0), sine(0.2, 30.0, 0.3), hum(10.0)].concat();
+
+    let (_, album, _, log) = recording_at(RATE, frames, 0, &[], true, None);
+
+    assert!(album.sides.is_empty());
+    assert_eq!(started(&log), None);
+}
+
+#[test]
+fn arming_in_the_middle_of_the_music_starts_at_once_with_all_it_heard() {
+    let (_, _, take, log) = recording_at(RATE, noise(20.0, 0.2), 0, &[], true, None);
+
+    assert!(started(&log).unwrap() <= 2);
+    assert!(log.iter().any(|s| {
+        s.decision
+            .as_deref()
+            .is_some_and(|d| d.starts_with("start: playing as armed"))
+    }));
+    assert_eq!(take.len(), 20 * RATE as usize);
+}
+
+#[test]
+fn record_now_starts_an_armed_recording_with_what_it_heard_before() {
+    let store = Arc::new(Memory::default());
+    let interface = Interface {
+        rate: RATE,
+        frames: hum(5.0),
+        rest: hum(3.0),
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    };
+    let (drained, resumed) = (
+        Arc::clone(&interface.drained),
+        Arc::clone(&interface.resumed),
+    );
+    let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
+    ripper.set_auto_start(true);
+    ripper.start("1", None, 0).unwrap();
+    while !drained.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+
+    ripper.begin();
+    resumed.store(true, Ordering::Release);
+    while ripper.status().frames < 8 * RATE as u64 {
+        std::thread::yield_now();
+    }
+    let album = ripper.stop().unwrap();
+
+    assert_eq!(album.sides.len(), 1);
+    assert_eq!(store.take.lock().unwrap().len(), 8 * RATE as usize);
+}
+
+#[test]
+fn disarming_leaves_no_side_and_keeps_what_arming_heard_in_its_own_log() {
+    let store = Arc::new(Memory::default());
+    let interface = Interface {
+        rate: RATE,
+        frames: hum(3.0),
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    };
+    let played = Arc::clone(&interface.played);
+    let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
+    ripper.set_auto_start(true);
+    ripper.start("1", None, 0).unwrap();
+    while !played.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+
+    ripper.disarm().unwrap();
+
+    assert!(store.album.lock().unwrap().sides.is_empty());
+    assert!(store.logged.lock().unwrap().starts_with("armed-"));
+    assert_eq!(stopped(&store.log.lock().unwrap()), "stop: by the user");
+}
+
+#[test]
+fn disarming_with_no_input_open_is_no_failure() {
+    let ripper = Ripper::new(
+        Arc::new(Interface::default()),
+        Arc::new(Memory::default()),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+
+    assert!(ripper.disarm().is_ok());
+}
+
+#[test]
+fn an_armed_recording_disarmed_arms_again_on_another_input() {
+    let interface = Arc::new(Interface {
+        rate: RATE,
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    });
+    let ripper = Ripper::new(
+        interface.clone(),
+        Arc::new(Memory::default()),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    ripper.set_auto_start(true);
+    ripper.start("1", Some("first"), 0).unwrap();
+
+    ripper.disarm().unwrap();
+    ripper.start("1", Some("second"), 0).unwrap();
+
+    assert!(ripper.status().armed);
+    let opened = interface.opened.lock().unwrap().clone();
+    assert_eq!(
+        opened,
+        [Some("first".to_string()), Some("second".to_string())]
+    );
+}
+
+#[test]
+fn an_armed_input_at_digital_silence_for_three_seconds_has_no_signal() {
+    let interface = Interface {
+        rate: RATE,
+        frames: vec![[0.0; 6]; 4 * RATE as usize],
+        rest: hum(0.1),
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    };
+    let (drained, resumed) = (
+        Arc::clone(&interface.drained),
+        Arc::clone(&interface.resumed),
+    );
+    let ripper = Ripper::new(
+        Arc::new(interface),
+        Arc::new(Memory::default()),
+        Vec::new(),
+        None,
+    )
+    .unwrap();
+    ripper.set_auto_start(true);
+    ripper.start("1", None, 0).unwrap();
+    while !drained.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+
+    let status = ripper.status();
+    resumed.store(true, Ordering::Release);
+    assert!(status.no_signal);
 }

@@ -64,6 +64,7 @@ import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.StopReason
+import uniffi.rip_ffi.defaultPair
 import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
@@ -271,11 +272,14 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val inputs = remember { library.run { library.ripper.inputs() } ?: emptyList() }
-    var input by remember { mutableStateOf<Input?>(null) }
+    // The input last chosen, by its name, opened again when present; each interface's pair last recorded, those chosen
+    // under the Audio 6's former names dropped.
+    val inputChoice = remember { context.getSharedPreferences("input", Context.MODE_PRIVATE) }
+    val pairChoices = remember { context.getSharedPreferences("inputPairs", Context.MODE_PRIVATE) }
+    fun pairOf(chosen: Input?) = chosen?.let { pairChoices.getInt(it.name, defaultPair(it.name).toInt()).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
+    var input by remember { mutableStateOf(inputs.firstOrNull { it.name == inputChoice.getString("name", null) }) }
     val pairs = input?.let { inputPairs(it.name, it.channels) } ?: emptyList()
-    var pair by remember { mutableIntStateOf(0) }
-    // Each interface's pair last recorded, by its name.
-    val pairChoices = remember { context.getSharedPreferences("pairs", Context.MODE_PRIVATE) }
+    var pair by remember { mutableIntStateOf(pairOf(input)) }
     var recording by remember { mutableStateOf(false) }
     var busy by remember { mutableStateOf(false) }
     var status by remember { mutableStateOf<Status?>(null) }
@@ -333,7 +337,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         listening = false
         busy = true
         scope.launch {
-            library.background { it.stop() }
+            library.background { it.disarm() }
             RecordingService.stop(context)
             status = null
             busy = false
@@ -346,8 +350,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
 
     fun choose(chosen: Input?) {
         input = chosen
-        pair = chosen?.let { pairChoices.getInt(it.name, 0).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
-        if (chosen != null && phonoInput(chosen.name, 0u) != null) Traktor.askPermission(context)
+        pair = pairOf(chosen)
+        inputChoice.edit().putString("name", chosen?.name).apply()
+        if (chosen != null && phonoInput(chosen.name, 1u) != null) Traktor.askPermission(context)
     }
 
     fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
@@ -402,12 +407,12 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         }
         Text("Input", style = MaterialTheme.typography.titleMedium)
         Row(verticalAlignment = Alignment.CenterVertically) {
-            RadioButton(input == null, { choose(null) }, enabled = !recording || armed)
+            RadioButton(input == null, { choose(null) }, enabled = !busy && (!recording || armed))
             Text("Default")
         }
         inputs.forEach {
             Row(verticalAlignment = Alignment.CenterVertically) {
-                RadioButton(input == it, { choose(it) }, enabled = !recording || armed)
+                RadioButton(input == it, { choose(it) }, enabled = !busy && (!recording || armed))
                 Text("${it.name} (${it.channels} ch)")
             }
         }
@@ -419,7 +424,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                     RadioButton(pair == i, {
                         pair = i
                         pairChoices.edit().putInt(input!!.name, i).apply()
-                    }, enabled = !recording || armed)
+                    }, enabled = !busy && (!recording || armed))
                     Text(name)
                 }
             }
@@ -441,14 +446,18 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Auto-start", Modifier.weight(1f))
-            Switch(library.autoStart, library::startAutomatically, enabled = !recording || armed)
+            Switch(library.autoStart, library::startAutomatically, enabled = !busy && (!recording || armed))
         }
         Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         val album = library.album(id)
         if ((status?.armed != false || readingLabel) && album != null) {
             LabelPhoto(library, album, sideName(album.sides.size.toUInt())) { readingLabel = it }
         }
-        if (status?.armed == true && !listening) Text("Waiting for the record…")
+        if (status?.armed == true && status?.noSignal == true) {
+            Text("No signal on this input — check the interface and pair", color = Color(0xFFFF9800))
+        } else if (status?.armed == true && !listening) {
+            Text("Waiting for the record…")
+        }
         status?.takeIf { !it.armed }?.let {
             Text("${duration(it.frames, it.rate)} · ${it.rate} Hz · 24-bit")
             if (library.sampleRate != 0 && it.rate != library.sampleRate.toUInt()) {
@@ -461,7 +470,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             if (peaks.isNotEmpty()) LiveTracks(it, peaks, drawn)
         }
         Spacer(Modifier.height(16.dp))
-        val stops = recording && !listening
+        val stops = recording && !listening && !armed
         Button(enabled = !busy && !(readingLabel && !recording), onClick = {
             when {
                 stops -> stop()
@@ -471,7 +480,7 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                 }
                 else -> record()
             }
-        }) { Text(if (stops) "Stop" else "Record") }
+        }) { Text(if (stops) "Stop" else if (armed && !listening) "Record now" else "Record") }
     }
 }
 

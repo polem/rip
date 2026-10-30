@@ -5,8 +5,9 @@ use std::cmp::Reverse;
 /// Higher rates only make larger files of a record.
 pub const MAX_RATE: u32 = 96_000;
 
-/// Its inputs A and B take a turntable through their phono preamps, C a line.
-const AUDIO_6_PAIRS: [&str; 3] = ["A (phono/line)", "B (phono/line)", "C (line)"];
+/// Channels 1–2 are its main line input; its inputs A, on 3–4, and B, on 5–6, take a turntable through their phono
+/// preamps.
+const AUDIO_6_PAIRS: [&str; 3] = ["Main (line)", "A (line/phono)", "B (line/phono)"];
 
 fn is_audio_6(name: &str) -> bool {
     name.to_lowercase().contains("traktor audio 6")
@@ -27,7 +28,15 @@ pub fn pairs(name: &str, channels: u16) -> Vec<String> {
 
 /// The letter of the input pair `pair` of an interface with a phono switch, which the user may have to set.
 pub fn phono_input(name: &str, pair: u16) -> Option<char> {
-    (is_audio_6(name) && pair < 2).then(|| ['A', 'B'][usize::from(pair)])
+    match pair {
+        1 | 2 if is_audio_6(name) => Some(['A', 'B'][usize::from(pair - 1)]),
+        _ => None,
+    }
+}
+
+/// The pair a recording takes from an input none was chosen on: a turntable's, input A, on an Audio 6.
+pub fn default_pair(name: &str) -> u16 {
+    u16::from(is_audio_6(name))
 }
 
 /// One frame of every channel of an input as the stereo frame of its pair `pair`.
@@ -58,10 +67,17 @@ mod tests {
     fn a_traktor_audio_6s_pairs_are_named_after_its_inputs() {
         assert_eq!(
             pairs("Traktor Audio 6", 6),
-            ["A (phono/line)", "B (phono/line)", "C (line)"]
+            ["Main (line)", "A (line/phono)", "B (line/phono)"]
         );
-        assert_eq!(phono_input("Traktor Audio 6", 1), Some('B'));
-        assert_eq!(phono_input("Traktor Audio 6", 2), None);
+        assert_eq!(phono_input("Traktor Audio 6", 0), None);
+        assert_eq!(phono_input("Traktor Audio 6", 1), Some('A'));
+        assert_eq!(phono_input("Traktor Audio 6", 2), Some('B'));
+    }
+
+    #[test]
+    fn a_traktor_audio_6_records_its_input_a_unless_told_otherwise() {
+        assert_eq!(default_pair("Traktor Audio 6"), 1);
+        assert_eq!(default_pair("BlackHole 16ch"), 0);
     }
 
     #[test]
