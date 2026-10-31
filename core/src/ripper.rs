@@ -509,14 +509,14 @@ impl Ripper {
         Ok(album)
     }
 
-    /// The album's releases, searched as `names::query_from_photos` says, best match first.
+    /// The album's releases, searched as `names::queries_from_photos` says, best match first.
     pub fn search_album(&self, album: &str) -> Result<Vec<Candidate>> {
         let album = self.store.album(album)?;
-        let criteria = names::query_from_photos(&album);
-        if criteria == Criteria::default() {
+        let queries = names::queries_from_photos(&album);
+        if queries.is_empty() {
             return Ok(Vec::new());
         }
-        Ok(self.ranked(&album, self.search(&criteria)?))
+        Ok(self.ranked(&album, self.search(&queries)?))
     }
 
     /// The candidates best matching the album first: the best few on Discogs are fetched whole for their barcode and
@@ -560,7 +560,7 @@ impl Ripper {
         } = Some(typed.to_string());
         let typed = typed.to_lowercase();
         let mut suggestions = Vec::new();
-        for candidate in self.search(&criteria)? {
+        for candidate in self.search(&[criteria])? {
             let value = match field {
                 Field::Artist => candidate.artist,
                 Field::Title => candidate.title,
@@ -1091,13 +1091,23 @@ impl Ripper {
         Ok(album)
     }
 
-    /// Every searched catalogue's candidates, interleaved: one failing hides the others' only when all fail.
-    pub fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
+    /// Every searched catalogue's candidates, interleaved: one failing hides the others' only when all fail. Each
+    /// catalogue goes through `queries` in order and stops at the first finding anything.
+    pub fn search(&self, queries: &[Criteria]) -> Result<Vec<Candidate>> {
         let sources = self.sources.lock().unwrap().clone();
+        let first_found = |catalog: &Arc<dyn Catalog>| -> Result<Vec<Candidate>> {
+            for criteria in queries {
+                let found = catalog.search(criteria)?;
+                if !found.is_empty() {
+                    return Ok(found);
+                }
+            }
+            Ok(Vec::new())
+        };
         let results: Vec<_> = std::thread::scope(|scope| {
             let searches: Vec<_> = (self.catalogs.iter())
                 .filter(|c| sources.contains(&c.source()))
-                .map(|c| scope.spawn(move || c.search(criteria)))
+                .map(|c| scope.spawn(move || first_found(c)))
                 .collect();
             searches.into_iter().map(|s| s.join().unwrap()).collect()
         });

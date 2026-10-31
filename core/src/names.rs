@@ -210,23 +210,12 @@ pub fn clean(mut reading: Reading) -> Reading {
     reading
 }
 
-/// What a search for the album's release goes by: its barcode, else its catalogue number and label, else its
-/// artist and title without guests nor versions, as the photos' language model proposed them unless typed.
-pub fn query_from_photos(album: &Album) -> Criteria {
+/// What searches for the album's release go by, strictest first: its barcode, its catalogue number with its label,
+/// then alone, then its artist and title without guests nor versions, as the photos' language model proposed them
+/// unless typed. A misread code, or a publisher read as the label, finds nothing and the next search goes on.
+pub fn queries_from_photos(album: &Album) -> Vec<Criteria> {
     let known = |value: &str| Some(value.trim().to_string()).filter(|v| !v.is_empty());
-    if let Some(barcode) = known(&album.barcode) {
-        return Criteria {
-            barcode: Some(barcode),
-            ..Criteria::default()
-        };
-    }
-    if let Some(catalogue_number) = known(&album.catalogue_number) {
-        return Criteria {
-            catalogue_number: Some(catalogue_number),
-            label: known(&album.label),
-            ..Criteria::default()
-        };
-    }
+    let catalogue_number = known(&album.catalogue_number);
     let reading = &album.reading;
     let typed = [Field::Artist, Field::Title]
         .iter()
@@ -242,11 +231,33 @@ pub fn query_from_photos(album: &Album) -> Criteria {
         }
         searched => (reading.search_artist.clone(), searched.to_string()),
     };
-    Criteria {
-        artist: known(&artist),
-        title: known(&title),
-        ..Criteria::default()
+    let queries = [
+        Criteria {
+            barcode: known(&album.barcode),
+            ..Criteria::default()
+        },
+        Criteria {
+            label: catalogue_number.as_ref().and(known(&album.label)),
+            catalogue_number: catalogue_number.clone(),
+            ..Criteria::default()
+        },
+        Criteria {
+            catalogue_number,
+            ..Criteria::default()
+        },
+        Criteria {
+            artist: known(&artist),
+            title: known(&title),
+            ..Criteria::default()
+        },
+    ];
+    let mut distinct = Vec::new();
+    for query in queries {
+        if query != Criteria::default() && !distinct.contains(&query) {
+            distinct.push(query);
+        }
     }
+    distinct
 }
 
 /// `artist`, else `otherwise`, featuring `guests`.

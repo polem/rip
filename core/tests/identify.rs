@@ -334,7 +334,7 @@ fn a_search_interleaves_the_catalogues_answering_and_skips_a_failing_one() {
         None,
     );
 
-    let found = ripper.search(&Criteria::default()).unwrap();
+    let found = ripper.search(&[Criteria::default()]).unwrap();
 
     let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["d1", "m1", "d2"]);
@@ -344,7 +344,7 @@ fn a_search_interleaves_the_catalogues_answering_and_skips_a_failing_one() {
 fn a_search_fails_when_every_catalogue_does() {
     let ripper = ripper(Memory::default(), vec![shelf(None), shelf(None)], None);
 
-    let found = ripper.search(&Criteria::default());
+    let found = ripper.search(&[Criteria::default()]);
 
     assert!(found.is_err());
 }
@@ -592,10 +592,56 @@ fn a_search_skips_the_catalogues_switched_off() {
     );
     ripper.set_sources(vec![Source::MusicBrainz]);
 
-    let found = ripper.search(&Criteria::default()).unwrap();
+    let found = ripper.search(&[Criteria::default()]).unwrap();
 
     let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
     assert_eq!(ids, ["m1"]);
+}
+
+/// A catalogue knowing a release by its artist only, as Discogs' does a matrix number read as the catalogue number.
+struct ByArtist;
+
+impl Catalog for ByArtist {
+    fn source(&self) -> Source {
+        Source::Discogs
+    }
+
+    fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
+        Ok(match criteria.artist {
+            Some(_) => vec![candidate("37112")],
+            None => Vec::new(),
+        })
+    }
+
+    fn release(&self, _: &str) -> Result<Release> {
+        unreachable!()
+    }
+
+    fn image(&self, _: &str) -> Result<Vec<u8>> {
+        unreachable!()
+    }
+}
+
+#[test]
+fn an_album_whose_catalogue_number_finds_nothing_is_searched_by_its_artist_and_title() {
+    let album = Album {
+        id: "1".to_string(),
+        artist: "CeCe Rogers".to_string(),
+        title: "Brothers & Sisters".to_string(),
+        label: "Atlantic".to_string(),
+        catalogue_number: "ST-DM-62979/62983/62980-SP".to_string(),
+        ..Album::default()
+    };
+    let store = Memory {
+        albums: Mutex::new(HashMap::from([("1".to_string(), album)])),
+        ..Memory::default()
+    };
+    let ripper = ripper(store, vec![Arc::new(ByArtist)], None);
+
+    let found = ripper.search_album("1").unwrap();
+
+    let ids: Vec<_> = found.iter().map(|c| c.id.as_str()).collect();
+    assert_eq!(ids, ["37112"]);
 }
 
 fn read_track(position: &str, title: &str, seconds: Option<u32>) -> ReleaseTrack {

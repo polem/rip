@@ -1,6 +1,25 @@
-use catalog_discogs::{Discogs, candidates_from_json, release_from_json, token_from_form};
+use catalog_discogs::{
+    Discogs, candidates_from_json, release_from_json, search_query, token_from_form,
+};
 use rip_core::ports::Catalog;
-use rip_core::{Candidate, Release, ReleaseTrack, Source};
+use rip_core::{Candidate, Criteria, Release, ReleaseTrack, Source};
+
+#[test]
+fn the_artist_and_title_are_searched_as_free_text_to_match_the_artist_s_other_names() {
+    let criteria = Criteria {
+        artist: Some("CeCe Rogers".to_string()),
+        title: Some("Brothers & Sisters".to_string()),
+        ..Criteria::default()
+    };
+
+    assert_eq!(
+        search_query(&criteria),
+        [
+            ("type", "release".to_string()),
+            ("q", "CeCe Rogers Brothers & Sisters".to_string()),
+        ]
+    );
+}
 
 #[test]
 fn a_release_maps_to_the_domain() {

@@ -1,4 +1,4 @@
-use rip_core::names::{Name, case, clean, credits, query_from_photos, title};
+use rip_core::names::{Name, case, clean, credits, queries_from_photos, title};
 use rip_core::{Album, Criteria, Field, Reading, ReleaseTrack};
 
 #[test]
@@ -120,7 +120,7 @@ fn album() -> Album {
 }
 
 #[test]
-fn a_barcode_is_searched_alone() {
+fn the_barcode_then_the_catalogue_number_with_then_without_its_label_then_the_names_are_searched() {
     let album = Album {
         barcode: "5012345678900".to_string(),
         catalogue_number: "SR 12345".to_string(),
@@ -128,40 +128,39 @@ fn a_barcode_is_searched_alone() {
     };
 
     assert_eq!(
-        query_from_photos(&album),
-        Criteria {
-            barcode: Some("5012345678900".to_string()),
-            ..Criteria::default()
-        }
-    );
-}
-
-#[test]
-fn a_catalogue_number_is_searched_with_its_label() {
-    let album = Album {
-        catalogue_number: "SR 12345".to_string(),
-        ..album()
-    };
-
-    assert_eq!(
-        query_from_photos(&album),
-        Criteria {
-            catalogue_number: Some("SR 12345".to_string()),
-            label: Some("Strictly Rhythm".to_string()),
-            ..Criteria::default()
-        }
+        queries_from_photos(&album),
+        [
+            Criteria {
+                barcode: Some("5012345678900".to_string()),
+                ..Criteria::default()
+            },
+            Criteria {
+                catalogue_number: Some("SR 12345".to_string()),
+                label: Some("Strictly Rhythm".to_string()),
+                ..Criteria::default()
+            },
+            Criteria {
+                catalogue_number: Some("SR 12345".to_string()),
+                ..Criteria::default()
+            },
+            Criteria {
+                artist: Some("DJ Sneak".to_string()),
+                title: Some("You Can't Hide".to_string()),
+                ..Criteria::default()
+            },
+        ]
     );
 }
 
 #[test]
 fn without_codes_the_artist_and_title_are_searched_without_guests_nor_versions() {
     assert_eq!(
-        query_from_photos(&album()),
-        Criteria {
+        queries_from_photos(&album()),
+        [Criteria {
             artist: Some("DJ Sneak".to_string()),
             title: Some("You Can't Hide".to_string()),
             ..Criteria::default()
-        }
+        }]
     );
 }
 
@@ -175,7 +174,7 @@ fn the_language_model_s_search_wins_over_the_names_read_but_not_typed() {
         },
         ..album()
     };
-    let searched = |album: &Album| query_from_photos(album).title.unwrap();
+    let searched = |album: &Album| queries_from_photos(album)[0].title.clone().unwrap();
 
     assert_eq!(searched(&album), "You Can't Hide From Yourself");
     album.typed.push(Field::Title);

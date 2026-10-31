@@ -135,16 +135,8 @@ impl Catalog for Discogs {
     }
 
     fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
-        let fields = [
-            ("barcode", &criteria.barcode),
-            ("catno", &criteria.catalogue_number),
-            ("label", &criteria.label),
-            ("year", &criteria.year),
-            ("artist", &criteria.artist),
-            ("release_title", &criteria.title),
-        ];
-        let mut query = vec![("type", "release")];
-        query.extend(fields.iter().filter_map(|(k, v)| Some((*k, v.as_deref()?))));
+        let query = search_query(criteria);
+        let query: Vec<_> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
         candidates_from_json(&self.get("/database/search", &query)?)
     }
 
@@ -155,6 +147,27 @@ impl Catalog for Discogs {
     fn image(&self, url: &str) -> Result<Vec<u8>> {
         Ok(self.agent.get(url).call()?.body_mut().read_to_vec()?)
     }
+}
+
+/// The search's parameters. The artist and title go in the free text: the `artist` field misses an artist credited
+/// under another name, `CeCe Rogers` for `Ce Ce Rogers`.
+pub fn search_query(criteria: &Criteria) -> Vec<(&'static str, String)> {
+    let fields = [
+        ("barcode", &criteria.barcode),
+        ("catno", &criteria.catalogue_number),
+        ("label", &criteria.label),
+        ("year", &criteria.year),
+    ];
+    let mut query = vec![("type", "release".to_owned())];
+    query.extend(fields.iter().filter_map(|(k, v)| Some((*k, v.as_deref()?.to_owned()))));
+    let names: Vec<&str> = [&criteria.artist, &criteria.title]
+        .iter()
+        .filter_map(|n| n.as_deref())
+        .collect();
+    if !names.is_empty() {
+        query.push(("q", names.join(" ")));
+    }
+    query
 }
 
 /// RFC 3986 percent-encoding, as OAuth 1.0a wants its parameters.
