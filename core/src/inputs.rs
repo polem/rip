@@ -53,17 +53,17 @@ const KNOWN: [Known; 4] = [
         phono: &[],
         default: 0,
     },
-    // Each USB pair sends what its channel is set to: the fifth is the one set to the mix to record it.
+    // Each USB pair sends what its channel is set to: the fifth takes the mix when set to MIX (REC OUT).
     Known {
         name: "djm-900nxs2",
         channels: 12,
         pairs: &[
-            "CH 1",
-            "CH 2",
-            "CH 3",
-            "CH 4",
-            "CH 5 (rec out)",
-            "CH 6 (FX send)",
+            "USB 1/2 (CH 1)",
+            "USB 3/4 (CH 2)",
+            "USB 5/6 (CH 3)",
+            "USB 7/8 (CH 4)",
+            "USB 9/10 (CH 5)",
+            "USB 11/12 (CH 6)",
         ],
         phono: &[],
         default: 4,
@@ -206,10 +206,10 @@ mod tests {
     }
 
     #[test]
-    fn a_djm_900nxs2_records_its_rec_out_pair_unless_told_otherwise() {
+    fn a_djm_900nxs2_records_its_mix_pair_unless_told_otherwise() {
         let pairs = pairs("DJM-900NXS2", 12, &[], &HashMap::new());
 
-        assert_eq!(pairs[4], "CH 5 (rec out)");
+        assert_eq!(pairs[4], "USB 9/10 (CH 5)");
         assert_eq!(default_pair("DJM-900NXS2"), 4);
     }
 

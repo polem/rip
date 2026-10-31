@@ -40,8 +40,11 @@ import UIKit
             let began = note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue
             MainActor.assumeIsolated { self?.interrupted(began: began) }
         }
-        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.routeChanged() }
+        center.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let reason = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt
+            let before = note.userInfo?[AVAudioSessionRouteChangePreviousRouteKey] as? AVAudioSessionRouteDescription
+            let unavailable = reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue ? before?.inputs.first?.uid : nil
+            MainActor.assumeIsolated { self?.routeChanged(unavailable: unavailable) }
         }
         #endif
     }
@@ -263,14 +266,16 @@ import UIKit
     }
 
     /// Headphones coming or going leave the interface as the input; the rate and route are logged. The interface
-    /// unplugged stops the recording: iOS would go on with the built-in microphone.
-    private func routeChanged() {
+    /// unplugged, the chosen one or the default's, `unavailable`, stops the recording: iOS would go on with the
+    /// built-in microphone.
+    private func routeChanged(unavailable: String?) {
         guard recording else { return }
         let session = AVAudioSession.sharedInstance()
-        if let input, session.currentRoute.inputs.first?.uid != input {
-            guard let port = session.availableInputs?.first(where: { $0.uid == input }) else {
-                return library.ripper.unplugged()
-            }
+        if let gone = input ?? unavailable, session.availableInputs?.contains(where: { $0.uid == gone }) != true {
+            return library.ripper.unplugged()
+        }
+        if let input, session.currentRoute.inputs.first?.uid != input,
+           let port = session.availableInputs?.first(where: { $0.uid == input }) {
             try? session.setPreferredInput(port)
         }
         let route = session.currentRoute

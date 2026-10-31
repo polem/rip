@@ -28,15 +28,17 @@ struct RecordView: View {
                     ForEach(recorder.pairs.indices, id: \.self) { Text(recorder.pairs[$0]).tag($0) }
                 }
                 .disabled(fixed)
-                .contextMenu {
+                HStack {
                     Button("Rename…") {
                         pairName = recorder.pairs[recorder.pair]
                         renaming = true
                     }
                     if recorder.renamed(pair: recorder.pair) {
+                        Spacer()
                         Button("Reset name") { recorder.rename(pair: recorder.pair, to: nil) }
                     }
                 }
+                .buttonStyle(.borderless)
                 .alert("Rename these channels", isPresented: $renaming) {
                     TextField("Name", text: $pairName)
                     Button("Rename") { recorder.rename(pair: recorder.pair, to: pairName) }

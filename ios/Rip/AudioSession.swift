@@ -29,6 +29,7 @@ struct MicrophoneDenied: LocalizedError {
         return (session.availableInputs ?? []).map { InputChoice(id: $0.uid, name: $0.portName, channels: 0) }
         #else
         return ((try? ripper.inputs()) ?? []).map { InputChoice(id: $0.id, name: $0.name, channels: Int($0.channels)) }
+            .filter { !bluetooth($0) }
         #endif
     }
 
@@ -50,8 +51,8 @@ struct MicrophoneDenied: LocalizedError {
     }
 
     #if os(macOS)
-    /// The names Core Audio gives the channels of `input`, which cpal identifies as `<host>:<UID>`.
-    private static func channelNames(_ input: InputChoice) -> [String] {
+    /// The Core Audio device of `input`, which cpal identifies as `<host>:<UID>`.
+    private static func device(_ input: InputChoice) -> AudioObjectID? {
         var uid = String(input.id.drop { $0 != ":" }.dropFirst()) as CFString
         var device = AudioObjectID(kAudioObjectUnknown)
         var size = UInt32(MemoryLayout<AudioObjectID>.size)
@@ -63,7 +64,25 @@ struct MicrophoneDenied: LocalizedError {
             AudioObjectGetPropertyData(
                 AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
         }
-        guard found == noErr, device != kAudioObjectUnknown else { return [] }
+        return found == noErr && device != kAudioObjectUnknown ? device : nil
+    }
+
+    /// AirPods' and other Bluetooth microphones, made for calls at 16 kHz or less.
+    private static func bluetooth(_ input: InputChoice) -> Bool {
+        guard let device = device(input) else { return false }
+        var transport: UInt32 = 0
+        var size = UInt32(MemoryLayout<UInt32>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioDevicePropertyTransportType,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        return AudioObjectGetPropertyData(device, &address, 0, nil, &size, &transport) == noErr
+            && [kAudioDeviceTransportTypeBluetooth, kAudioDeviceTransportTypeBluetoothLE].contains(transport)
+    }
+
+    /// The names Core Audio gives the channels of `input`.
+    private static func channelNames(_ input: InputChoice) -> [String] {
+        guard let device = device(input) else { return [] }
         return (0..<input.channels).map { channel in
             var name: Unmanaged<CFString>?
             var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
