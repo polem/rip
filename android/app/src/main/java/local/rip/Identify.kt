@@ -113,7 +113,7 @@ fun AlbumDetails(library: Library, album: Album) {
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> photo?.takeIf { taken }?.let(::read) }
 
     DetailField(library, album, Field.ARTIST, "Artist")
-    DetailField(library, album, Field.TITLE, "Title")
+    DetailField(library, album, Field.TITLE, "Album title")
     DetailField(library, album, Field.YEAR, "Year")
     DetailField(library, album, Field.LABEL, "Label")
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")

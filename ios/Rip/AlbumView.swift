@@ -35,7 +35,7 @@ struct AlbumView: View {
             }
             Section("Record") {
                 DetailField(album: album, field: .artist, name: "Artist")
-                DetailField(album: album, field: .title, name: "Title")
+                DetailField(album: album, field: .title, name: "Album title")
                 DetailField(album: album, field: .year, name: "Year")
                 DetailField(album: album, field: .label, name: "Label")
                 DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
@@ -232,8 +232,10 @@ private struct DetailField: View {
         let value = album[keyPath: field.value]
         var seen: Set<String> = [value]
         let chips = (online + photoSuggestions(photos: album.photos, field: field)).filter { seen.insert($0).inserted }
-        VStack(alignment: .leading) {
-            TextField(name, text: Binding(get: { value }, set: { set($0); typed = $0 }))
+        VStack(alignment: .leading, spacing: 2) {
+            Text(name).font(.caption).foregroundStyle(.secondary)
+            TextField("", text: Binding(get: { value }, set: { set($0); typed = $0 }))
+                .accessibilityLabel(name)
             if !chips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
