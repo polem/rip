@@ -141,7 +141,7 @@ fun Screens(library: Library, music: Music, playback: Playback) {
         Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
             when {
                 nowPlaying -> NowPlayingScreen(playback)
-                inLibrary -> shelf?.let { AlbumPage(it, playback) } ?: LibraryScreen(music) { shelf = it }
+                inLibrary -> shelf?.let { AlbumPage(it, playback) } ?: LibraryScreen(music, playback) { shelf = it }
                 else -> when (val s = screen) {
                     Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }) { screen = Screen.AlbumScreen(it) }
                     // One recording at a time: another album's Record goes back to the one going on.

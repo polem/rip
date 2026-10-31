@@ -24,17 +24,26 @@ import Observation
     /// The queue as chosen, which turning shuffle off goes back to.
     private var chosen: [Song] = []
     private let player = AVQueuePlayer()
+    /// Seeks not yet done: the time observed meanwhile is the one left behind.
+    private var seeks = 0
 
     var current: Song? { index.map { queue[$0] } }
     var upcoming: ArraySlice<Song> { index.map { queue[($0 + 1)...] } ?? [] }
 
     init() {
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
-            MainActor.assumeIsolated { self?.elapsed = time.seconds }
+            MainActor.assumeIsolated { if self?.seeks == 0 { self?.elapsed = time.seconds } }
         }
         NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
             MainActor.assumeIsolated { self?.ended() }
         }
+        #if os(iOS)
+        // The player stops by itself when the headphones go, as Apple Music does: shown paused too.
+        NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { [weak self] note in
+            let unavailable = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue
+            MainActor.assumeIsolated { if unavailable { self?.pause() } }
+        }
+        #endif
         let commands = MPRemoteCommandCenter.shared()
         on(commands.playCommand) { player, _ in player.resume() }
         on(commands.pauseCommand) { player, _ in player.pause() }
@@ -59,6 +68,27 @@ import Observation
         index = start
         shuffle = shuffled
         load(play: true)
+    }
+
+    /// Plays `songs` after the current one, or after the queue: those already in it move there. With nothing to
+    /// play, playing them next starts them, queueing them only lines them up.
+    func enqueue(_ songs: [Song], next: Bool) {
+        guard let current else {
+            if next { return play(songs) }
+            chosen = songs
+            queue = songs
+            index = 0
+            return load(play: false)
+        }
+        let songs = songs.filter { $0 != current }
+        func place(in list: inout [Song]) {
+            list.removeAll { songs.contains($0) }
+            list.insert(contentsOf: songs, at: next ? list.firstIndex(of: current)! + 1 : list.endIndex)
+        }
+        place(in: &queue)
+        place(in: &chosen)
+        index = queue.firstIndex(of: current)
+        enqueueNext()
     }
 
     func toggle() { playing ? pause() : resume() }
@@ -102,8 +132,11 @@ import Observation
 
     func seek(to seconds: Double) {
         elapsed = seconds
-        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600))
-        inform()
+        seeks += 1
+        player.seek(to: CMTime(seconds: seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
+            Task { @MainActor in self?.seeks -= 1 }
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo?[MPNowPlayingInfoPropertyElapsedPlaybackTime] = seconds
     }
 
     /// Moves songs among the upcoming ones, `offsets` counted from the first of them.

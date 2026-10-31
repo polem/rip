@@ -12,7 +12,7 @@ struct LibraryView: View {
                 ScrollView {
                     LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 16)], spacing: 20) {
                         ForEach(music.albums) { album in
-                            NavigationLink(value: album.id) { AlbumTile(album: album) }.buttonStyle(.plain)
+                            NavigationLink(value: album.id) { AlbumTile(album: album) }.buttonStyle(.plain).queueing(album.songs)
                         }
                     }
                     .padding()
@@ -31,6 +31,7 @@ struct LibraryView: View {
                                     }
                                 }
                             }
+                            .queueing(album.songs)
                         }
                     }
                     Section("Songs") {
@@ -44,6 +45,7 @@ struct LibraryView: View {
                                 }
                             }
                             .tint(.primary)
+                            .queueing([song])
                         }
                     }
                 }
@@ -123,6 +125,7 @@ struct MusicAlbumView: View {
                     }
                 }
                 .tint(.primary)
+                .queueing([song])
             }
         }
         .listStyle(.plain)
@@ -130,6 +133,34 @@ struct MusicAlbumView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+}
+
+extension View {
+    /// Play Next and Add to Queue for `songs`, held down or swiped.
+    func queueing(_ songs: [Song]) -> some View { modifier(Queueing(songs: songs)) }
+}
+
+private struct Queueing: ViewModifier {
+    @Environment(Player.self) private var player
+    let songs: [Song]
+
+    func body(content: Content) -> some View {
+        content
+            .contextMenu {
+                playNext
+                addToQueue
+            }
+            .swipeActions(edge: .leading) { playNext.tint(.indigo) }
+            .swipeActions(edge: .trailing) { addToQueue.tint(.orange) }
+    }
+
+    private var playNext: some View {
+        Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { player.enqueue(songs, next: true) }
+    }
+
+    private var addToQueue: some View {
+        Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { player.enqueue(songs, next: false) }
     }
 }
 
@@ -161,7 +192,6 @@ struct MiniPlayer: View {
 
 struct NowPlayingView: View {
     @Environment(Player.self) private var player
-    @State private var scrubbing: Double?
 
     var body: some View {
         @Bindable var player = player
@@ -173,18 +203,14 @@ struct NowPlayingView: View {
                         Text(song.title).font(.title3.bold()).lineLimit(2).multilineTextAlignment(.center)
                         Text(song.artist).foregroundStyle(.secondary)
                     }
-                    let elapsed = scrubbing ?? player.elapsed
                     VStack(spacing: 0) {
-                        Slider(value: Binding(get: { elapsed }, set: { scrubbing = $0 }), in: 0...max(song.duration, 1)) { editing in
-                            if !editing, let scrubbing {
-                                player.seek(to: scrubbing)
-                                self.scrubbing = nil
-                            }
-                        }
+                        // Seeking as it moves: in a sheet's list, a drag drifting down is cancelled without ever
+                        // ending the slider's editing.
+                        Slider(value: Binding(get: { player.elapsed }, set: player.seek), in: 0...max(song.duration, 1))
                         HStack {
-                            Text(minutes(elapsed))
+                            Text(minutes(player.elapsed))
                             Spacer()
-                            Text("−" + minutes(song.duration - elapsed))
+                            Text("−" + minutes(song.duration - player.elapsed))
                         }
                         .font(.caption).monospacedDigit().foregroundStyle(.secondary)
                     }

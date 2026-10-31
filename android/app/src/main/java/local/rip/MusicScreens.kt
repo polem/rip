@@ -3,6 +3,7 @@ package local.rip
 import android.graphics.BitmapFactory
 import android.text.format.DateUtils
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -29,6 +30,8 @@ import androidx.compose.material.icons.filled.Shuffle
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -54,7 +57,7 @@ import androidx.media3.common.Player
 import kotlinx.coroutines.delay
 
 @Composable
-fun LibraryScreen(music: Music, open: (MusicAlbum) -> Unit) = Page("Library") {
+fun LibraryScreen(music: Music, playback: Playback, open: (MusicAlbum) -> Unit) = Page("Library") {
     var query by remember { mutableStateOf("") }
     OutlinedTextField(query, { query = it }, Modifier.fillMaxWidth(), placeholder = { Text("Artists, albums, songs") }, singleLine = true)
     val albums = music.albums.filter { album ->
@@ -62,7 +65,9 @@ fun LibraryScreen(music: Music, open: (MusicAlbum) -> Unit) = Page("Library") {
     }
     LazyVerticalGrid(GridCells.Adaptive(150.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
         items(albums) { album ->
-            Column(Modifier.clickable { open(album) }.padding(vertical = 8.dp)) {
+            var menu by remember { mutableStateOf(false) }
+            Column(Modifier.combinedClickable(onLongClick = { menu = true }) { open(album) }.padding(vertical = 8.dp)) {
+                QueueMenu(menu, { menu = false }) { playback.enqueue(album, album.songs, it) }
                 Cover(album.cover, Modifier.fillMaxWidth().aspectRatio(1f))
                 Text(album.title.ifEmpty { "Untitled" }, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(album.artist, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -84,7 +89,9 @@ fun AlbumPage(album: MusicAlbum, playback: Playback) = Page(album.title.ifEmpty 
             }
         }
         itemsIndexed(album.songs) { i, song ->
-            Row(Modifier.fillMaxWidth().clickable { playback.play(album, i) }.padding(vertical = 12.dp)) {
+            var menu by remember { mutableStateOf(false) }
+            Row(Modifier.fillMaxWidth().combinedClickable(onLongClick = { menu = true }) { playback.play(album, i) }.padding(vertical = 12.dp)) {
+                QueueMenu(menu, { menu = false }) { playback.enqueue(album, listOf(song), it) }
                 Text(song.number?.toString() ?: song.file.substringBefore(" - "), Modifier.width(36.dp), color = MaterialTheme.colorScheme.onSurfaceVariant)
                 Text(song.title, Modifier.weight(1f))
                 Text(time(song.duration), color = MaterialTheme.colorScheme.onSurfaceVariant)
@@ -147,6 +154,21 @@ fun NowPlayingScreen(playback: Playback) = Page("Now Playing") {
                 IconButton({ playback.remove(i) }) { Icon(Icons.Filled.Close, "Remove") }
             }
         }
+    }
+}
+
+/** Play next and Add to queue, held open by a long press. */
+@Composable
+private fun QueueMenu(open: Boolean, close: () -> Unit, enqueue: (next: Boolean) -> Unit) {
+    DropdownMenu(open, close) {
+        DropdownMenuItem({ Text("Play next") }, {
+            close()
+            enqueue(true)
+        })
+        DropdownMenuItem({ Text("Add to queue") }, {
+            close()
+            enqueue(false)
+        })
     }
 }
 

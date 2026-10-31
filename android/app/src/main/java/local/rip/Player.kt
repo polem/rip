@@ -15,6 +15,7 @@ import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
@@ -29,6 +30,7 @@ class PlaybackService : MediaSessionService() {
         val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         // Audio focus leaves recording alone: neither the input nor the monitor holds any.
         val player = ExoPlayer.Builder(this).setAudioAttributes(music, true).setHandleAudioBecomingNoisy(true).build()
+            .apply { setShuffleOrder(Following(IntArray(0))) }
         session = MediaSession.Builder(this, player)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
             .build()
@@ -43,6 +45,30 @@ class PlaybackService : MediaSessionService() {
         }
         super.onDestroy()
     }
+}
+
+/**
+ * ExoPlayer's shuffle, but songs inserted follow the one before them and those appended come last: played next or
+ * queued while shuffled too.
+ */
+private class Following(private val order: IntArray) : ShuffleOrder by ShuffleOrder.DefaultShuffleOrder(order, 0) {
+    override fun cloneAndInsert(insertionIndex: Int, insertionCount: Int): ShuffleOrder {
+        val added = insertionIndex until insertionIndex + insertionCount
+        if (order.isEmpty()) return Following(added.shuffled().toIntArray())
+        val shifted = order.map { if (it >= insertionIndex) it + insertionCount else it }
+        val at = if (insertionIndex == order.size) order.size else shifted.indexOf(insertionIndex - 1) + 1
+        return Following((shifted.take(at) + added + shifted.drop(at)).toIntArray())
+    }
+
+    override fun cloneAndRemove(indexFrom: Int, indexToExclusive: Int) = Following(
+        order.filter { it !in indexFrom until indexToExclusive }.map { if (it >= indexToExclusive) it - (indexToExclusive - indexFrom) else it }.toIntArray(),
+    )
+
+    override fun cloneAndMove(indexFrom: Int, indexToExclusive: Int, newIndexFrom: Int) = this
+
+    override fun cloneAndSet(count: Int, startIndex: Int) = cloneAndClear().cloneAndInsert(0, count)
+
+    override fun cloneAndClear() = Following(IntArray(0))
 }
 
 /** What [PlaybackService] plays, kept in step through a controller. */
@@ -85,23 +111,42 @@ class Playback(context: Context) {
 
     /** Plays `album` from its song `from`, or from a random one shuffled. */
     fun play(album: MusicAlbum, from: Int, shuffled: Boolean = false) {
-        val items = album.songs.map { song ->
-            val metadata = MediaMetadata.Builder()
-                .setTitle(song.title)
-                .setArtist(song.artist)
-                .setAlbumTitle(album.title)
-                .setAlbumArtist(album.artist)
-                .setDurationMs(song.duration)
-                .apply { album.cover?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
-                .build()
-            MediaItem.Builder().setUri(song.uri).setMediaId(song.uri.toString()).setMediaMetadata(metadata).build()
-        }
+        val items = album.items(album.songs)
         controller?.run {
             shuffleModeEnabled = shuffled
             setMediaItems(items, if (shuffled) items.indices.random() else from, 0)
             prepare()
             play()
         }
+    }
+
+    /**
+     * Plays `songs` of `album` after the current one, or after the queue. With nothing to play, playing them next
+     * starts them, queueing them only lines them up.
+     */
+    fun enqueue(album: MusicAlbum, songs: List<Song>, next: Boolean) {
+        val items = album.items(songs)
+        controller?.run {
+            if (mediaItemCount == 0) {
+                setMediaItems(items)
+                prepare()
+                if (next) play()
+            } else {
+                addMediaItems(if (next) currentMediaItemIndex + 1 else mediaItemCount, items)
+            }
+        }
+    }
+
+    private fun MusicAlbum.items(songs: List<Song>) = songs.map { song ->
+        val metadata = MediaMetadata.Builder()
+            .setTitle(song.title)
+            .setArtist(song.artist)
+            .setAlbumTitle(title)
+            .setAlbumArtist(artist)
+            .setDurationMs(song.duration)
+            .apply { cover?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
+            .build()
+        MediaItem.Builder().setUri(song.uri).setMediaId(song.uri.toString()).setMediaMetadata(metadata).build()
     }
 
     fun toggle() {

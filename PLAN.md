@@ -87,7 +87,7 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   changes), at the rate the route allows. Interruptions and route changes are noted in the take's log; the capture
   resumes once the session is active again.
 - **Music player**: the exported files, read from their tags wherever they were exported (AVFoundation; MediaStore
-  or the chosen tree with `MediaMetadataRetriever`), in a Library tab beside Records: albums, search, Now Playing,
+  or the chosen tree with `MediaMetadataRetriever`), in a Library tab beside Records: albums, search, Now Playing, Play next and Add to queue,
   a mini player on every screen. `AVQueuePlayer` with the lock screen's and AirPods' controls; Media3 ExoPlayer in a
   `MediaSessionService` on Android. While recording, iOS' mixable session keeps Rip off the lock screen's Now
   Playing.
