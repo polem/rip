@@ -18,12 +18,14 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Album
+import uniffi.rip_ffi.Candidate
 import uniffi.rip_ffi.DiscogsAuthorization
 import uniffi.rip_ffi.DiscogsToken
 import uniffi.rip_ffi.ExportProgress
 import uniffi.rip_ffi.Ripper
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Source
+import uniffi.rip_ffi.notRipped
 import uniffi.rip_ffi.servePage
 import uniffi.rip_ffi.sideName
 import uniffi.rip_ffi.speedWarns
@@ -40,6 +42,11 @@ class Library(private val context: Context) {
     var albums by mutableStateOf(emptyList<Album>())
         private set
     var discogsConnected by mutableStateOf(false)
+        private set
+    /** The user's Discogs collection, as last fetched. */
+    var collection by mutableStateOf(emptyList<Candidate>())
+        private set
+    var refreshingCollection by mutableStateOf(false)
         private set
     var acoustidKey by mutableStateOf<String?>(null)
         private set
@@ -93,7 +100,30 @@ class Library(private val context: Context) {
         ripper.setStopAfterSilence(stopAfterSilence.toUInt())
         ripper.setSampleRate(sampleRate.toUInt())
         ripper.setAutoStart(autoStart)
+        if (discogsConnected) {
+            collection = run { ripper.collection() } ?: emptyList()
+            MainScope().launch { refreshCollection() }
+        }
     }
+
+    suspend fun refreshCollection() {
+        refreshingCollection = true
+        background { it.refreshCollection() }?.let { collection = it }
+        refreshingCollection = false
+    }
+
+    /** The releases of the collection no record was named after. */
+    val unripped get() = if (discogsConnected) notRipped(collection, albums) else emptyList()
+
+    fun inCollection(album: Album) = collection.any { it.id == album.discogsId }
+
+    suspend fun addToCollection(album: Album) {
+        background { it.addToCollection(album.id) }?.let { collection = it }
+    }
+
+    /** A new record named after a release of the collection. */
+    suspend fun ripFromCollection(release: Candidate): Album? =
+        background { it.ripFromCollection(release.id) }?.also { albums = listOf(it) + albums }
 
     fun startAutomatically(on: Boolean) {
         settings.edit().putBoolean(AUTO_START, on).apply()
@@ -180,6 +210,9 @@ class Library(private val context: Context) {
         ripper.setDiscogsToken(token?.token, token?.secret)
         discogsConnected = token != null
         ripper.setSources(sources)
+        ripper.forgetCollection()
+        collection = emptyList()
+        if (discogsConnected) MainScope().launch { refreshCollection() }
     }
 
     fun setSearch(discogs: Boolean = searchDiscogs, musicBrainz: Boolean = searchMusicBrainz) {

@@ -120,6 +120,7 @@ fun AlbumDetails(library: Library, album: Album) {
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
     DetailField(library, album, Field.BARCODE, "Barcode")
     album.discogsId?.let { ReleaseLink("Discogs release", "r$it", "https://www.discogs.com/release/$it") }
+    if (album.discogsId != null && library.discogsConnected) CollectionStatus(library, album)
     album.musicbrainzId?.let { ReleaseLink("MusicBrainz release", it, "https://musicbrainz.org/release/$it") }
     if (album.photos.isNotEmpty()) PhotoStrip(library, album)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

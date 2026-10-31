@@ -10,6 +10,9 @@ import Observation
     private(set) var exports: URL
     private(set) var albums: [Album] = []
     private(set) var discogsConnected = false
+    /// The user's Discogs collection, as last fetched.
+    private(set) var collection: [Candidate] = []
+    private(set) var refreshingCollection = false
     private(set) var acoustidKey: String?
     var searchDiscogs = UserDefaults.standard.object(forKey: "searchDiscogs") as? Bool ?? true {
         didSet {
@@ -89,6 +92,7 @@ import Observation
         acoustidKey = Keychain.read("acoustid")
         configure()
         Task { albums = await detached { try $0.albums() } ?? [] }
+        loadCollection()
     }
 
     private static func ripper(_ recordings: URL, _ exports: URL) throws -> Ripper {
@@ -134,6 +138,7 @@ import Observation
         ripper = try Self.ripper(recordings, exports)
         configure()
         Task { albums = await detached { try $0.albums() } ?? [] }
+        loadCollection()
     }
 
     /// The folder the user chose, accessed until it is changed, else the app's own: so too when it is gone.
@@ -174,6 +179,40 @@ import Observation
         ripper.setDiscogsToken(token: token?.token, secret: token?.secret)
         discogsConnected = token != nil
         ripper.setSources(sources: sources)
+        try ripper.forgetCollection()
+        collection = []
+        if discogsConnected { Task { await refreshCollection() } }
+    }
+
+    /// The collection as last fetched at once, then fetched anew.
+    private func loadCollection() {
+        guard discogsConnected else { return }
+        collection = run { try ripper.collection() } ?? []
+        Task { await refreshCollection() }
+    }
+
+    func refreshCollection() async {
+        refreshingCollection = true
+        if let found = await detached({ try $0.refreshCollection() }) { collection = found }
+        refreshingCollection = false
+    }
+
+    /// The releases of the collection no record was named after.
+    var unripped: [Candidate] { discogsConnected ? notRipped(collection: collection, albums: albums) : [] }
+
+    func inCollection(_ album: Album) -> Bool { collection.contains { $0.id == album.discogsId } }
+
+    func addToCollection(_ album: Album) async {
+        let id = album.id
+        if let added = await detached({ try $0.addToCollection(album: id) }) { collection = added }
+    }
+
+    /// A new record named after a release of the collection.
+    func ripFromCollection(_ release: Candidate) async -> Album? {
+        let id = release.id
+        guard let album = await detached({ try $0.ripFromCollection(release: id) }) else { return nil }
+        albums.insert(album, at: 0)
+        return album
     }
 
     func setAcoustidKey(_ key: String?) throws {

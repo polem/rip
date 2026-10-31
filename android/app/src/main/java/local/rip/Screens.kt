@@ -80,6 +80,7 @@ private sealed interface Screen {
     data class SideScreen(val id: String, val index: Int) : Screen
     data class SoundMatch(val id: String, val side: Int, val track: Int) : Screen
     data object Settings : Screen
+    data object Collection : Screen
 }
 
 @Composable
@@ -139,7 +140,7 @@ fun Screens(library: Library, music: Music, playback: Playback) {
                 nowPlaying -> NowPlayingScreen(playback)
                 inLibrary -> shelf?.let { AlbumPage(it, playback) } ?: LibraryScreen(music, playback) { shelf = it }
                 else -> when (val s = screen) {
-                    Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }) { screen = Screen.AlbumScreen(it) }
+                    Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }, collection = { screen = Screen.Collection }) { screen = Screen.AlbumScreen(it) }
                     // One recording at a time: another album's Record goes back to the one going on.
                     is Screen.AlbumScreen -> AlbumScreen(
                         library,
@@ -150,6 +151,7 @@ fun Screens(library: Library, music: Music, playback: Playback) {
                     is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
                     is Screen.SoundMatch -> SoundMatchScreen(library, s.id, s.side, s.track) { screen = Screen.SideScreen(s.id, s.side) }
                     Screen.Settings -> SettingsScreen(library)
+                    Screen.Collection -> CollectionScreen(library) { screen = Screen.AlbumScreen(it) }
                 }
             }
         }
@@ -191,12 +193,18 @@ fun Page(title: String, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun AlbumsScreen(library: Library, settings: () -> Unit, open: (String) -> Unit) = Page("Records") {
+private fun AlbumsScreen(library: Library, settings: () -> Unit, collection: () -> Unit, open: (String) -> Unit) = Page("Records") {
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Button({ library.create()?.let { open(it.id) } }) { Text("New record") }
         OutlinedButton(settings) { Text("Settings") }
     }
     LazyColumn {
+        if (library.unripped.isNotEmpty()) {
+            item {
+                Text("In your collection, not ripped · ${library.unripped.size}", Modifier.fillMaxWidth().clickable(onClick = collection).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
+                HorizontalDivider()
+            }
+        }
         items(library.albums, key = { it.id }) { album ->
             Column(Modifier.fillMaxWidth().clickable { open(album.id) }.padding(vertical = 12.dp)) {
                 Text(album.title.ifEmpty { "Untitled" }, style = MaterialTheme.typography.titleMedium)

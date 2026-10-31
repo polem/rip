@@ -28,6 +28,7 @@ struct RipApp: App {
 enum Route: Hashable {
     case album(String)
     case record(String)
+    case collection
 }
 
 /// Records and the music library in tabs, with the recording's banner above and the player below each.

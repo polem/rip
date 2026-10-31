@@ -39,6 +39,7 @@ struct AlbumView: View {
                 DetailField(album: album, field: .barcode, name: "Barcode")
                 if let discogsId = album.discogsId {
                     ReleaseLink(name: "Discogs release", code: "r\(discogsId)", url: "https://www.discogs.com/release/\(discogsId)")
+                    if library.discogsConnected { CollectionStatus(album: album) }
                 }
                 if let mbid = album.musicbrainzId {
                     ReleaseLink(name: "MusicBrainz release", code: mbid, url: "https://musicbrainz.org/release/\(mbid)")
