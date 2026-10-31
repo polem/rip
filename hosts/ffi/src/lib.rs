@@ -3,6 +3,7 @@
 #[cfg(target_os = "android")]
 mod android;
 
+use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
 use std::sync::Arc;
@@ -254,6 +255,7 @@ pub enum LevelAdvice {
 pub enum StopReason {
     Silence,
     LockedGroove,
+    Unplugged,
 }
 
 #[uniffi::remote(Record)]
@@ -524,6 +526,11 @@ impl Ripper {
 
     pub fn begin(&self) {
         self.ripper.begin();
+    }
+
+    /// The input went away: the recording ends on the frames it gave, as `StopReason::Unplugged`.
+    pub fn unplugged(&self) {
+        self.ripper.unplugged();
     }
 
     /// Keeps `note` in the recording's log at the second it has reached: a gap the system made, a route change.
@@ -840,10 +847,16 @@ pub fn speed_warns(check: SpeedCheck) -> bool {
     check.warns()
 }
 
-/// The names of the stereo pairs of an input of `channels` named `name`.
+/// The names of the stereo pairs of an input of `channels` named `name`: those the user gave, by pair, else after the
+/// names the system gives its channels, when it does.
 #[uniffi::export]
-pub fn input_pairs(name: String, channels: u16) -> Vec<String> {
-    rip_core::inputs::pairs(&name, channels)
+pub fn input_pairs(
+    name: String,
+    channels: u16,
+    channel_names: Vec<String>,
+    renamed: HashMap<u16, String>,
+) -> Vec<String> {
+    rip_core::inputs::pairs(&name, channels, &channel_names, &renamed)
 }
 
 /// The letter of the input pair `pair` of an interface with a phono switch, which the user may have to set.

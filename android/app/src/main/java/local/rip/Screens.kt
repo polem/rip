@@ -12,6 +12,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -46,6 +47,7 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.NavigationBar
 import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
@@ -91,7 +93,6 @@ import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.exportState
-import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
 
@@ -551,7 +552,7 @@ private fun RecordScreen(library: Library, id: String) {
     val recorder = library.recorder
     val inputs = remember { recorder.inputs() }
     val input = recorder.input
-    val pairs = input?.let { inputPairs(it.name, it.channels) } ?: emptyList()
+    val pairs = recorder.pairs
     val recording = recorder.recording
     val busy = recorder.busy
     val status = recorder.status
@@ -624,12 +625,40 @@ private fun RecordScreen(library: Library, id: String) {
             Spacer(Modifier.height(16.dp))
             Text("Channels", style = MaterialTheme.typography.titleMedium)
             pairs.forEachIndexed { i, name ->
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                var menu by remember { mutableStateOf(false) }
+                var renaming by remember { mutableStateOf<String?>(null) }
+                Row(Modifier.combinedClickable(onLongClick = { menu = true }) {}, verticalAlignment = Alignment.CenterVertically) {
                     RadioButton(recorder.pair == i, {
                         recorder.choosePair(i)
                         reopen()
                     }, enabled = !busy && (!recording || armed))
                     Text(name)
+                    DropdownMenu(menu, { menu = false }) {
+                        DropdownMenuItem({ Text("Rename…") }, {
+                            menu = false
+                            renaming = name
+                        })
+                        if (recorder.renamed(i)) {
+                            DropdownMenuItem({ Text("Reset name") }, {
+                                menu = false
+                                recorder.rename(i, null)
+                            })
+                        }
+                    }
+                }
+                renaming?.let { typed ->
+                    AlertDialog(
+                        onDismissRequest = { renaming = null },
+                        confirmButton = {
+                            TextButton({
+                                recorder.rename(i, typed)
+                                renaming = null
+                            }) { Text("Rename") }
+                        },
+                        dismissButton = { TextButton({ renaming = null }) { Text("Cancel") } },
+                        title = { Text("Rename these channels") },
+                        text = { OutlinedTextField(typed, { renaming = it }, singleLine = true) },
+                    )
                 }
             }
         }

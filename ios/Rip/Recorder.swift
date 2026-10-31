@@ -12,6 +12,8 @@ import UIKit
     private(set) var inputs: [InputChoice] = []
     private(set) var input: String?
     private(set) var pairs: [String] = []
+    /// The chosen input's, which its pairs are named after.
+    private var channels: (count: Int, names: [String]) = (0, [])
     private(set) var pair = 0
     /// The input is open: armed, listened to, or recording.
     private(set) var recording = false
@@ -107,16 +109,41 @@ import UIKit
         listening = false
     }
 
+    /// The name the user gave the pair `pair` of `input`.
+    private static func pairNameKey(_ input: InputChoice, _ pair: Int) -> String { "pairName.\(input.name).\(pair)" }
+
+    func renamed(pair: Int) -> Bool {
+        choice.map { UserDefaults.standard.string(forKey: Self.pairNameKey($0, pair)) != nil } ?? false
+    }
+
+    /// Names the chosen input's pair `pair`, back to its own name when `nil`.
+    func rename(pair: Int, to name: String?) {
+        guard let choice else { return }
+        UserDefaults.standard.set(name, forKey: Self.pairNameKey(choice, pair))
+        namePairs()
+    }
+
+    private func namePairs() {
+        guard let choice else { return }
+        let renamed = (0..<max(channels.count, 1)).compactMap { pair in
+            UserDefaults.standard.string(forKey: Self.pairNameKey(choice, pair)).map { (UInt16(pair), $0) }
+        }
+        pairs = inputPairs(
+            name: choice.name, channels: UInt16(channels.count), channelNames: channels.names,
+            renamed: Dictionary(uniqueKeysWithValues: renamed))
+    }
+
     private func choosePair() {
         pairs = []
         pair = 0
         guard let choice else { return }
         do {
-            pairs = inputPairs(name: choice.name, channels: UInt16(try AudioSession.channels(choice)))
+            channels = try AudioSession.channels(choice)
         } catch {
             library.error = "\(error)"
             return
         }
+        namePairs()
         let remembered = UserDefaults.standard.object(forKey: Self.pairKey(choice)) as? Int
         pair = min(remembered ?? Int(defaultPair(name: choice.name)), pairs.count - 1)
     }
@@ -210,6 +237,7 @@ import UIKit
             switch reason {
             case .silence: library.notice = "Stopped after \(library.stopAfterSilence) s of silence"
             case .lockedGroove: library.notice = "Stopped at the run-out groove"
+            case .unplugged: library.notice = "Stopped: the input was unplugged"
             case nil: break
             }
             // The new side is then named and cut after the sleeve's tracklist.
@@ -234,12 +262,15 @@ import UIKit
         }
     }
 
-    /// Headphones coming or going leave the interface as the input; the rate and route are logged.
+    /// Headphones coming or going leave the interface as the input; the rate and route are logged. The interface
+    /// unplugged stops the recording: iOS would go on with the built-in microphone.
     private func routeChanged() {
         guard recording else { return }
         let session = AVAudioSession.sharedInstance()
-        if let input, session.currentRoute.inputs.first?.uid != input,
-           let port = session.availableInputs?.first(where: { $0.uid == input }) {
+        if let input, session.currentRoute.inputs.first?.uid != input {
+            guard let port = session.availableInputs?.first(where: { $0.uid == input }) else {
+                return library.ripper.unplugged()
+            }
             try? session.setPreferredInput(port)
         }
         let route = session.currentRoute

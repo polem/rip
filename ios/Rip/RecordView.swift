@@ -8,6 +8,8 @@ struct RecordView: View {
     @State private var readingLabel = false
     @AppStorage("checklistHidden") private var checklistHidden = false
     @State private var checklistDone = false
+    @State private var renaming = false
+    @State private var pairName = ""
 
     var body: some View {
         @Bindable var library = library
@@ -26,6 +28,20 @@ struct RecordView: View {
                     ForEach(recorder.pairs.indices, id: \.self) { Text(recorder.pairs[$0]).tag($0) }
                 }
                 .disabled(fixed)
+                .contextMenu {
+                    Button("Rename…") {
+                        pairName = recorder.pairs[recorder.pair]
+                        renaming = true
+                    }
+                    if recorder.renamed(pair: recorder.pair) {
+                        Button("Reset name") { recorder.rename(pair: recorder.pair, to: nil) }
+                    }
+                }
+                .alert("Rename these channels", isPresented: $renaming) {
+                    TextField("Name", text: $pairName)
+                    Button("Rename") { recorder.rename(pair: recorder.pair, to: pairName) }
+                    Button("Cancel", role: .cancel) {}
+                }
             }
             if let choice = recorder.choice, let letter = phonoInput(name: choice.name, pair: UInt16(recorder.pair)) {
                 Label("Set input \(letter) to Phono in the interface's settings", systemImage: "info.circle")

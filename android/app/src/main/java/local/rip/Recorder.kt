@@ -53,20 +53,47 @@ class Recorder(private val context: Context, private val library: Library) {
     /** A side is being taken. */
     val capturing get() = recording && !armed
 
+    /** The names the user gave each interface's pairs, by the interface's name and the pair. */
+    private val pairNames = context.getSharedPreferences("pairNames", Context.MODE_PRIVATE)
+    /** The names of the chosen input's pairs. */
+    var pairs by mutableStateOf(emptyList<String>())
+        private set
+
+    private fun pairNameKey(input: Input, pair: Int) = "${input.name}.$pair"
+
+    // Android gives no names to an input's channels.
+    private fun pairsOf(chosen: Input?) = chosen?.let { input ->
+        val renamed = (0 until maxOf(input.channels.toInt(), 1)).mapNotNull { p ->
+            pairNames.getString(pairNameKey(input, p), null)?.let { p.toUShort() to it }
+        }.toMap()
+        inputPairs(input.name, input.channels, emptyList(), renamed)
+    } ?: emptyList()
+
     private fun pairOf(chosen: Input?) =
-        chosen?.let { pairChoices.getInt(it.name, defaultPair(it.name).toInt()).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
+        chosen?.let { pairChoices.getInt(it.name, defaultPair(it.name).toInt()).coerceAtMost(pairs.size - 1) } ?: 0
 
     /** The inputs present, the one last chosen selected again unless a recording holds one. */
     fun inputs(): List<Input> = (library.run { library.ripper.inputs() } ?: emptyList()).also { inputs ->
         if (album != null) return@also
         input = inputs.firstOrNull { it.name == inputChoice.getString("name", null) }
+        pairs = pairsOf(input)
         pair = pairOf(input)
     }
 
     fun choose(chosen: Input?) {
         input = chosen
+        pairs = pairsOf(chosen)
         pair = pairOf(chosen)
         inputChoice.edit().putString("name", chosen?.name).apply()
+    }
+
+    fun renamed(pair: Int) = input?.let { pairNames.contains(pairNameKey(it, pair)) } == true
+
+    /** Names the chosen input's pair [pair], back to its own name when null. */
+    fun rename(pair: Int, name: String?) {
+        val key = pairNameKey(input ?: return, pair)
+        pairNames.edit().apply { if (name == null) remove(key) else putString(key, name) }.apply()
+        pairs = pairsOf(input)
     }
 
     fun choosePair(index: Int) {
@@ -123,6 +150,7 @@ class Recorder(private val context: Context, private val library: Library) {
             when (reason) {
                 StopReason.SILENCE -> library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
                 StopReason.LOCKED_GROOVE -> library.notice = "Stopped at the run-out groove"
+                StopReason.UNPLUGGED -> library.notice = "Stopped: the input was unplugged"
                 null -> {}
             }
             stopped?.invoke(id)

@@ -10,7 +10,9 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, ErrorKind, SampleFormat, StreamConfig, SupportedStreamConfigRange};
+use cpal::{
+    Device, ErrorKind, InterfaceType, SampleFormat, StreamConfig, SupportedStreamConfigRange,
+};
 use rip_core::inputs::{sample_rate, stereo};
 use rip_core::ports::{Capture, Glitches, Input, Opened};
 use rtrb::Producer;
@@ -27,9 +29,14 @@ impl Capture for Cpal {
         Ok(cpal::default_host()
             .input_devices()?
             .filter_map(|device| {
+                let description = device.description().ok()?;
+                // Bluetooth microphones take calls, at 16 kHz or less: Android lists them among its inputs.
+                if description.interface_type() == InterfaceType::Bluetooth {
+                    return None;
+                }
                 Some(Input {
                     id: device.id().ok()?.to_string(),
-                    name: device.description().ok()?.name().to_string(),
+                    name: description.name().to_string(),
                     channels: device
                         .supported_input_configs()
                         .ok()?
@@ -120,7 +127,8 @@ fn find_device(id: Option<&str>) -> Result<Device> {
     }
 }
 
-/// Enough channels for the pair `pair` when there are, at `rate` or as `sample_rate` picks one.
+/// The fewest channels holding the pair `pair`, or its first channel when it is the last and incomplete, at `rate` or
+/// as `sample_rate` picks one.
 fn input_config(
     ranges: impl Iterator<Item = SupportedStreamConfigRange>,
     pair: usize,
@@ -134,10 +142,9 @@ fn input_config(
     let channels =
         (ranges.iter().map(|r| r.channels().min(needed)).max()).context("no f32 input config")?;
     ensure!(
-        channels >= needed || (pair == 0 && channels == 1),
-        "the input has no channels {}–{}",
-        needed - 1,
-        needed
+        channels >= needed - 1,
+        "the input has no channel {}",
+        needed - 1
     );
     // Core Audio lists each rate as a range of its own.
     let ranges: Vec<_> = (ranges.into_iter())
@@ -145,8 +152,11 @@ fn input_config(
         .collect();
     let bounds = |r: &SupportedStreamConfigRange| (r.min_sample_rate(), r.max_sample_rate());
     let rate = sample_rate(rate, ranges.iter().map(bounds)).unwrap();
+    // Android lists each channel count a USB interface takes, its USB audio validated in stereo only: the fewest asks
+    // least of it.
     let range = (ranges.into_iter())
-        .find(|r| (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate))
+        .filter(|r| (r.min_sample_rate()..=r.max_sample_rate()).contains(&rate))
+        .min_by_key(SupportedStreamConfigRange::channels)
         .unwrap();
     Ok(range.with_sample_rate(rate).config())
 }
@@ -178,8 +188,12 @@ fn open_stream(
         },
         move |error| {
             // A route that changed under the stream, headphones coming or going, leaves it recording.
-            if error.kind() != ErrorKind::DeviceChanged {
-                errors.errors.fetch_add(1, Ordering::Relaxed);
+            match error.kind() {
+                ErrorKind::DeviceChanged => {}
+                ErrorKind::DeviceNotAvailable => errors.unplugged.store(true, Ordering::Release),
+                _ => {
+                    errors.errors.fetch_add(1, Ordering::Relaxed);
+                }
             }
         },
         None,

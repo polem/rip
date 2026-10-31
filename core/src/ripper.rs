@@ -179,6 +179,8 @@ pub enum StopReason {
     Silence,
     /// The needle reached the run-out groove and looped in it.
     LockedGroove,
+    /// The input went away.
+    Unplugged,
 }
 
 struct Recording {
@@ -817,6 +819,13 @@ impl Ripper {
     pub fn note(&self, note: &str) {
         if let Some(r) = self.recording.lock().unwrap().as_ref() {
             r.shared.notes.lock().unwrap().push(note.to_string());
+        }
+    }
+
+    /// The input went away, as the host found: the recording ends on the frames it gave, as `StopReason::Unplugged`.
+    pub fn unplugged(&self) {
+        if let Some(r) = self.recording.lock().unwrap().as_ref() {
+            (r.shared.glitches.unplugged).store(true, Ordering::Release);
         }
     }
 
@@ -1822,6 +1831,11 @@ impl Writer {
                     self.stream = None;
                 }
                 let available = self.frames.slots();
+                if available == 0 && self.shared.glitches.unplugged.load(Ordering::Acquire) {
+                    self.log.decide("stop: the input was unplugged".to_string());
+                    let _ = self.shared.stop_reason.set(StopReason::Unplugged);
+                    return Ok(());
+                }
                 if available > 0 {
                     let chunk = self.frames.read_chunk(available)?;
                     let (first, second) = chunk.as_slices();

@@ -1,4 +1,7 @@
 import AVFAudio
+#if os(macOS)
+import CoreAudio
+#endif
 
 struct InputChoice: Identifiable, Hashable {
     let id: String
@@ -29,19 +32,51 @@ struct MicrophoneDenied: LocalizedError {
         #endif
     }
 
-    /// How many channels `input` has: on iOS, the session is left active on it with all of them.
-    static func channels(_ input: InputChoice) throws -> Int {
+    /// How many channels `input` has, and the names the system gives them: on iOS, the session is left active on it
+    /// with all of them.
+    static func channels(_ input: InputChoice) throws -> (count: Int, names: [String]) {
         #if os(iOS)
         let session = AVAudioSession.sharedInstance()
         try record(session)
         if let port = session.availableInputs?.first(where: { $0.uid == input.id }) { try session.setPreferredInput(port) }
         try session.setActive(true)
         try session.setPreferredInputNumberOfChannels(session.maximumInputNumberOfChannels)
-        return session.inputNumberOfChannels
+        // The routed port's: one only available may list no channels.
+        let names = session.currentRoute.inputs.first?.channels?.map(\.channelName) ?? []
+        return (session.inputNumberOfChannels, names)
         #else
-        return input.channels
+        return (input.channels, channelNames(input))
         #endif
     }
+
+    #if os(macOS)
+    /// The names Core Audio gives the channels of `input`, which cpal identifies as `<host>:<UID>`.
+    private static func channelNames(_ input: InputChoice) -> [String] {
+        var uid = String(input.id.drop { $0 != ":" }.dropFirst()) as CFString
+        var device = AudioObjectID(kAudioObjectUnknown)
+        var size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(
+            mSelector: kAudioHardwarePropertyTranslateUIDToDevice,
+            mScope: kAudioObjectPropertyScopeGlobal,
+            mElement: kAudioObjectPropertyElementMain)
+        let found = withUnsafeMutablePointer(to: &uid) {
+            AudioObjectGetPropertyData(
+                AudioObjectID(kAudioObjectSystemObject), &address, UInt32(MemoryLayout<CFString>.size), $0, &size, &device)
+        }
+        guard found == noErr, device != kAudioObjectUnknown else { return [] }
+        return (0..<input.channels).map { channel in
+            var name: Unmanaged<CFString>?
+            var size = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+            // Element 0 is the device's main element: its channels count from 1.
+            var address = AudioObjectPropertyAddress(
+                mSelector: kAudioObjectPropertyElementName,
+                mScope: kAudioObjectPropertyScopeInput,
+                mElement: UInt32(channel + 1))
+            guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, &name) == noErr, let name else { return "" }
+            return name.takeRetainedValue() as String
+        }
+    }
+    #endif
 
     /// Readies `input`, and returns the id cpal opens it by, none for the system's default.
     /// `rate` is asked of the session, 0 for its best up to 96 kHz: cpal opens the input at the one it gets, which

@@ -25,6 +25,8 @@ struct Interface {
     resumed: Arc<AtomicBool>,
     /// The inputs opened, in turn.
     opened: Mutex<Vec<Option<String>>>,
+    /// Unplugged once its frames are pushed.
+    unplug: bool,
 }
 
 impl Capture for Interface {
@@ -39,8 +41,9 @@ impl Capture for Interface {
         _: Option<u32>,
         mut producer: Producer<[f32; 2]>,
         _: Arc<AtomicBool>,
-        _: Arc<Glitches>,
+        glitches: Arc<Glitches>,
     ) -> Result<Opened> {
+        let unplug = self.unplug;
         self.opened.lock().unwrap().push(input.map(str::to_string));
         let (frames, rest) = (self.frames.clone(), self.rest.clone());
         let playing = Arc::clone(&self.playing);
@@ -69,6 +72,9 @@ impl Capture for Interface {
                 push(&mut producer, rest);
             }
             played.store(true, Ordering::Release);
+            if unplug {
+                glitches.unplugged.store(true, Ordering::Release);
+            }
         });
         Ok(Opened {
             rate: self.rate,
@@ -329,6 +335,28 @@ fn a_recording_stops_by_itself_at_the_run_out_four_turns_into_its_locked_groove(
 
     assert_eq!(status.stop_reason, Some(StopReason::LockedGroove));
     assert!((46 * RATE..49 * RATE).contains(&(take.len() as u32)));
+}
+
+#[test]
+fn a_recording_stops_by_itself_on_the_frames_its_unplugged_input_gave() {
+    let store = Arc::new(Memory::default());
+    let interface = Interface {
+        rate: RATE,
+        frames: held(3.0, 0.5),
+        playing: Arc::new(AtomicBool::new(true)),
+        unplug: true,
+        ..Interface::default()
+    };
+    let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
+    ripper.start("1", None, 0).unwrap();
+    while ripper.status().recording {
+        std::thread::yield_now();
+    }
+    let status = ripper.status();
+    ripper.stop().unwrap();
+
+    assert_eq!(status.stop_reason, Some(StopReason::Unplugged));
+    assert_eq!(store.take.lock().unwrap().len(), 3 * RATE as usize);
 }
 
 #[test]

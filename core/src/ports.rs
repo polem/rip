@@ -22,6 +22,8 @@ pub struct Glitches {
     /// Frames lost because the take's writer fell behind.
     pub dropped: AtomicU64,
     pub errors: AtomicU64,
+    /// The input went away: the recording ends on the frames it gave.
+    pub unplugged: AtomicBool,
 }
 
 pub struct Opened {
