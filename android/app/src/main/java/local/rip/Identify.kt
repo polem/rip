@@ -24,8 +24,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.ModalBottomSheet
@@ -47,6 +50,7 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
@@ -63,6 +67,7 @@ import com.google.mlkit.vision.text.TextRecognition
 import com.google.mlkit.vision.text.latin.TextRecognizerOptions
 import java.io.File
 import java.net.URL
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -79,29 +84,26 @@ import uniffi.rip_ffi.sideName
 import uniffi.rip_ffi.Source
 
 /**
- * The album's details, each with what its photos show and, as it is typed, what the catalogues know, to tap in; photos
- * of the sleeve and labels fill them, then the releases they match are searched.
+ * An album's release search and photo reads, held by its screen on that screen's [scope] so that they go on, and their
+ * results wait, while another tab is shown.
  */
-@OptIn(ExperimentalMaterial3Api::class)
-@Composable
-fun AlbumDetails(library: Library, album: Album) {
-    val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    var reading by remember { mutableIntStateOf(0) }
-    var searching by remember { mutableStateOf(false) }
-    var candidates by remember { mutableStateOf<List<Candidate>?>(null) }
-    var undoable by remember { mutableStateOf(false) }
-    var photo by remember { mutableStateOf<Uri?>(null) }
+class Identification(private val library: Library, private val context: Context, private val id: String, private val scope: CoroutineScope) {
+    var reading by mutableIntStateOf(0)
+        private set
+    var searching by mutableStateOf(false)
+        private set
+    var candidates by mutableStateOf<List<Candidate>?>(null)
+    var undoable by mutableStateOf(false)
+    var pending by mutableStateOf(emptyList<Recognised>())
+    var photo: Uri? = null
 
     fun search() {
         searching = true
         scope.launch {
-            candidates = library.background { it.searchAlbum(album.id) }
+            candidates = library.background { it.searchAlbum(id) }
             searching = false
         }
     }
-
-    var pending by remember { mutableStateOf(emptyList<Recognised>()) }
 
     fun read(uri: Uri) {
         reading++
@@ -111,55 +113,114 @@ fun AlbumDetails(library: Library, album: Album) {
         }
     }
 
-    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { it.forEach(::read) }
-    val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> photo?.takeIf { taken }?.let(::read) }
+    fun confirm(photo: Recognised) {
+        pending = pending.drop(1)
+        scope.launch {
+            keep(library, id, photo)
+            if (library.sources.isNotEmpty()) search()
+        }
+    }
+}
 
-    if (album.photos.isNotEmpty()) PhotoStrip(library, album)
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0 && album.id !in library.readingSleeve) {
-            Text(if (reading > 0) "Reading…" else if (album.id in library.readingSleeve) "Reading the sleeve…" else "Read photos")
-        }
-        OutlinedButton({
-            val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")
-            photo = FileProvider.getUriForFile(context, "local.rip.photos", file).also(take::launch)
-        }) { Text("Take a photo") }
+/** The photo to confirm and the releases found, over whichever tab is shown. */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun IdentificationSheets(library: Library, album: Album, identification: Identification) {
+    identification.pending.firstOrNull()?.let { first ->
+        ConfirmPhoto(first, identification::confirm) { identification.pending = identification.pending.drop(1) }
     }
-    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        if (library.sources.isNotEmpty()) OutlinedButton(::search, enabled = !searching) { Text(if (searching) "Searching…" else "Search releases") }
-        if (undoable) {
-            TextButton({
-                undoable = false
-                library.change { it.undoRelease(album.id) }
-            }) { Text("Undo release") }
+    identification.candidates?.let {
+        ModalBottomSheet({ identification.candidates = null }) {
+            Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
+                Candidates(library, album.id, it) {
+                    identification.candidates = null
+                    identification.undoable = true
+                }
+            }
         }
     }
-    album.discogsId?.let { ReleaseLink("Discogs release", "r$it", "https://www.discogs.com/release/$it") }
-    if (album.discogsId != null && library.discogsConnected) CollectionStatus(library, album)
-    album.musicbrainzId?.let { ReleaseLink("MusicBrainz release", it, "https://musicbrainz.org/release/$it") }
-    Spacer(Modifier.height(8.dp))
+}
+
+/**
+ * The album's release, else how to find it; its sleeve photos; its details, each with what its photos show and, as it
+ * is typed, what the catalogues know, to tap in.
+ */
+@Composable
+fun AlbumDetails(library: Library, album: Album, identification: Identification) {
+    val context = LocalContext.current
+    val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { it.forEach(identification::read) }
+    val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> identification.photo?.takeIf { taken }?.let(identification::read) }
+    val reading = identification.reading > 0 || album.id in library.readingSleeve
+    val photograph = {
+        val file = File(context.cacheDir, "${System.currentTimeMillis()}.jpg")
+        identification.photo = FileProvider.getUriForFile(context, "local.rip.photos", file).also(take::launch)
+    }
+    val choose = { pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+    val searchable = library.sources.isNotEmpty()
+    val searchLabel = { idle: String -> if (identification.searching) "Searching…" else idle }
+    if (album.discogsId != null || album.musicbrainzId != null) {
+        ReleaseCard(library, album) {
+            Row {
+                if (searchable) TextButton(identification::search, enabled = !identification.searching) { Text(searchLabel("Change release")) }
+                if (identification.undoable) {
+                    TextButton({
+                        identification.undoable = false
+                        library.change { it.undoRelease(album.id) }
+                    }) { Text("Undo release") }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+        Text("Sleeve photos", style = MaterialTheme.typography.titleMedium)
+        if (album.photos.isNotEmpty()) PhotoStrip(library, album)
+        Row {
+            TextButton(photograph) { Text("Take a photo") }
+            TextButton(choose, enabled = !reading) { Text("Add from gallery") }
+        }
+    } else {
+        if (album.photos.isNotEmpty()) PhotoStrip(library, album)
+        Button(photograph, Modifier.fillMaxWidth()) { Text("Photograph the sleeve") }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            TextButton(choose, enabled = !reading) { Text("Pick from gallery") }
+            if (searchable) OutlinedButton(identification::search, enabled = !identification.searching) { Text(searchLabel("Search releases")) }
+        }
+    }
+    if (reading) {
+        Text(if (identification.reading > 0) "Reading…" else "Reading the sleeve…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+    Spacer(Modifier.height(16.dp))
+    Text("Album", style = MaterialTheme.typography.titleMedium)
     DetailField(library, album, Field.ARTIST, "Artist")
     DetailField(library, album, Field.TITLE, "Album title")
     DetailField(library, album, Field.YEAR, "Year")
     DetailField(library, album, Field.LABEL, "Label")
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
     DetailField(library, album, Field.BARCODE, "Barcode")
-    pending.firstOrNull()?.let { first ->
-        ConfirmPhoto(first, { confirmed ->
-            pending = pending.drop(1)
-            scope.launch {
-                keep(library, album.id, confirmed)
-                if (library.sources.isNotEmpty()) search()
-            }
-        }) { pending = pending.drop(1) }
-    }
-    candidates?.let {
-        ModalBottomSheet({ candidates = null }) {
-            Column(Modifier.padding(horizontal = 16.dp).verticalScroll(rememberScrollState())) {
-                Candidates(library, album.id, it) {
-                    candidates = null
-                    undoable = true
+}
+
+/** The release the album was named after, its catalogue pages and Discogs collection status, then [actions]. */
+@Composable
+private fun ReleaseCard(library: Library, album: Album, actions: @Composable () -> Unit) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    Card(Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(12.dp)) {
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Picture(listOf(album.cover, album.discogsId ?: album.musicbrainzId), Modifier.size(64.dp).clip(RoundedCornerShape(8.dp))) {
+                    library.cover(album)?.let { BitmapFactory.decodeFile(it.path) }
+                }
+                Column {
+                    Text("${album.artist.ifEmpty { "Unknown artist" }} – ${album.title.ifEmpty { "Untitled" }}", style = MaterialTheme.typography.titleMedium)
+                    for (line in listOf(listOf(album.label, album.catalogueNumber, album.country), listOf(album.size, album.year))) {
+                        line.filter { it.isNotEmpty() }.takeIf { it.isNotEmpty() }?.let {
+                            Text(it.joinToString(" · "), style = MaterialTheme.typography.bodySmall, color = secondary)
+                        }
+                    }
                 }
             }
+            album.discogsId?.let { ReleaseLink("Discogs", "r$it", "https://www.discogs.com/release/$it") }
+            album.musicbrainzId?.let { ReleaseLink("MusicBrainz", it, "https://musicbrainz.org/release/$it") }
+            if (album.discogsId != null && library.discogsConnected) CollectionStatus(library, album)
+            actions()
         }
     }
 }

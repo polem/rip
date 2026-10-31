@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.RowScope
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -33,12 +34,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Album
 import androidx.compose.material.icons.filled.LibraryMusic
+import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.NavigationBar
@@ -58,6 +63,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
@@ -69,16 +75,20 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import java.text.DateFormat
 import java.util.Date
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.ExportState
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
+import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.exportState
 import uniffi.rip_ffi.inputPairs
@@ -160,6 +170,7 @@ fun Screens(library: Library, music: Music, playback: Playback) {
                         playback,
                         s.id,
                         record = { screen = Screen.Record(recorder.album ?: s.id) },
+                        back = { screen = Screen.Albums },
                     ) { screen = Screen.SideScreen(s.id, it) }
                     is Screen.Record -> RecordScreen(library, s.id)
                     is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
@@ -200,8 +211,8 @@ private fun RecordingBanner(recorder: Recorder, open: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Page(title: String, content: @Composable () -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text(title) }) }) { padding ->
+fun Page(title: String, actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
+    Scaffold(topBar = { TopAppBar(title = { Text(title) }, actions = actions) }) { padding ->
         Column(Modifier.padding(padding).padding(horizontal = 16.dp).fillMaxSize()) { content() }
     }
 }
@@ -232,18 +243,61 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, collection: () 
 }
 
 @Composable
-private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: String, record: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: String, record: () -> Unit, back: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    val progress = library.exporting[id]
+    val identification = remember(id) { Identification(library, context, id, scope) }
     var analysing by remember { mutableStateOf(false) }
     var confirmingSubmission by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf<Int?>(null) }
     var confirmingSeed by remember { mutableStateOf(false) }
+    var confirmingDelete by remember { mutableStateOf(false) }
+    var menu by remember { mutableStateOf(false) }
     var tab by rememberSaveable(id) { mutableIntStateOf(if (album.sides.isEmpty() && album.discogsId == null && album.musicbrainzId == null) 1 else 0) }
-    Page(album.title.ifEmpty { "Untitled" }) {
+    val busy = library.recorder.album == id
+    Page(album.title.ifEmpty { "Untitled" }, actions = {
+        Box {
+            IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
+            DropdownMenu(menu, { menu = false }) {
+                DropdownMenuItem(
+                    { Text(if (analysing) "Analysing…" else "Analyse tempo, key and speed") },
+                    {
+                        menu = false
+                        analysing = true
+                        scope.launch {
+                            library.changeInBackground { it.analyse(id) }
+                            analysing = false
+                        }
+                    },
+                    enabled = !analysing && album.sides.isNotEmpty() && !busy,
+                )
+                DropdownMenuItem(
+                    { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") },
+                    {
+                        menu = false
+                        confirmingSubmission = true
+                    },
+                    enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
+                )
+                if (album.musicbrainzId == null) {
+                    DropdownMenuItem({ Text("Add to MusicBrainz") }, {
+                        menu = false
+                        confirmingSeed = true
+                    })
+                }
+                DropdownMenuItem(
+                    { Text("Delete record", color = MaterialTheme.colorScheme.error) },
+                    {
+                        menu = false
+                        confirmingDelete = true
+                    },
+                    enabled = !busy && id !in library.exporting,
+                )
+            }
+        }
+    }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
             AlbumHeader(library, album, record, identify = { tab = 1 }) {
                 // The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
@@ -254,61 +308,46 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
                     music.albums.find { it.artist == artist && it.title == title }?.let { playback.play(it, 0) }
                 }
             }
+            if (analysing) {
+                Text("Analysing tempo, key and speed…", style = MaterialTheme.typography.bodySmall)
+                LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 8.dp))
+            }
             SecondaryTabRow(tab, Modifier.padding(bottom = 8.dp)) {
-                listOf("Sides", "Details", "Export").forEachIndexed { index, name ->
+                listOf("Sides", "Details", "Sound").forEachIndexed { index, name ->
                     Tab(tab == index, { tab = index }, text = { Text(name) })
                 }
             }
             when (tab) {
                 0 -> AlbumSides(library, album, record, openSide)
-                1 -> AlbumDetails(library, album)
+                1 -> AlbumDetails(library, album, identification)
                 else -> {
-                    Text("Sound", style = MaterialTheme.typography.titleMedium)
                     SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
                     Spacer(Modifier.height(16.dp))
-                    OutlinedButton(
-                        {
-                            analysing = true
-                            scope.launch {
-                                library.changeInBackground { it.analyse(id) }
-                                analysing = false
-                            }
-                        },
-                        enabled = !analysing && album.sides.isNotEmpty() && library.recorder.album != id,
-                    ) { Text(if (analysing) "Analysing…" else "Analyse") }
-                    Text("Measures each track's tempo and key, and checks each side's speed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    if (analysing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                    Spacer(Modifier.height(16.dp))
+                    Text("Format", style = MaterialTheme.typography.titleMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         listOf(Format.FLAC to "FLAC", Format.ALAC to "ALAC").forEach { (format, label) ->
                             FilterChip(album.format == format, { library.change { it.setFormat(id, format) } }, { Text(label) })
                         }
                     }
-                    OutlinedButton(
-                        { library.export(id) },
-                        enabled = progress == null && album.sides.isNotEmpty() && library.recorder.album != id,
-                    ) { Text(if (progress != null) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
-                    if (progress != null) {
-                        val names = album.sides.flatMapIndexed { s, side ->
-                            side.tracks.mapIndexed { t, track -> "${sideName(s.toUInt())}${t + 1} ${track.title}" }
-                        }
-                        if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                        progress.tracks.zip(names).forEach { (done, name) ->
-                            Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                            LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
-                        }
-                        progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
-                    }
-                    Spacer(Modifier.height(16.dp))
-                    Text("Contribute", style = MaterialTheme.typography.titleMedium)
-                    OutlinedButton(
-                        { confirmingSubmission = true },
-                        enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
-                    ) { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") }
-                    if (album.musicbrainzId == null) OutlinedButton({ confirmingSeed = true }) { Text("Add to MusicBrainz") }
+                    Text("Exports to ${library.exportsName}", color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             }
         }
+    }
+    IdentificationSheets(library, album, identification)
+    if (confirmingDelete) {
+        AlertDialog(
+            onDismissRequest = { confirmingDelete = false },
+            confirmButton = {
+                TextButton({
+                    confirmingDelete = false
+                    if (library.delete(album) != null) back()
+                }) { Text("Delete", color = MaterialTheme.colorScheme.error) }
+            },
+            dismissButton = { TextButton({ confirmingDelete = false }) { Text("Cancel") } },
+            title = { Text("Delete this record?") },
+            text = { Text("Its recorded sides and photos are deleted. Exported tracks stay in your music folder.") },
+        )
     }
     if (confirmingSubmission) {
         AlertDialog(
@@ -368,7 +407,7 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, iden
                 .joinToString(" · ")
             if (release.isNotEmpty()) Text(release, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             Text(
-                album.discogsId?.let { "r$it" } ?: if (album.musicbrainzId == null) "Unidentified" else "MusicBrainz",
+                if (album.discogsId != null) "Discogs" else if (album.musicbrainzId != null) "MusicBrainz" else "Unidentified",
                 Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
                 style = MaterialTheme.typography.labelMedium,
             )
@@ -415,17 +454,95 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, iden
 
 @Composable
 private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openSide: (Int) -> Unit) {
+    val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     album.sides.forEachIndexed { index, side ->
-        Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-            Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-            Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
-            // The take in progress becomes the next side: deleting one would move it.
-            TextButton({ library.change { it.deleteSide(album.id, index.toUInt()) } }, enabled = library.recorder.album != album.id) { Text("Delete") }
+        val name = sideName(index.toUInt())
+        var menu by remember { mutableStateOf(false) }
+        Column(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(top = 8.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Column(Modifier.weight(1f)) {
+                    Text("Side $name", style = MaterialTheme.typography.titleMedium)
+                    Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}", style = MaterialTheme.typography.bodySmall, color = secondary)
+                }
+                Box {
+                    IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Side $name options") }
+                    DropdownMenu(menu, { menu = false }) {
+                        // The take in progress becomes the next side: deleting one would move it.
+                        DropdownMenuItem({ Text("Delete side", color = MaterialTheme.colorScheme.error) }, {
+                            menu = false
+                            library.change { it.deleteSide(album.id, index.toUInt()) }
+                        }, enabled = library.recorder.album != album.id)
+                    }
+                }
+            }
+            speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            SideStrip(library, album.id, index, side)
         }
-        speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-        HorizontalDivider()
+        side.tracks.forEachIndexed { number, track ->
+            Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text("$name${number + 1}", Modifier.width(32.dp), color = secondary)
+                Text(track.title.ifEmpty { "Track ${number + 1}" }, Modifier.weight(1f), maxLines = 1)
+                Tempo(track.bpm, track.key)
+                Text(duration(track.end - track.start, side.rate), color = secondary)
+            }
+        }
+        HorizontalDivider(Modifier.padding(top = 8.dp))
     }
     Button(record, Modifier.padding(top = 16.dp)) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+}
+
+/** The whole side's waveform, from its stored levels, its cuts marked: blank until loaded, or when they fail to be. */
+@Composable
+private fun SideStrip(library: Library, id: String, index: Int, side: Side) {
+    val peaks by produceState(emptyList<Float>(), id, index, side.frames) {
+        value = withContext(Dispatchers.IO) { runCatching { library.ripper.overview(id, index.toUInt(), 0u, side.frames, 240u) }.getOrDefault(emptyList()) }
+    }
+    Waveform(
+        peaks,
+        side.tracks.drop(1).map { it.start.toFloat() / side.frames.toFloat() },
+        MaterialTheme.colorScheme.outline,
+        MaterialTheme.colorScheme.primary,
+        2f,
+        Modifier.fillMaxWidth().height(56.dp).padding(vertical = 4.dp),
+    )
+}
+
+/** [peaks] as bars, with a line at each of [cuts], fractions of the width. */
+@Composable
+private fun Waveform(peaks: List<Float>, cuts: List<Float>, bar: Color, cut: Color, cutWidth: Float, modifier: Modifier) {
+    Canvas(modifier) {
+        val step = size.width / peaks.size
+        peaks.forEachIndexed { i, peak ->
+            val height = maxOf(peak * size.height, 1f)
+            drawRect(bar, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
+        }
+        cuts.forEach { drawRect(cut, Offset(size.width * it - cutWidth / 2, 0f), Size(cutWidth, size.height)) }
+    }
+}
+
+/** The Camelot wheel's colours, by the analyser's key names: minor keys on the inner ring (A), major on the outer (B). */
+private val camelot = mapOf(
+    "G#m" to 0xFF56F1DA, "B" to 0xFF01EDCA, "D#m" to 0xFF7DF2AA, "F#" to 0xFF3CEE81, "A#m" to 0xFFAEF589, "C#" to 0xFF86F24F,
+    "Fm" to 0xFFE8DAA1, "G#" to 0xFFDFCA73, "Cm" to 0xFFFDBFA7, "D#" to 0xFFFFA07C, "Gm" to 0xFFFDAFB7, "A#" to 0xFFFF8C92,
+    "Dm" to 0xFFFDAACC, "F" to 0xFFFF7AB4, "Am" to 0xFFF2ABE4, "C" to 0xFFEE82D9, "Em" to 0xFFDDB4FD, "G" to 0xFFCE8FFF,
+    "Bm" to 0xFFBED0FC, "D" to 0xFF9FB6FF, "F#m" to 0xFFA9E1FC, "A" to 0xFF7FD3FF, "C#m" to 0xFF8EEEF0, "E" to 0xFF57E8EB,
+)
+
+/** A track's tempo and its key on the Camelot wheel's colour. */
+@Composable
+private fun Tempo(bpm: Double?, key: String?) {
+    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+        bpm?.let { Text("${Math.round(it)} BPM", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant) }
+        key?.takeIf { it.isNotEmpty() }?.let {
+            Text(
+                it,
+                Modifier.background(Color(camelot[it] ?: 0xFFD1D1D6), RoundedCornerShape(6.dp)).padding(horizontal = 6.dp, vertical = 2.dp),
+                color = Color(0xFF1C1C1F),
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold,
+            )
+        }
+    }
 }
 
 @Composable
@@ -577,17 +694,14 @@ private fun RecordScreen(library: Library, id: String) {
 /** The side recorded so far, drawn from `peaks` as of `drawn` frames, with its tracks' cuts, names and analyses. */
 @Composable
 private fun LiveTracks(status: Status, peaks: List<Float>, drawn: ULong) {
-    val accent = MaterialTheme.colorScheme.primary
-    Canvas(Modifier.fillMaxWidth().height(80.dp).padding(vertical = 8.dp)) {
-        val step = size.width / peaks.size
-        peaks.forEachIndexed { i, peak ->
-            val height = maxOf(peak * size.height, 1f)
-            drawRect(accent, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
-        }
-        status.tracks.drop(1).filter { it.start < drawn }.forEach {
-            drawRect(Color(0xFFFF9800), Offset(size.width * it.start.toFloat() / drawn.toFloat() - 2f, 0f), Size(4f, size.height))
-        }
-    }
+    Waveform(
+        peaks,
+        status.tracks.drop(1).filter { it.start < drawn }.map { it.start.toFloat() / drawn.toFloat() },
+        MaterialTheme.colorScheme.primary,
+        Color(0xFFFF9800),
+        4f,
+        Modifier.fillMaxWidth().height(80.dp).padding(vertical = 8.dp),
+    )
     status.tracks.forEachIndexed { i, track ->
         val playing = i == status.tracks.lastIndex && status.recording
         val analysed = listOfNotNull(track.bpm?.let { "%.0f BPM".format(it) }, track.key).joinToString(" · ")
