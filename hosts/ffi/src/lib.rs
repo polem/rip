@@ -604,6 +604,11 @@ impl Ripper {
         Ok(self.ripper.set_sound(&album, track, sound)?)
     }
 
+    /// Splits the side anew as applying its release did, named after its tracklist; at its silences without one.
+    pub fn auto_split(&self, album: String, side: u32) -> Result<Album> {
+        Ok(self.ripper.auto_split(&album, side as usize)?)
+    }
+
     pub fn resplit(&self, album: String, side: u32, count: Option<u32>) -> Result<Album> {
         Ok(self
             .ripper

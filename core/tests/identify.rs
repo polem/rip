@@ -354,6 +354,18 @@ fn lengths_are_not_borrowed_from_a_pressing_listing_other_tracks_on_a_side() {
 }
 
 #[test]
+fn an_auto_split_cuts_an_edited_side_anew_after_its_release_and_names_it() {
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)]]);
+    let ripper = ripper(store, vec![discogs(release_without_lengths(), None)], None);
+    ripper.apply_release("1", Source::Discogs, "123").unwrap();
+    ripper.merge_with_next("1", 0, 0).unwrap();
+
+    let album = ripper.auto_split("1", 0).unwrap();
+
+    assert_eq!(titles(&album, 0), ["First", "Second"]);
+}
+
+#[test]
 fn positions_without_side_letters_are_dealt_to_the_sides_as_they_are_split() {
     let release = Release {
         tracks: vec![

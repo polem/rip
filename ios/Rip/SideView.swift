@@ -122,6 +122,9 @@ struct SideView: View {
                 }
             }
             Section {
+                Button("Auto split", systemImage: "wand.and.stars") {
+                    library.change { try $0.autoSplit(album: id, side: UInt32(index)) }
+                }
                 Stepper("\(count) tracks", value: $count, in: 1...40)
                 Button("Split into \(count) tracks", systemImage: "scissors") {
                     library.change { try $0.resplit(album: id, side: UInt32(index), count: UInt32(count)) }
@@ -133,7 +136,7 @@ struct SideView: View {
                     library.change { try $0.tighten(album: id, side: UInt32(index)) }
                 }
             } footer: {
-                Text("Splitting again loses the titles; trimming keeps them.")
+                Text("Auto split cuts after the release's tracklist and keeps its titles; splitting by count or silences loses them; trimming keeps them.")
             }
         }
     }

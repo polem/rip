@@ -954,6 +954,19 @@ impl Ripper {
         })
     }
 
+    /// Splits the side anew as applying its release did, named after its tracklist; at its silences without one.
+    pub fn auto_split(&self, album: &str, side: usize) -> Result<Album> {
+        let record = self.store.album(album)?;
+        ensure!(side < record.sides.len(), "no such side");
+        let named = tracks_of_side(&record, side);
+        self.edit(album, side, |store, id, side| {
+            let levels = store.levels(id, &side.file)?;
+            let window = levels::window(side.rate);
+            side.tracks = side_tracks(&levels, window, side.frames, &side.music, &named);
+            Ok(())
+        })
+    }
+
     /// Leaves the silence at each track's edges out of it, its cuts and titles kept.
     pub fn tighten(&self, album: &str, side: usize) -> Result<Album> {
         self.edit(album, side, |store, id, side| {
@@ -1308,24 +1321,15 @@ impl Ripper {
             if side.frames == 0 || tracks.is_empty() || !renamable {
                 continue;
             }
-            if side.tracks.len() != tracks.len() {
-                let levels = self.store.levels(&album.id, &side.file)?;
-                let window = levels::window(side.rate);
-                let seconds: Vec<_> = tracks.iter().map(|t| t.seconds).collect();
-                side.tracks = match seconds.iter().any(Option::is_some) {
-                    true => {
-                        split::timed_tracks(&levels, window, side.frames, &seconds, &side.music)
-                    }
-                    false => split::tracks(
-                        &levels,
-                        window,
-                        side.frames,
-                        Some(tracks.len()),
-                        &side.music,
-                    ),
-                };
+            match side.tracks.len() == tracks.len() {
+                true => name(&mut side.tracks, &tracks),
+                false => {
+                    let levels = self.store.levels(&album.id, &side.file)?;
+                    let named: Vec<_> = tracks.into_iter().cloned().collect();
+                    let window = levels::window(side.rate);
+                    side.tracks = side_tracks(&levels, window, side.frames, &side.music, &named);
+                }
             }
-            name(&mut side.tracks, &tracks);
         }
         Ok(())
     }
@@ -1565,8 +1569,8 @@ fn tracklist(album: &Album) -> &[ReleaseTrack] {
     }
 }
 
-/// The tracklist's tracks of side `side`, being recorded, as `tracks_by_side` deals them once it has sound.
-fn tracks_of_recording(album: &Album, side: usize) -> Vec<ReleaseTrack> {
+/// The tracklist's tracks of side `side`, as `tracks_by_side` deals them once it has sound: being recorded maybe.
+fn tracks_of_side(album: &Album, side: usize) -> Vec<ReleaseTrack> {
     let mut sides = album.sides.clone();
     sides[side].frames = 1;
     let mut by_side = tracks_by_side(tracklist(album), &sides, &unmarked(album));
@@ -1834,7 +1838,7 @@ impl Writer {
         let index = (album.sides.iter())
             .position(|s| s.file == self.file)
             .context("the side was deleted")?;
-        let named = tracks_of_recording(&album, index);
+        let named = tracks_of_side(&album, index);
         let side = &mut album.sides[index];
         side.frames = taken;
         let mut music = std::mem::take(&mut *self.shared.music.lock().unwrap());
@@ -2284,7 +2288,7 @@ fn live_tracks(
             .position(|s| s.file == file)
             .context("the side was deleted")?;
         let window = levels::window(rate);
-        let named = tracks_of_recording(&record, side);
+        let named = tracks_of_side(&record, side);
         let mut tracks = side_tracks(
             &snapshot.levels,
             window,

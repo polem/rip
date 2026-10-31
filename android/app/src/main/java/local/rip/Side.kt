@@ -143,6 +143,7 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
                         }
                     }
                     item {
+                        OutlinedButton({ library.change { it.autoSplit(id, index.toUInt()) } }) { Text("Auto split") }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             TextButton({ count = max(1, count - 1) }) { Text("−") }
                             Text("$count tracks")
@@ -151,7 +152,7 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
                             OutlinedButton({ library.change { it.resplit(id, index.toUInt(), null) } }) { Text("At silences") }
                         }
                         OutlinedButton({ library.change { it.tighten(id, index.toUInt()) } }) { Text("Trim silences") }
-                        Text("Splitting again loses the titles; trimming keeps them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        Text("Auto split cuts after the release's tracklist and keeps its titles; splitting by count or silences loses them; trimming keeps them.", color = MaterialTheme.colorScheme.onSurfaceVariant)
                     }
                 }
             }
