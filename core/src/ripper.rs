@@ -28,7 +28,7 @@ use crate::ports::{
     Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, Submission,
     SubmissionStatus, TakeWriter,
 };
-use crate::release::{Candidate, Criteria, ReleaseTrack, Source};
+use crate::release::{Candidate, Criteria, Release, ReleaseTrack, Source};
 use crate::sound::{Sound, normalising_gain};
 use crate::{contributions, names, pressing, speed, split};
 
@@ -1201,7 +1201,8 @@ impl Ripper {
         let catalog = (self.catalogs.iter())
             .find(|c| c.source() == source)
             .with_context(|| format!("no {source:?} catalogue"))?;
-        let release = catalog.release(id)?;
+        let mut release = catalog.release(id)?;
+        self.borrow_lengths(source, &mut release);
         let mut album = self.store.album(album)?;
         *self.before_release.lock().unwrap() = Some(album.clone());
         for field in Field::ALL {
@@ -1231,6 +1232,54 @@ impl Ripper {
         Ok(album)
     }
 
+    /// Fills the lengths the release of `source` leaves out from the other catalogue's same pressing: the one it
+    /// links to, else the first found under its catalogue number. Only when each side lists as many tracks there, so
+    /// that they line up.
+    fn borrow_lengths(&self, source: Source, release: &mut Release) {
+        if release.tracks.iter().all(|t| t.seconds.is_some()) {
+            return;
+        }
+        let sources = self.sources.lock().unwrap().clone();
+        let Some(other) =
+            (self.catalogs.iter()).find(|c| c.source() != source && sources.contains(&c.source()))
+        else {
+            return;
+        };
+        let linked = match other.source() {
+            Source::Discogs => release.discogs_id.clone(),
+            Source::MusicBrainz => release.musicbrainz_id.clone(),
+        };
+        let number = pressing::compact(&release.catalogue_number);
+        let id = linked.or_else(|| {
+            if number.is_empty() {
+                return None;
+            }
+            let criteria = Criteria {
+                catalogue_number: Some(release.catalogue_number.clone()),
+                ..Criteria::default()
+            };
+            (other.search(&criteria).ok()?.into_iter())
+                .find(|c| pressing::compact(&c.catalogue_number) == number)
+                .map(|c| c.id)
+        });
+        // The lengths only help find the tracks: the release applies without them.
+        let Some(borrowed) = id.and_then(|id| other.release(&id).ok()) else {
+            return;
+        };
+        let sides = |r: &Release| {
+            r.tracks
+                .iter()
+                .map(|t| side_letter(&t.position))
+                .collect::<Vec<_>>()
+        };
+        if sides(release) != sides(&borrowed) {
+            return;
+        }
+        for (track, from) in release.tracks.iter_mut().zip(borrowed.tracks) {
+            track.seconds = track.seconds.or(from.seconds);
+        }
+    }
+
     /// Brings the album back as it was before the last release was applied to it.
     pub fn undo_release(&self, album: &str) -> Result<Album> {
         let before = (self.before_release.lock().unwrap())
@@ -1241,7 +1290,7 @@ impl Ripper {
     }
 
     /// Names each recorded side's tracks after a tracklist's, splitting it anew when their counts differ, by the
-    /// tracks' lengths when it gives them all; with a `previous` tracklist, only the sides untitled or titled after it.
+    /// tracks' lengths when it gives any; with a `previous` tracklist, only the sides untitled or titled after it.
     fn name_tracks(
         &self,
         album: &mut Album,
@@ -1262,11 +1311,12 @@ impl Ripper {
             if side.tracks.len() != tracks.len() {
                 let levels = self.store.levels(&album.id, &side.file)?;
                 let window = levels::window(side.rate);
-                side.tracks = match tracks.iter().map(|t| t.seconds).collect::<Option<Vec<_>>>() {
-                    Some(seconds) => {
+                let seconds: Vec<_> = tracks.iter().map(|t| t.seconds).collect();
+                side.tracks = match seconds.iter().any(Option::is_some) {
+                    true => {
                         split::timed_tracks(&levels, window, side.frames, &seconds, &side.music)
                     }
-                    None => split::tracks(
+                    false => split::tracks(
                         &levels,
                         window,
                         side.frames,
@@ -1524,7 +1574,7 @@ fn tracks_of_recording(album: &Album, side: usize) -> Vec<ReleaseTrack> {
 }
 
 /// The tracks of a side, recorded so far or whole, split after its tracklist's `named` and named after them by
-/// position: by their lengths when it gives them all, else at its silences into as many at most.
+/// position: by their lengths when it gives any, else at its silences into as many at most.
 fn side_tracks(
     levels: &[Level],
     window: u64,
@@ -1532,10 +1582,10 @@ fn side_tracks(
     music: &[f32],
     named: &[ReleaseTrack],
 ) -> Vec<Track> {
-    let seconds = named.iter().map(|t| t.seconds).collect::<Option<Vec<_>>>();
-    let mut tracks = match seconds.filter(|s| !s.is_empty()) {
-        Some(seconds) => split::timed_tracks(levels, window, frames, &seconds, music),
-        None => {
+    let seconds: Vec<_> = named.iter().map(|t| t.seconds).collect();
+    let mut tracks = match seconds.iter().any(Option::is_some) {
+        true => split::timed_tracks(levels, window, frames, &seconds, music),
+        false => {
             let tracks = split::tracks(levels, window, frames, None, music);
             match tracks.len() > named.len() && !named.is_empty() {
                 true => split::tracks(levels, window, frames, Some(named.len()), music),

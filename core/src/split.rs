@@ -55,13 +55,14 @@ pub fn tracks(
 
 /// The tracks of a side as `tracks` finds them, the lengths in `seconds` telling which gap ends each: the one
 /// nearest where its length puts its end, past half of it and before half of the next, however wrong the sleeve.
-/// Songs blended into each other, with no gap there, are cut at the quietest moment around it once both are heard.
-/// A side recorded so far is cut only where it was recorded around.
+/// The tracks of unknown length share what the known ones leave of the side. Songs blended into each other, with no
+/// gap there, are cut at the quietest moment around it once both are heard and both lengths known. A side recorded
+/// so far is cut only where it was recorded around.
 pub fn timed_tracks(
     levels: &[Level],
     window: u64,
     frames: u64,
-    seconds: &[u32],
+    seconds: &[Option<u32>],
     music: &[f32],
 ) -> Vec<Track> {
     split(
@@ -72,6 +73,13 @@ pub fn timed_tracks(
         |db, first, last, mut gaps| {
             gaps.retain(|gap| !played(gap, music));
             let per_second = LEVELS_PER_SECOND as f32;
+            let known = seconds.iter().flatten().sum::<u32>();
+            let unknown = seconds.iter().filter(|s| s.is_none()).count() as u32;
+            let heard = (last + 1 - first) as u32 / LEVELS_PER_SECOND;
+            let shared =
+                (heard.saturating_sub(known) / unknown.max(1)).max(MIN_TRACK_SECONDS as u32);
+            let known_at = |track: usize| seconds[track].is_some();
+            let seconds: Vec<u32> = seconds.iter().map(|s| s.unwrap_or(shared)).collect();
             let expected = seconds.iter().sum::<u32>() as f32 * per_second;
             // A side played a little fast or slow; further off, 33 for 45 maybe, which the speed check reports.
             let stretch = Some((last + 1 - first) as f32 / expected)
@@ -89,7 +97,8 @@ pub fn timed_tracks(
                     .min_by_key(|g| middle(g).abs_diff(at));
                 let cut = match gap {
                     Some(gap) => gap.clone(),
-                    None if around.end <= last => {
+                    // An estimated length, of a side heard so far maybe, puts no cut in the middle of a song.
+                    None if around.end <= last && known_at(track) && known_at(track + 1) => {
                         let quietest = (at.saturating_sub(reach).max(from + 1)
                             ..(at + reach).min(last))
                             .min_by(|&a, &b| {
@@ -97,6 +106,10 @@ pub fn timed_tracks(
                             })
                             .unwrap_or(at);
                         quietest..quietest
+                    }
+                    None if around.end <= last => {
+                        from = at;
+                        continue;
                     }
                     None => break,
                 };

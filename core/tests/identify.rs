@@ -285,6 +285,74 @@ fn a_release_splits_and_names_the_sides_it_was_applied_to() {
     assert_eq!(album.cover.as_deref(), Some("cover.jpg"));
 }
 
+/// A MusicBrainz catalogue finding, under `XL 1`, the release of tracks `(position, seconds)`.
+fn musicbrainz(tracks: &[(&str, u32)]) -> Arc<dyn Catalog> {
+    Arc::new(Shelf {
+        source: Source::MusicBrainz,
+        candidates: Some(vec![Candidate {
+            source: Source::MusicBrainz,
+            catalogue_number: "XL 1".to_string(),
+            ..candidate("mb-1")
+        }]),
+        release: Release {
+            tracks: (tracks.iter())
+                .map(|&(position, seconds)| ReleaseTrack {
+                    seconds: Some(seconds),
+                    ..release_track(position, "")
+                })
+                .collect(),
+            ..Release::default()
+        },
+        image: None,
+    })
+}
+
+fn release_without_lengths() -> Release {
+    Release {
+        catalogue_number: "XL-1".to_string(),
+        tracks: vec![release_track("A1", "First"), release_track("A2", "Second")],
+        ..Release::default()
+    }
+}
+
+#[test]
+fn lengths_the_release_lacks_are_borrowed_from_the_same_pressing_elsewhere() {
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)]]);
+    let catalogs = vec![
+        discogs(release_without_lengths(), None),
+        musicbrainz(&[("A1", 61), ("A2", 52)]),
+    ];
+    let ripper = ripper(store, catalogs, None);
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    let lengths: Vec<_> = album.sides[0]
+        .tracks
+        .iter()
+        .map(|t| t.release_seconds)
+        .collect();
+    assert_eq!(lengths, [Some(61), Some(52)]);
+}
+
+#[test]
+fn lengths_are_not_borrowed_from_a_pressing_listing_other_tracks_on_a_side() {
+    let store = recorded(&[&[(60, -15.0), (3, -60.0), (50, -15.0)]]);
+    let catalogs = vec![
+        discogs(release_without_lengths(), None),
+        musicbrainz(&[("A1", 61), ("B1", 52)]),
+    ];
+    let ripper = ripper(store, catalogs, None);
+
+    let album = ripper.apply_release("1", Source::Discogs, "123").unwrap();
+
+    let lengths: Vec<_> = album.sides[0]
+        .tracks
+        .iter()
+        .map(|t| t.release_seconds)
+        .collect();
+    assert_eq!(lengths, [None, None]);
+}
+
 #[test]
 fn positions_without_side_letters_are_dealt_to_the_sides_as_they_are_split() {
     let release = Release {

@@ -37,7 +37,7 @@ fn gaps_between_songs_split_a_side_and_their_silence_is_trimmed_like_its_grooves
     assert_eq!(bounds, vec![(3.85, 64.5), (66.85, 157.5), (158.85, 204.5)]);
 }
 
-fn timed_bounds_in_seconds(levels: &[Level], seconds: &[u32]) -> Vec<(f32, f32)> {
+fn timed_bounds_in_seconds(levels: &[Level], seconds: &[Option<u32>]) -> Vec<(f32, f32)> {
     timed_tracks(levels, 1, levels.len() as u64, seconds, &[])
         .iter()
         .map(|t| (t.start as f32 / 20.0, t.end as f32 / 20.0))
@@ -93,7 +93,24 @@ fn track_lengths_cut_at_the_gap_where_they_end_rather_than_the_longest() {
         (5, -60.0),
     ]);
 
-    let bounds = timed_bounds_in_seconds(&levels, &[101, 105]);
+    let bounds = timed_bounds_in_seconds(&levels, &[Some(101), Some(105)]);
+
+    assert_eq!(bounds, vec![(4.85, 105.5), (106.85, 211.5)]);
+}
+
+#[test]
+fn a_track_of_unknown_length_takes_what_the_known_ones_leave_of_the_side() {
+    let levels = side(&[
+        (5, -60.0),
+        (100, -15.0),
+        (2, -60.0),
+        (30, -15.0),
+        (4, -60.0),
+        (70, -15.0),
+        (5, -60.0),
+    ]);
+
+    let bounds = timed_bounds_in_seconds(&levels, &[None, Some(105)]);
 
     assert_eq!(bounds, vec![(4.85, 105.5), (106.85, 211.5)]);
 }
@@ -108,7 +125,7 @@ fn track_lengths_cut_blended_songs_at_their_quiet_dip() {
         (10, -60.0),
     ]);
 
-    let bounds = timed_bounds_in_seconds(&levels, &[121, 102]);
+    let bounds = timed_bounds_in_seconds(&levels, &[Some(121), Some(102)]);
 
     assert_eq!(bounds, vec![(9.85, 131.0), (131.0, 233.5)]);
 }
@@ -129,7 +146,7 @@ fn track_lengths_still_match_a_side_played_two_percent_fast() {
         (10, -60.0),
     ]);
 
-    let bounds = timed_bounds_in_seconds(&levels, &[300, 300, 300, 300]);
+    let bounds = timed_bounds_in_seconds(&levels, &[Some(300), Some(300), Some(300), Some(300)]);
 
     assert_eq!(
         bounds,
@@ -209,7 +226,7 @@ fn a_sleeve_length_far_off_still_cuts_at_the_gap_and_never_inside_a_song() {
         });
     }
 
-    let bounds = timed_bounds_in_seconds(&levels, &[288, 320, 328]);
+    let bounds = timed_bounds_in_seconds(&levels, &[Some(288), Some(320), Some(328)]);
 
     assert_eq!(bounds, vec![(4.85, 307.5), (313.85, 714.5)]);
 }

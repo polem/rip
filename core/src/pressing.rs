@@ -148,7 +148,7 @@ fn words(text: &str) -> String {
 }
 
 /// Letters and digits only, uppercase: `xl-123` and `XL 123` are both `XL123`.
-fn compact(text: &str) -> String {
+pub(crate) fn compact(text: &str) -> String {
     (text.chars().filter(|c| c.is_alphanumeric()))
         .flat_map(char::to_uppercase)
         .collect()
