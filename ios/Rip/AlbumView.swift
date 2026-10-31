@@ -5,6 +5,7 @@ struct AlbumView: View {
     @Environment(Library.self) private var library
     @Environment(Recorder.self) private var recorder
     let id: String
+    @State private var tab: AlbumTab?
     @State private var analysing = false
     @State private var confirmingSubmission = false
     @State private var submitting = false
@@ -22,117 +23,32 @@ struct AlbumView: View {
     }
 
     private func form(_ album: Album) -> some View {
-        Form {
-            if let cover = library.cover(album) {
-                AsyncImage(url: cover) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
-                    // Applying another release rewrites the same file.
-                    .id([album.cover, album.discogsId ?? album.musicbrainzId])
-                    .clipShape(.rect(cornerRadius: 20))
-                    .frame(maxWidth: .infinity, maxHeight: 280)
-            }
-            Section("Record") {
-                DetailField(album: album, field: .artist, name: "Artist")
-                DetailField(album: album, field: .title, name: "Album title")
-                DetailField(album: album, field: .year, name: "Year")
-                DetailField(album: album, field: .label, name: "Label")
-                DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
-                DetailField(album: album, field: .barcode, name: "Barcode")
-                if let discogsId = album.discogsId {
-                    ReleaseLink(name: "Discogs release", code: "r\(discogsId)", url: "https://www.discogs.com/release/\(discogsId)")
-                    if library.discogsConnected { CollectionStatus(album: album) }
-                }
-                if let mbid = album.musicbrainzId {
-                    ReleaseLink(name: "MusicBrainz release", code: mbid, url: "https://musicbrainz.org/release/\(mbid)")
-                }
-                SleevePhotos(id: id) { if !library.sources.isEmpty { search() } }
-                if !library.sources.isEmpty {
-                    Button(searching ? "Searching…" : "Search releases", systemImage: "magnifyingglass") { search() }
-                        .disabled(searching)
-                }
-                if undoable {
-                    Button("Undo release", systemImage: "arrow.uturn.backward") {
-                        undoable = false
-                        library.change { try $0.undoRelease(album: id) }
-                    }
-                }
-            }
-            Section("Sides") {
-                ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in
-                    NavigationLink {
-                        SideView(id: id, index: index)
-                    } label: {
-                        VStack(alignment: .leading) {
-                            LabeledContent("Side \(sideName(index: UInt32(index)))",
-                                           value: "\(side.tracks.count) tracks · \(duration(frames: side.frames, rate: side.rate))")
-                            if let warning = speedWarning(side, index: index) {
-                                Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
-                            }
-                        }
-                    }
-                    .deleteDisabled(recorder.album == id)
-                }
-                .onDelete { offsets in
-                    for index in offsets.sorted(by: >) {
-                        library.change { try $0.deleteSide(album: id, side: UInt32(index)) }
-                    }
-                }
-                // One side at a time: another record's recording is reached from here too.
-                let other = recorder.album.flatMap { $0 == id ? nil : $0 }
-                NavigationLink(value: Route.record(other ?? id)) {
-                    Label(other == nil ? "Record side \(sideName(index: UInt32(album.sides.count)))" : "Go to the recording", systemImage: "record.circle")
-                }
-            }
-            Section("Sound") {
-                SoundControls(sound: album.sound) { sound in
-                    library.change { try $0.setSound(album: id, track: nil, sound: sound) }
-                }
-            }
+        let selected = tab ?? (album.sides.isEmpty && album.discogsId == nil && album.musicbrainzId == nil ? .details : .sides)
+        return Form {
             Section {
-                HStack {
-                    Button(analysing ? "Analysing…" : "Analyse", systemImage: "metronome") { analyse() }
-                        .disabled(analysing || album.sides.isEmpty || recorder.album == id)
-                    if analysing {
-                        Spacer()
-                        ProgressView()
-                    }
-                }
-            } footer: {
-                Text("Measures each track's tempo and key, and checks each side's speed.")
-            }
-            Section {
-                Picker("Format", selection: Binding(get: { album.format }, set: { format in
-                    library.change { try $0.setFormat(album: id, format: format) }
-                })) {
-                    Text("FLAC").tag(Format.flac)
-                    Text("ALAC").tag(Format.alac)
+                Picker("Section", selection: Binding(get: { selected }, set: { tab = $0 })) {
+                    Text("Sides").tag(AlbumTab.sides)
+                    Text("Details").tag(AlbumTab.details)
+                    Text("Export").tag(AlbumTab.export)
                 }
                 .pickerStyle(.segmented)
-                let progress = library.exporting[id]
-                Button(progress != nil ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { library.export(id) }
-                    .disabled(progress != nil || album.sides.isEmpty || recorder.album == id)
-                if let progress {
-                    let names = album.sides.enumerated().flatMap { s, side in
-                        side.tracks.enumerated().map { t, track in "\(sideName(index: UInt32(s)))\(t + 1) \(track.title)" }
-                    }
-                    ForEach(Array(zip(names, progress.tracks).enumerated()), id: \.offset) { _, track in
-                        ProgressView(value: track.1) { Text(track.0).font(.caption) }
-                    }
-                    if let left = progress.secondsLeft {
-                        Text("About \(duration(frames: UInt64(left), rate: 1)) left").font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } footer: {
-                Text("Into \(library.exports.path(percentEncoded: false))")
+                .labelsHidden()
+                .listRowBackground(Color.clear)
+                .listRowInsets(EdgeInsets())
+            } header: {
+                // A header, not a row: a row would turn the record link into a whole-row disclosure.
+                header(album)
             }
-            Section("Contribute") {
-                Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }
-                    .disabled(submitting || !album.sides.contains { $0.tracks.contains { $0.musicbrainzRecording != nil } })
-                if album.musicbrainzId == nil {
-                    Button("Add to MusicBrainz", systemImage: "plus.rectangle.on.folder") { confirmingSeed = true }
-                }
+            switch selected {
+            case .sides: sides(album)
+            case .details: details(album)
+            case .export: export(album)
             }
         }
+        .scrollContentBackground(.hidden)
+        .background(Color.grouped)
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
+        .toolbarTitleDisplayMode(.inline)
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {
@@ -160,6 +76,181 @@ struct AlbumView: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.")
+        }
+    }
+
+    private func header(_ album: Album) -> some View {
+        HStack(alignment: .top, spacing: 16) {
+            Group {
+                if let cover = library.cover(album) {
+                    AsyncImage(url: cover) { $0.resizable().scaledToFill() } placeholder: { Color.card }
+                        // Applying another release rewrites the same file.
+                        .id([album.cover, album.discogsId ?? album.musicbrainzId])
+                } else {
+                    Image(systemName: "opticaldisc")
+                        .font(.largeTitle)
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(Color.card)
+                }
+            }
+            .frame(width: 120, height: 120)
+            .clipShape(.rect(cornerRadius: 16))
+            VStack(alignment: .leading, spacing: 4) {
+                Text(album.title.isEmpty ? "Untitled" : album.title).font(.title3.bold()).lineLimit(2)
+                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.tint).lineLimit(1)
+                let release = [album.year, [album.label, album.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " ")]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                if !release.isEmpty {
+                    Text(release).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
+                }
+                Text(album.discogsId.map { "r\($0)" } ?? (album.musicbrainzId == nil ? "Unidentified" : "MusicBrainz"))
+                    .font(.caption.bold())
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.card, in: .capsule)
+                Spacer(minLength: 8)
+                primaryAction(album)
+            }
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+        }
+        .font(.body)
+        .foregroundStyle(.primary)
+        .textCase(nil)
+        .listRowInsets(EdgeInsets())
+        .padding(.bottom, 12)
+    }
+
+    @ViewBuilder private func primaryAction(_ album: Album) -> some View {
+        if recorder.album != nil || album.sides.isEmpty {
+            recordLink(album).buttonStyle(.borderedProminent)
+        } else if let progress = library.exporting[id] {
+            if progress.tracks.isEmpty {
+                ProgressView { Text("Exporting…").font(.caption) }
+            } else {
+                ProgressView(value: progress.tracks.reduce(0, +) / Float(progress.tracks.count)) { Text("Exporting…").font(.caption) }
+            }
+        } else {
+            Button("Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { library.export(id) }
+                .buttonStyle(.borderedProminent)
+        }
+    }
+
+    /// One side at a time: another record's recording is reached from here too.
+    private func recordLink(_ album: Album) -> some View {
+        let other = recorder.album.flatMap { $0 == id ? nil : $0 }
+        return NavigationLink(value: Route.record(other ?? id)) {
+            Label(other == nil ? "Record side \(sideName(index: UInt32(album.sides.count)))" : "Go to the recording", systemImage: "record.circle")
+        }
+    }
+
+    private func sides(_ album: Album) -> some View {
+        Section {
+            ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in
+                NavigationLink {
+                    SideView(id: id, index: index)
+                } label: {
+                    VStack(alignment: .leading) {
+                        LabeledContent("Side \(sideName(index: UInt32(index)))",
+                                       value: "\(side.tracks.count) tracks · \(duration(frames: side.frames, rate: side.rate))")
+                        if let warning = speedWarning(side, index: index) {
+                            Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                        }
+                    }
+                }
+                .deleteDisabled(recorder.album == id)
+            }
+            .onDelete { offsets in
+                for index in offsets.sorted(by: >) {
+                    library.change { try $0.deleteSide(album: id, side: UInt32(index)) }
+                }
+            }
+            recordLink(album)
+        }
+    }
+
+    @ViewBuilder private func details(_ album: Album) -> some View {
+        Section("Identify") {
+            SleevePhotos(id: id) { if !library.sources.isEmpty { search() } }
+            if !library.sources.isEmpty {
+                Button(searching ? "Searching…" : "Search releases", systemImage: "magnifyingglass") { search() }
+                    .disabled(searching)
+            }
+            if undoable {
+                Button("Undo release", systemImage: "arrow.uturn.backward") {
+                    undoable = false
+                    library.change { try $0.undoRelease(album: id) }
+                }
+            }
+            if let discogsId = album.discogsId {
+                ReleaseLink(name: "Discogs release", code: "r\(discogsId)", url: "https://www.discogs.com/release/\(discogsId)")
+                if library.discogsConnected { CollectionStatus(album: album) }
+            }
+            if let mbid = album.musicbrainzId {
+                ReleaseLink(name: "MusicBrainz release", code: mbid, url: "https://musicbrainz.org/release/\(mbid)")
+            }
+        }
+        Section("Record") {
+            DetailField(album: album, field: .artist, name: "Artist")
+            DetailField(album: album, field: .title, name: "Album title")
+            DetailField(album: album, field: .year, name: "Year")
+            DetailField(album: album, field: .label, name: "Label")
+            DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
+            DetailField(album: album, field: .barcode, name: "Barcode")
+        }
+    }
+
+    @ViewBuilder private func export(_ album: Album) -> some View {
+        Section("Sound") {
+            SoundControls(sound: album.sound) { sound in
+                library.change { try $0.setSound(album: id, track: nil, sound: sound) }
+            }
+        }
+        Section {
+            HStack {
+                Button(analysing ? "Analysing…" : "Analyse", systemImage: "metronome") { analyse() }
+                    .disabled(analysing || album.sides.isEmpty || recorder.album == id)
+                if analysing {
+                    Spacer()
+                    ProgressView()
+                }
+            }
+        } footer: {
+            Text("Measures each track's tempo and key, and checks each side's speed.")
+        }
+        Section {
+            Picker("Format", selection: Binding(get: { album.format }, set: { format in
+                library.change { try $0.setFormat(album: id, format: format) }
+            })) {
+                Text("FLAC").tag(Format.flac)
+                Text("ALAC").tag(Format.alac)
+            }
+            .pickerStyle(.segmented)
+            let progress = library.exporting[id]
+            Button(progress != nil ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { library.export(id) }
+                .disabled(progress != nil || album.sides.isEmpty || recorder.album == id)
+            if let progress {
+                let names = album.sides.enumerated().flatMap { s, side in
+                    side.tracks.enumerated().map { t, track in "\(sideName(index: UInt32(s)))\(t + 1) \(track.title)" }
+                }
+                ForEach(Array(zip(names, progress.tracks).enumerated()), id: \.offset) { _, track in
+                    ProgressView(value: track.1) { Text(track.0).font(.caption) }
+                }
+                if let left = progress.secondsLeft {
+                    Text("About \(duration(frames: UInt64(left), rate: 1)) left").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        } footer: {
+            Text("Into \(library.exports.path(percentEncoded: false))")
+        }
+        Section("Contribute") {
+            Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }
+                .disabled(submitting || !album.sides.contains { $0.tracks.contains { $0.musicbrainzRecording != nil } })
+            if album.musicbrainzId == nil {
+                Button("Add to MusicBrainz", systemImage: "plus.rectangle.on.folder") { confirmingSeed = true }
+            }
         }
     }
 
@@ -204,6 +295,8 @@ struct AlbumView: View {
         }
     }
 }
+
+private enum AlbumTab { case sides, details, export }
 
 /// A release's code, which opens its page in the catalogue and is copied from its menu.
 private struct ReleaseLink: View {

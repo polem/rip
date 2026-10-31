@@ -25,6 +25,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -44,7 +46,9 @@ import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SecondaryTabRow
 import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -52,12 +56,15 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
@@ -65,6 +72,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
 import kotlinx.coroutines.launch
+import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
@@ -228,71 +236,64 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
     var submitting by remember { mutableStateOf(false) }
     var submitted by remember { mutableStateOf<Int?>(null) }
     var confirmingSeed by remember { mutableStateOf(false) }
+    var tab by rememberSaveable(id) { mutableIntStateOf(if (album.sides.isEmpty() && album.discogsId == null && album.musicbrainzId == null) 1 else 0) }
     Page(album.title.ifEmpty { "Untitled" }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            library.cover(album)?.let { cover ->
-                // Applying another release rewrites the same file.
-                Picture(listOf(album.cover, album.discogsId ?: album.musicbrainzId), Modifier.size(160.dp)) { BitmapFactory.decodeFile(cover.path) }
-            }
-            AlbumDetails(library, album)
-            Spacer(Modifier.height(16.dp))
-            album.sides.forEachIndexed { index, side ->
-                Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
-                    Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
-                    // The take in progress becomes the next side: deleting one would move it.
-                    TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }, enabled = library.recorder.album != id) { Text("Delete") }
-                }
-                speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-                HorizontalDivider()
-            }
-            Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(Format.FLAC to "FLAC", Format.ALAC to "ALAC").forEach { (format, label) ->
-                    FilterChip(album.format == format, { library.change { it.setFormat(id, format) } }, { Text(label) })
+            AlbumHeader(library, album, record)
+            SecondaryTabRow(tab, Modifier.padding(bottom = 8.dp)) {
+                listOf("Sides", "Details", "Export").forEachIndexed { index, name ->
+                    Tab(tab == index, { tab = index }, text = { Text(name) })
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
-                OutlinedButton(
-                    { library.export(id) },
-                    enabled = progress == null && album.sides.isNotEmpty() && library.recorder.album != id,
-                ) { Text(if (progress != null) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
-            }
-            if (progress != null) {
-                val names = album.sides.flatMapIndexed { s, side ->
-                    side.tracks.mapIndexed { t, track -> "${sideName(s.toUInt())}${t + 1} ${track.title}" }
-                }
-                if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-                progress.tracks.zip(names).forEach { (done, name) ->
-                    Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                    LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
-                }
-                progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
-            }
-            Spacer(Modifier.height(16.dp))
-            OutlinedButton(
-                {
-                    analysing = true
-                    scope.launch {
-                        library.changeInBackground { it.analyse(id) }
-                        analysing = false
+            when (tab) {
+                0 -> AlbumSides(library, album, record, openSide)
+                1 -> AlbumDetails(library, album)
+                else -> {
+                    Text("Sound", style = MaterialTheme.typography.titleMedium)
+                    SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
+                    Spacer(Modifier.height(16.dp))
+                    OutlinedButton(
+                        {
+                            analysing = true
+                            scope.launch {
+                                library.changeInBackground { it.analyse(id) }
+                                analysing = false
+                            }
+                        },
+                        enabled = !analysing && album.sides.isNotEmpty() && library.recorder.album != id,
+                    ) { Text(if (analysing) "Analysing…" else "Analyse") }
+                    Text("Measures each track's tempo and key, and checks each side's speed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (analysing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                    Spacer(Modifier.height(16.dp))
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        listOf(Format.FLAC to "FLAC", Format.ALAC to "ALAC").forEach { (format, label) ->
+                            FilterChip(album.format == format, { library.change { it.setFormat(id, format) } }, { Text(label) })
+                        }
                     }
-                },
-                enabled = !analysing && album.sides.isNotEmpty() && library.recorder.album != id,
-            ) { Text(if (analysing) "Analysing…" else "Analyse") }
-            Text("Measures each track's tempo and key, and checks each side's speed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
-            if (analysing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-            Spacer(Modifier.height(16.dp))
-            Text("Sound", style = MaterialTheme.typography.titleMedium)
-            SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
-            Spacer(Modifier.height(16.dp))
-            Text("Contribute", style = MaterialTheme.typography.titleMedium)
-            OutlinedButton(
-                { confirmingSubmission = true },
-                enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
-            ) { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") }
-            if (album.musicbrainzId == null) OutlinedButton({ confirmingSeed = true }) { Text("Add to MusicBrainz") }
+                    OutlinedButton(
+                        { library.export(id) },
+                        enabled = progress == null && album.sides.isNotEmpty() && library.recorder.album != id,
+                    ) { Text(if (progress != null) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
+                    if (progress != null) {
+                        val names = album.sides.flatMapIndexed { s, side ->
+                            side.tracks.mapIndexed { t, track -> "${sideName(s.toUInt())}${t + 1} ${track.title}" }
+                        }
+                        if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                        progress.tracks.zip(names).forEach { (done, name) ->
+                            Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                            LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
+                        }
+                        progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
+                    }
+                    Spacer(Modifier.height(16.dp))
+                    Text("Contribute", style = MaterialTheme.typography.titleMedium)
+                    OutlinedButton(
+                        { confirmingSubmission = true },
+                        enabled = !submitting && album.sides.any { side -> side.tracks.any { it.musicbrainzRecording != null } },
+                    ) { Text(if (submitting) "Sending…" else "Send fingerprints to AcoustID") }
+                    if (album.musicbrainzId == null) OutlinedButton({ confirmingSeed = true }) { Text("Add to MusicBrainz") }
+                }
+            }
         }
     }
     if (confirmingSubmission) {
@@ -335,6 +336,55 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
             text = { Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.") },
         )
     }
+}
+
+@Composable
+private fun AlbumHeader(library: Library, album: Album, record: () -> Unit) {
+    val progress = library.exporting[album.id]
+    Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        // Applying another release rewrites the same file.
+        Picture(listOf(album.cover, album.discogsId ?: album.musicbrainzId), Modifier.size(120.dp).clip(RoundedCornerShape(16.dp))) {
+            library.cover(album)?.let { BitmapFactory.decodeFile(it.path) }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(album.title.ifEmpty { "Untitled" }, style = MaterialTheme.typography.titleLarge, maxLines = 2)
+            Text(album.artist.ifEmpty { "Unknown artist" }, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            val release = listOf(album.year, listOf(album.label, album.catalogueNumber).filter { it.isNotEmpty() }.joinToString(" "))
+                .filter { it.isNotEmpty() }
+                .joinToString(" · ")
+            if (release.isNotEmpty()) Text(release, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+            Text(
+                album.discogsId?.let { "r$it" } ?: if (album.musicbrainzId == null) "Unidentified" else "MusicBrainz",
+                Modifier.background(MaterialTheme.colorScheme.surfaceVariant, CircleShape).padding(horizontal = 8.dp, vertical = 2.dp),
+                style = MaterialTheme.typography.labelMedium,
+            )
+            Spacer(Modifier.height(4.dp))
+            when {
+                library.recorder.album != null || album.sides.isEmpty() -> Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+                progress != null -> {
+                    Text("Exporting…", style = MaterialTheme.typography.bodySmall)
+                    if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    else LinearProgressIndicator({ progress.tracks.average().toFloat() }, Modifier.fillMaxWidth())
+                }
+                else -> Button({ library.export(album.id) }) { Text("Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openSide: (Int) -> Unit) {
+    album.sides.forEachIndexed { index, side ->
+        Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
+            Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
+            // The take in progress becomes the next side: deleting one would move it.
+            TextButton({ library.change { it.deleteSide(album.id, index.toUInt()) } }, enabled = library.recorder.album != album.id) { Text("Delete") }
+        }
+        speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        HorizontalDivider()
+    }
+    Button(record, Modifier.padding(top = 16.dp)) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
 }
 
 @Composable

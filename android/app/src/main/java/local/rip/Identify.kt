@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -113,15 +114,6 @@ fun AlbumDetails(library: Library, album: Album) {
     val pick = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia()) { it.forEach(::read) }
     val take = rememberLauncherForActivityResult(ActivityResultContracts.TakePicture()) { taken -> photo?.takeIf { taken }?.let(::read) }
 
-    DetailField(library, album, Field.ARTIST, "Artist")
-    DetailField(library, album, Field.TITLE, "Album title")
-    DetailField(library, album, Field.YEAR, "Year")
-    DetailField(library, album, Field.LABEL, "Label")
-    DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
-    DetailField(library, album, Field.BARCODE, "Barcode")
-    album.discogsId?.let { ReleaseLink("Discogs release", "r$it", "https://www.discogs.com/release/$it") }
-    if (album.discogsId != null && library.discogsConnected) CollectionStatus(library, album)
-    album.musicbrainzId?.let { ReleaseLink("MusicBrainz release", it, "https://musicbrainz.org/release/$it") }
     if (album.photos.isNotEmpty()) PhotoStrip(library, album)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0 && album.id !in library.readingSleeve) {
@@ -141,6 +133,16 @@ fun AlbumDetails(library: Library, album: Album) {
             }) { Text("Undo release") }
         }
     }
+    album.discogsId?.let { ReleaseLink("Discogs release", "r$it", "https://www.discogs.com/release/$it") }
+    if (album.discogsId != null && library.discogsConnected) CollectionStatus(library, album)
+    album.musicbrainzId?.let { ReleaseLink("MusicBrainz release", it, "https://musicbrainz.org/release/$it") }
+    Spacer(Modifier.height(8.dp))
+    DetailField(library, album, Field.ARTIST, "Artist")
+    DetailField(library, album, Field.TITLE, "Album title")
+    DetailField(library, album, Field.YEAR, "Year")
+    DetailField(library, album, Field.LABEL, "Label")
+    DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
+    DetailField(library, album, Field.BARCODE, "Barcode")
     pending.firstOrNull()?.let { first ->
         ConfirmPhoto(first, { confirmed ->
             pending = pending.drop(1)
