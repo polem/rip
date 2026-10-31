@@ -4,6 +4,8 @@ import SwiftUI
 struct AlbumView: View {
     @Environment(Library.self) private var library
     @Environment(Recorder.self) private var recorder
+    @Environment(Music.self) private var music
+    @Environment(Player.self) private var player
     let id: String
     @State private var tab: AlbumTab?
     @State private var analysing = false
@@ -100,7 +102,7 @@ struct AlbumView: View {
             .clipShape(.rect(cornerRadius: 16))
             VStack(alignment: .leading, spacing: 4) {
                 Text(album.title.isEmpty ? "Untitled" : album.title).font(.title3.bold()).lineLimit(2)
-                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.tint).lineLimit(1)
+                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.secondary).lineLimit(1)
                 let release = [album.year, [album.label, album.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " ")]
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
@@ -134,9 +136,37 @@ struct AlbumView: View {
             } else {
                 ProgressView(value: progress.tracks.reduce(0, +) / Float(progress.tracks.count)) { Text("Exporting…").font(.caption) }
             }
-        } else {
-            Button("Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { library.export(id) }
+        } else if album.discogsId == nil && album.musicbrainzId == nil && album.title.trimmingCharacters(in: .whitespaces).isEmpty {
+            Button("Identify", systemImage: "magnifyingglass") { tab = .details }
                 .buttonStyle(.borderedProminent)
+        } else if case .current(let at) = exportState(album: album) {
+            VStack(alignment: .leading, spacing: 4) {
+                Button("Play", systemImage: "play.fill") { play(album) }
+                    .buttonStyle(.borderedProminent)
+                Label("Exported \(Date(timeIntervalSince1970: TimeInterval(at)).formatted(date: .abbreviated, time: .omitted))",
+                      systemImage: "checkmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+        } else {
+            VStack(alignment: .leading, spacing: 4) {
+                Button(album.lastExport == nil ? "Export" : "Export again", systemImage: "square.and.arrow.down") { library.export(id) }
+                    .buttonStyle(.borderedProminent)
+                Text(album.format == .flac ? "FLAC" : "ALAC").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    /// The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
+    private func play(_ album: Album) {
+        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
+        Task {
+            await music.load(library.musicFolders)
+            if let exported = music.albums.first(where: {
+                $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title)
+            }) {
+                player.play(exported.songs)
+            }
         }
     }
 
@@ -144,7 +174,10 @@ struct AlbumView: View {
     private func recordLink(_ album: Album) -> some View {
         let other = recorder.album.flatMap { $0 == id ? nil : $0 }
         return NavigationLink(value: Route.record(other ?? id)) {
-            Label(other == nil ? "Record side \(sideName(index: UInt32(album.sides.count)))" : "Go to the recording", systemImage: "record.circle")
+            Label(other != nil ? "Go to the recording"
+                  : recorder.album == id && recorder.recording ? "Recording side \(sideName(index: recorder.side))"
+                  : "Record side \(sideName(index: UInt32(album.sides.count)))",
+                  systemImage: "record.circle")
         }
     }
 

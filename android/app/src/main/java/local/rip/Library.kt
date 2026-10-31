@@ -262,7 +262,10 @@ class Library(private val context: Context) {
         MainScope().launch {
             val exported = background { encodeAndFile(id) }
             exporting -= id
-            exported?.let { notice = "${album(id)?.title?.ifEmpty { null } ?: "Untitled"}: $it tracks exported into $exportsName" }
+            exported?.let {
+                notice = "${album(id)?.title?.ifEmpty { null } ?: "Untitled"}: $it tracks exported into $exportsName"
+                background { ripper -> ripper.albums() }?.let { albums = it }
+            }
         }
     }
 

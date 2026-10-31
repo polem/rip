@@ -16,9 +16,9 @@ use hound::{SampleFormat, WavSpec, WavWriter};
 use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
-    Album, Analysis, BeatGrid, Candidate, Colour, ExportProgress, Exported, Field, Format,
-    LevelAdvice, Line, Photo, PhotoKind, Playhead, Reading, ReleaseTrack, Side, SnapMode, Sound,
-    Source, Status, StopReason, Track,
+    Album, Analysis, BeatGrid, Candidate, Colour, ExportProgress, ExportState, Exported, Field,
+    Format, LastExport, LevelAdvice, Line, Photo, PhotoKind, Playhead, Reading, ReleaseTrack, Side,
+    SnapMode, Sound, Source, Status, StopReason, Track,
 };
 use store_files::Files;
 
@@ -50,6 +50,20 @@ pub struct Album {
     pub reading: Reading,
     pub runout: Vec<String>,
     pub tracklist: Vec<ReleaseTrack>,
+    pub last_export: Option<LastExport>,
+}
+
+#[uniffi::remote(Record)]
+pub struct LastExport {
+    pub fingerprint: u64,
+    pub at: u64,
+}
+
+#[uniffi::remote(Enum)]
+pub enum ExportState {
+    Never,
+    Current { at: u64 },
+    Outdated { at: u64 },
 }
 
 #[uniffi::remote(Record)]
@@ -848,6 +862,11 @@ pub fn default_pair(name: String) -> u16 {
 #[uniffi::export]
 pub fn not_ripped(collection: Vec<Candidate>, ripped: Vec<String>) -> Vec<Candidate> {
     rip_core::not_ripped(&collection, &ripped)
+}
+
+#[uniffi::export]
+pub fn export_state(album: Album) -> ExportState {
+    album.export_state()
 }
 
 #[uniffi::export]

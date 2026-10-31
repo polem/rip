@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, RwLock};
 use anyhow::Result;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
-use rip_core::{Album, Colour, Export, Level, Ripper, Second, Side, Sound, Track};
+use rip_core::{Album, Colour, Export, ExportState, Level, Ripper, Second, Side, Sound, Track};
 use rtrb::Producer;
 
 const RATE: u32 = 48_000;
@@ -45,10 +45,10 @@ impl Capture for NoCapture {
     }
 }
 
-/// One album of one side playing `take`, under any id: it keeps what it is asked to export. Album "1" encodes
+/// One album of one side playing `take`, under any id, as last saved: it keeps what it is asked to export. Album "1" encodes
 /// only while `gate` is open.
 struct Memory {
-    album: Album,
+    album: Mutex<Album>,
     take: Vec<[f32; 2]>,
     exported: Mutex<Vec<Export>>,
     gate: RwLock<()>,
@@ -56,18 +56,19 @@ struct Memory {
 
 impl Store for Memory {
     fn albums(&self) -> Result<Vec<Album>> {
-        Ok(vec![self.album.clone()])
+        Ok(vec![self.album.lock().unwrap().clone()])
     }
 
     fn album(&self, id: &str) -> Result<Album> {
         Ok(Album {
             id: id.to_string(),
-            ..self.album.clone()
+            ..self.album.lock().unwrap().clone()
         })
     }
 
-    fn save(&self, _: &Album) -> Result<()> {
-        unreachable!()
+    fn save(&self, album: &Album) -> Result<()> {
+        *self.album.lock().unwrap() = album.clone();
+        Ok(())
     }
 
     fn delete(&self, _: &str) -> Result<()> {
@@ -185,7 +186,7 @@ fn ripper(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> (Ripper,
         ..Album::default()
     };
     let store = Arc::new(Memory {
-        album,
+        album: Mutex::new(album),
         take: [first, second].concat(),
         exported: Mutex::default(),
         gate: RwLock::default(),
@@ -283,4 +284,36 @@ fn another_album_exports_while_one_is_exporting_but_the_same_album_is_refused() 
         first.join().unwrap().unwrap();
         assert_eq!(ripper.export_progress("1").unwrap().tracks, [1.0, 1.0]);
     });
+}
+
+#[test]
+fn an_export_leaves_the_album_exported_and_current() {
+    let (ripper, store) = ripper(sine(0.125), sine(0.5), chain(true));
+
+    ripper.export("1").unwrap();
+
+    let state = store.album("1").unwrap().export_state();
+    assert!(matches!(state, ExportState::Current { .. }));
+}
+
+#[test]
+fn retitling_an_exported_album_outdates_its_export() {
+    let (ripper, store) = ripper(sine(0.125), sine(0.5), chain(true));
+    ripper.export("1").unwrap();
+    let mut album = store.album("1").unwrap();
+
+    album.title = "Another title".to_string();
+
+    assert!(matches!(album.export_state(), ExportState::Outdated { .. }));
+}
+
+#[test]
+fn photographing_an_exported_album_s_run_out_keeps_its_export_current() {
+    let (ripper, store) = ripper(sine(0.125), sine(0.5), chain(true));
+    ripper.export("1").unwrap();
+    let mut album = store.album("1").unwrap();
+
+    album.runout.push("STRICTLY 1 A".to_string());
+
+    assert!(matches!(album.export_state(), ExportState::Current { .. }));
 }

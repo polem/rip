@@ -301,6 +301,7 @@ import Observation
             if let exported = run({ try result.get() }) {
                 let title = album(id)?.title ?? ""
                 notice = "\(title.isEmpty ? "Untitled" : title): \(exported.count) tracks exported"
+                albums = await detached { try $0.albums() } ?? albums
             }
         }
     }

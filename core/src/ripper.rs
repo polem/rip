@@ -15,7 +15,8 @@ use rtrb::{Consumer, RingBuffer};
 use serde::Serialize;
 
 use crate::album::{
-    Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode, Track, side_name,
+    Album, BeatGrid, Export, Exported, Field, Format, LastExport, Side, SnapMode, Track,
+    fingerprint, side_name,
 };
 use crate::levels::{
     self, LEVELS_PER_SECOND, Level, Meter, SILENCE_DB, Silence, db, quantile, window,
@@ -1016,6 +1017,7 @@ impl Ripper {
     /// Encodes every track into the music folder, a few in parallel, once all are processed and measured: those
     /// normalised share the gain bringing the loudest one's peak to −1 dBFS, and each is tagged with its ReplayGain
     /// and the album's. Albums export at once, but an album exporting is refused another export.
+    /// Once done, the album remembers what it exported.
     pub fn export(&self, album: &str) -> Result<Vec<Exported>> {
         let stored = self.store.album(album)?;
         let exports = stored.exports();
@@ -1036,6 +1038,7 @@ impl Ripper {
         let done = |track: usize, share: f32| {
             self.exporting.lock().unwrap().get_mut(album).unwrap().done[track] = share;
         };
+        let made_of = fingerprint(&exports);
         let exported = self.export_tracks(&stored, exports, &done);
         self.exporting
             .lock()
@@ -1043,7 +1046,16 @@ impl Ripper {
             .get_mut(album)
             .unwrap()
             .running = false;
-        exported
+        let exported = exported?;
+        // Edits made while it ran are kept, and outdate it.
+        let _edit = self.edits.lock().unwrap();
+        let mut album = self.store.album(album)?;
+        album.last_export = Some(LastExport {
+            fingerprint: made_of,
+            at: SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs(),
+        });
+        self.store.save(&album)?;
+        Ok(exported)
     }
 
     fn export_tracks(

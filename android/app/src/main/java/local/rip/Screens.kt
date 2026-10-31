@@ -71,12 +71,16 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
+import java.text.DateFormat
+import java.util.Date
 import kotlinx.coroutines.launch
 import uniffi.rip_ffi.Album
+import uniffi.rip_ffi.ExportState
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Status
+import uniffi.rip_ffi.exportState
 import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
@@ -152,6 +156,8 @@ fun Screens(library: Library, music: Music, playback: Playback) {
                     // One recording at a time: another album's Record goes back to the one going on.
                     is Screen.AlbumScreen -> AlbumScreen(
                         library,
+                        music,
+                        playback,
                         s.id,
                         record = { screen = Screen.Record(recorder.album ?: s.id) },
                     ) { screen = Screen.SideScreen(s.id, it) }
@@ -226,7 +232,7 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, collection: () 
 }
 
 @Composable
-private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: String, record: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -239,7 +245,15 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
     var tab by rememberSaveable(id) { mutableIntStateOf(if (album.sides.isEmpty() && album.discogsId == null && album.musicbrainzId == null) 1 else 0) }
     Page(album.title.ifEmpty { "Untitled" }) {
         Column(Modifier.verticalScroll(rememberScrollState())) {
-            AlbumHeader(library, album, record)
+            AlbumHeader(library, album, record, identify = { tab = 1 }) {
+                // The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
+                scope.launch {
+                    music.refresh()
+                    val artist = album.artist.trim().ifEmpty { "Unknown Artist" }
+                    val title = album.title.trim().ifEmpty { "Unknown Album" }
+                    music.albums.find { it.artist == artist && it.title == title }?.let { playback.play(it, 0) }
+                }
+            }
             SecondaryTabRow(tab, Modifier.padding(bottom = 8.dp)) {
                 listOf("Sides", "Details", "Export").forEachIndexed { index, name ->
                     Tab(tab == index, { tab = index }, text = { Text(name) })
@@ -339,7 +353,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
 }
 
 @Composable
-private fun AlbumHeader(library: Library, album: Album, record: () -> Unit) {
+private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, identify: () -> Unit, play: () -> Unit) {
     val progress = library.exporting[album.id]
     Row(Modifier.padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
         // Applying another release rewrites the same file.
@@ -348,7 +362,7 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit) {
         }
         Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
             Text(album.title.ifEmpty { "Untitled" }, style = MaterialTheme.typography.titleLarge, maxLines = 2)
-            Text(album.artist.ifEmpty { "Unknown artist" }, color = MaterialTheme.colorScheme.primary, maxLines = 1)
+            Text(album.artist.ifEmpty { "Unknown artist" }, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
             val release = listOf(album.year, listOf(album.label, album.catalogueNumber).filter { it.isNotEmpty() }.joinToString(" "))
                 .filter { it.isNotEmpty() }
                 .joinToString(" · ")
@@ -360,13 +374,40 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit) {
             )
             Spacer(Modifier.height(4.dp))
             when {
-                library.recorder.album != null || album.sides.isEmpty() -> Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+                library.recorder.album != null || album.sides.isEmpty() -> Button(record) {
+                    val recorder = library.recorder
+                    Text(
+                        when {
+                            recorder.album.let { it != null && it != album.id } -> "Go to the recording"
+                            recorder.album == album.id && recorder.recording -> "Recording side ${sideName(recorder.side.toUInt())}"
+                            else -> "Record side ${sideName(album.sides.size.toUInt())}"
+                        },
+                    )
+                }
                 progress != null -> {
                     Text("Exporting…", style = MaterialTheme.typography.bodySmall)
                     if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth())
                     else LinearProgressIndicator({ progress.tracks.average().toFloat() }, Modifier.fillMaxWidth())
                 }
-                else -> Button({ library.export(album.id) }) { Text("Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
+                album.discogsId == null && album.musicbrainzId == null && album.title.isBlank() -> Button(identify) { Text("Identify") }
+                else -> when (val state = exportState(album)) {
+                    is ExportState.Current -> {
+                        Button(play) { Text("Play") }
+                        Text(
+                            "✓ Exported ${DateFormat.getDateInstance(DateFormat.MEDIUM).format(Date(state.at.toLong() * 1000))}",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    else -> {
+                        Button({ library.export(album.id) }) { Text(if (state is ExportState.Outdated) "Export again" else "Export") }
+                        Text(
+                            if (album.format == Format.FLAC) "FLAC" else "ALAC",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
             }
         }
     }

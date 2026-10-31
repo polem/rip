@@ -17,7 +17,10 @@ pub mod sound;
 pub mod speed;
 pub mod split;
 
-pub use album::{Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode, Track};
+pub use album::{
+    Album, BeatGrid, Export, ExportState, Exported, Field, Format, LastExport, Side, SnapMode,
+    Track,
+};
 pub use levels::Level;
 pub use photo::{Line, Photo, PhotoKind, Reading};
 pub use player::Playhead;

@@ -42,6 +42,29 @@ pub struct Album {
     pub runout: Vec<String>,
     /// The tracks of the release applied last.
     pub tracklist: Vec<ReleaseTrack>,
+    pub last_export: Option<LastExport>,
+}
+
+/// An album's last successful export.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LastExport {
+    /// Of the tracks exported, as `exports` described them.
+    pub fingerprint: u64,
+    /// Seconds since the Unix epoch.
+    pub at: u64,
+}
+
+/// Whether the music folder holds the album as it is now.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportState {
+    Never,
+    Current {
+        at: u64,
+    },
+    /// Exported at `at`, changed since in what an export would write.
+    Outdated {
+        at: u64,
+    },
 }
 
 /// An album's details the user types, photos and releases fill.
@@ -265,6 +288,16 @@ impl Side {
 }
 
 impl Album {
+    pub fn export_state(&self) -> ExportState {
+        match self.last_export {
+            None => ExportState::Never,
+            Some(e) if e.fingerprint == fingerprint(&self.exports()) => {
+                ExportState::Current { at: e.at }
+            }
+            Some(e) => ExportState::Outdated { at: e.at },
+        }
+    }
+
     pub fn field(&self, field: Field) -> &str {
         match field {
             Field::Artist => &self.artist,
@@ -377,6 +410,13 @@ impl Album {
             })
             .collect()
     }
+}
+
+/// FNV-1a over the exports as printed: `DefaultHasher` may change with the toolchain, outdating every export.
+pub fn fingerprint(exports: &[Export]) -> u64 {
+    (format!("{exports:?}").bytes()).fold(0xcbf2_9ce4_8422_2325, |h, b| {
+        (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+    })
 }
 
 fn or<'a>(value: &'a str, default: &'a str) -> &'a str {
