@@ -133,6 +133,14 @@ impl Store for Memory {
     fn save_log(&self, _: &str, _: &str, _: &[Second]) -> Result<()> {
         unreachable!()
     }
+
+    fn collection(&self) -> Result<Vec<rip_core::Candidate>> {
+        unreachable!()
+    }
+
+    fn save_collection(&self, _: &[rip_core::Candidate]) -> Result<()> {
+        unreachable!()
+    }
 }
 
 struct Kept<'a> {

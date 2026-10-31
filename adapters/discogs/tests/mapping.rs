@@ -1,7 +1,8 @@
 use catalog_discogs::{
-    Discogs, candidates_from_json, release_from_json, search_query, token_from_form,
+    Discogs, add_path, candidates_from_json, collection_from_json, release_from_json, search_query,
+    token_from_form,
 };
-use rip_core::ports::Catalog;
+use rip_core::ports::{Catalog, Collection};
 use rip_core::{Candidate, Criteria, Release, ReleaseTrack, Source};
 
 #[test]
@@ -172,4 +173,48 @@ fn a_release_is_fetched_from_discogs() {
     let release = Discogs::anonymous().release("249504").unwrap();
 
     assert_eq!(release.catalogue_number, "PB 41447");
+}
+
+#[test]
+fn a_collection_page_maps_its_releases_and_tells_how_many_pages_follow() {
+    let (releases, pages) = collection_from_json(include_str!("collection-page.json")).unwrap();
+
+    assert_eq!(pages, 2032);
+    assert_eq!(
+        releases[1],
+        Candidate {
+            source: Source::Discogs,
+            id: "4029".into(),
+            artist: "Herbert".into(),
+            title: "Bodily Functions".into(),
+            year: "2001".into(),
+            label: "!K7 Records".into(),
+            catalogue_number: "!K7097CD".into(),
+            country: String::new(),
+            format: "CD, Album".into(),
+            thumbnail: Some("https://i.discogs.com/5GQh0p-xfGpnzXJT56rDb8CHp4hz1LogPDAxWZXWAaA/rs:fit/g:sm/q:40/h:150/w:150/czM6Ly9kaXNjb2dz/LWRhdGFiYXNlLWlt/YWdlcy9SLTQwMjkt/MTI1NzE4OTI0NC5q/cGVn.jpeg".into()),
+            barcode: String::new(),
+            runouts: Vec::new(),
+            score: 0,
+            reason: String::new(),
+        }
+    );
+    assert_eq!(releases[0].format, "Vinyl, 12\", 45 RPM, EP");
+}
+
+#[test]
+fn a_release_is_added_to_the_user_s_uncategorized_folder() {
+    assert_eq!(
+        add_path("dj shadow", "249504"),
+        "/users/dj%20shadow/collection/folders/1/releases/249504"
+    );
+}
+
+#[test]
+fn the_collection_needs_the_user_connected() {
+    let error = Discogs::with_consumer("key", "secret")
+        .releases()
+        .unwrap_err();
+
+    assert_eq!(error.to_string(), "not connected to Discogs");
 }

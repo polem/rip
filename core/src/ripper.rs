@@ -25,8 +25,8 @@ use crate::loudness::{self, Loudness};
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
-    Capture, Catalog, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store, Submission,
-    SubmissionStatus, TakeWriter,
+    Capture, Catalog, Collection, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store,
+    Submission, SubmissionStatus, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, Release, ReleaseTrack, Source};
 use crate::sound::{Sound, normalising_gain};
@@ -93,6 +93,7 @@ pub struct Ripper {
     before_release: Mutex<Option<Album>>,
     fingerprints: Option<Arc<dyn Fingerprints>>,
     playback: Option<Arc<dyn Playback>>,
+    collection: Option<Arc<dyn Collection>>,
     recording: Mutex<Option<Recording>>,
     playing: Mutex<Option<Playing>>,
     gains: Arc<Gains>,
@@ -306,6 +307,7 @@ impl Ripper {
             catalogs,
             fingerprints,
             playback: None,
+            collection: None,
             recording: Mutex::new(None),
             playing: Mutex::new(None),
             gains: Arc::default(),
@@ -351,6 +353,13 @@ impl Ripper {
     pub fn with_playback(self, playback: Arc<dyn Playback>) -> Self {
         Self {
             playback: Some(playback),
+            ..self
+        }
+    }
+
+    pub fn with_collection(self, collection: Arc<dyn Collection>) -> Self {
+        Self {
+            collection: Some(collection),
             ..self
         }
     }
@@ -1433,6 +1442,66 @@ impl Ripper {
         album.musicbrainz_id = Some(mbid);
         self.store.save(&album)?;
         Ok(album)
+    }
+
+    /// The user's collection as last fetched.
+    pub fn collection(&self) -> Result<Vec<Candidate>> {
+        self.store.collection()
+    }
+
+    /// Fetches the user's collection anew, and keeps it.
+    pub fn refresh_collection(&self) -> Result<Vec<Candidate>> {
+        let releases = self.owned()?.releases()?;
+        self.store.save_collection(&releases)?;
+        Ok(releases)
+    }
+
+    /// Forgets the collection of the user who signed out.
+    pub fn forget_collection(&self) -> Result<()> {
+        self.store.save_collection(&[])
+    }
+
+    /// Adds the album's Discogs release to the user's collection, first: the collection with it.
+    pub fn add_to_collection(&self, album: &str) -> Result<Vec<Candidate>> {
+        let album = self.store.album(album)?;
+        let id = album.discogs_id.context("no Discogs release")?;
+        self.owned()?.add(&id)?;
+        let mut collection = self.store.collection()?;
+        collection.insert(
+            0,
+            Candidate {
+                source: Source::Discogs,
+                id,
+                artist: album.artist,
+                title: album.title,
+                year: album.year,
+                label: album.label,
+                catalogue_number: album.catalogue_number,
+                country: album.country,
+                format: String::new(),
+                thumbnail: None,
+                barcode: album.barcode,
+                runouts: Vec::new(),
+                score: 0,
+                reason: String::new(),
+            },
+        );
+        self.store.save_collection(&collection)?;
+        Ok(collection)
+    }
+
+    /// A new album named after a Discogs release of the user's collection, to record; none when it fails.
+    pub fn rip_from_collection(&self, release: &str) -> Result<Album> {
+        let album = self.create_album()?;
+        self.apply_release(&album.id, Source::Discogs, release)
+            .or_else(|e| {
+                self.store.delete(&album.id)?;
+                Err(e)
+            })
+    }
+
+    fn owned(&self) -> Result<&Arc<dyn Collection>> {
+        self.collection.as_ref().context("no collection")
     }
 
     /// Up to the track's first `FINGERPRINT_SECONDS` in mono at `FINGERPRINT_RATE`, and its whole length in seconds.

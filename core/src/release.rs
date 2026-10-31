@@ -2,7 +2,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::album::Field;
+use crate::album::{Album, Field};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -21,8 +21,8 @@ pub struct Criteria {
     pub title: Option<String>,
 }
 
-/// A release a search found, before it is fetched whole.
-#[derive(Clone, Debug, PartialEq)]
+/// A release a search found, or the user's collection holds, before it is fetched whole.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct Candidate {
     pub source: Source,
     /// The catalogue's own id.
@@ -97,4 +97,12 @@ pub struct ReleaseTrack {
     /// Empty when it is the release's, as are its producer.
     pub remixer: String,
     pub producer: String,
+}
+
+/// The releases of the user's collection no album was named after, in the collection's order.
+pub fn not_ripped(collection: &[Candidate], albums: &[Album]) -> Vec<Candidate> {
+    (collection.iter())
+        .filter(|c| !albums.iter().any(|a| a.discogs_id.as_ref() == Some(&c.id)))
+        .cloned()
+        .collect()
 }

@@ -180,6 +180,14 @@ impl Store for Memory {
         *self.logged.lock().unwrap() = file.to_string();
         Ok(())
     }
+
+    fn collection(&self) -> Result<Vec<rip_core::Candidate>> {
+        unreachable!()
+    }
+
+    fn save_collection(&self, _: &[rip_core::Candidate]) -> Result<()> {
+        unreachable!()
+    }
 }
 
 /// Records `frames` from the pair `pair`: the status once they are all written or the recording stopped by itself,

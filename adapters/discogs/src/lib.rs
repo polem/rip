@@ -1,20 +1,28 @@
-//! The `Catalog` port over the Discogs API, anonymous, with an app's consumer key, or on a user's OAuth token.
+//! The `Catalog` port over the Discogs API, anonymous, with an app's consumer key, or on a user's OAuth token; the
+//! `Collection` port on the user's token.
 
+use std::collections::HashSet;
 use std::sync::Mutex;
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::thread::sleep;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
-use rip_core::ports::Catalog;
+use anyhow::{Context, Result, ensure};
+use rip_core::ports::{Catalog, Collection};
 use rip_core::{Candidate, Criteria, Release, ReleaseTrack, Source};
 use serde::Deserialize;
-use ureq::Agent;
+use ureq::http::Response;
+use ureq::{Agent, Body};
 
 const API: &str = "https://api.discogs.com";
+/// Requests a minute a collection's pages leave to the user's searches: Discogs allows 60 on a user's token.
+const LEFT_TO_SEARCHES: u32 = 20;
 
 pub struct Discogs {
     agent: Agent,
     consumer: Option<(String, String)>,
     token: Mutex<Option<(String, String)>>,
+    /// The token's user, once asked.
+    username: Mutex<Option<String>>,
 }
 
 impl Discogs {
@@ -34,12 +42,14 @@ impl Discogs {
             agent: Agent::new_with_config(config),
             consumer,
             token: Mutex::new(None),
+            username: Mutex::new(None),
         }
     }
 
     /// The user's OAuth access token and secret; `None` falls back to the consumer key alone.
     pub fn set_token(&self, token: Option<(String, String)>) {
         *self.token.lock().unwrap() = token;
+        *self.username.lock().unwrap() = None;
     }
 
     /// Starts the OAuth flow: the request token, its secret, and the page where the user authorises it.
@@ -118,6 +128,10 @@ impl Discogs {
     }
 
     fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<String> {
+        Ok(self.call(path, query)?.body_mut().read_to_string()?)
+    }
+
+    fn call(&self, path: &str, query: &[(&str, &str)]) -> Result<Response<Body>> {
         let mut request = self
             .agent
             .get(format!("{API}{path}"))
@@ -125,8 +139,73 @@ impl Discogs {
         if let Some(authorization) = self.authorization()? {
             request = request.header("Authorization", authorization);
         }
-        Ok(request.call()?.body_mut().read_to_string()?)
+        Ok(request.call()?)
     }
+
+    fn username(&self) -> Result<String> {
+        if let Some(username) = self.username.lock().unwrap().clone() {
+            return Ok(username);
+        }
+        ensure!(
+            self.token.lock().unwrap().is_some(),
+            "not connected to Discogs"
+        );
+        let identity: Identity = serde_json::from_str(&self.get("/oauth/identity", &[])?)?;
+        *self.username.lock().unwrap() = Some(identity.username.clone());
+        Ok(identity.username)
+    }
+}
+
+impl Collection for Discogs {
+    fn releases(&self) -> Result<Vec<Candidate>> {
+        let path = format!(
+            "/users/{}/collection/folders/0/releases",
+            encode(&self.username()?)
+        );
+        let mut releases = Vec::new();
+        for page in 1.. {
+            let number = page.to_string();
+            let query = [
+                ("per_page", "100"),
+                ("page", &number),
+                ("sort", "added"),
+                ("sort_order", "desc"),
+            ];
+            let mut response = self.call(&path, &query)?;
+            let remaining = (response.headers().get("X-Discogs-Ratelimit-Remaining"))
+                .and_then(|r| r.to_str().ok()?.parse::<u32>().ok());
+            let (found, pages) = collection_from_json(&response.body_mut().read_to_string()?)?;
+            releases.extend(found);
+            if page >= pages {
+                break;
+            }
+            if remaining.is_some_and(|r| r < LEFT_TO_SEARCHES) {
+                sleep(Duration::from_secs(2));
+            }
+        }
+        let mut seen = HashSet::new();
+        releases.retain(|r| seen.insert(r.id.clone()));
+        Ok(releases)
+    }
+
+    fn add(&self, release: &str) -> Result<()> {
+        let path = add_path(&self.username()?, release);
+        let authorization = self.authorization()?.context("no Discogs consumer key")?;
+        self.agent
+            .post(format!("{API}{path}"))
+            .header("Authorization", authorization)
+            .send_empty()?;
+        Ok(())
+    }
+}
+
+/// Where a release is added to the user's collection, in its Uncategorized folder.
+pub fn add_path(username: &str, release: &str) -> String {
+    format!(
+        "/users/{}/collection/folders/1/releases/{}",
+        encode(username),
+        encode(release)
+    )
 }
 
 impl Catalog for Discogs {
@@ -159,7 +238,11 @@ pub fn search_query(criteria: &Criteria) -> Vec<(&'static str, String)> {
         ("year", &criteria.year),
     ];
     let mut query = vec![("type", "release".to_owned())];
-    query.extend(fields.iter().filter_map(|(k, v)| Some((*k, v.as_deref()?.to_owned()))));
+    query.extend(
+        fields
+            .iter()
+            .filter_map(|(k, v)| Some((*k, v.as_deref()?.to_owned()))),
+    );
     let names: Vec<&str> = [&criteria.artist, &criteria.title]
         .iter()
         .filter_map(|n| n.as_deref())
@@ -239,6 +322,74 @@ pub fn candidates_from_json(json: &str) -> Result<Vec<Candidate>> {
         .collect();
     candidates.sort_by_key(|c| !c.format.contains("Vinyl"));
     Ok(candidates)
+}
+
+#[derive(Deserialize)]
+struct Identity {
+    username: String,
+}
+
+#[derive(Deserialize)]
+struct CollectionPage {
+    pagination: Pagination,
+    releases: Vec<CollectionRelease>,
+}
+
+#[derive(Deserialize)]
+struct Pagination {
+    pages: u32,
+}
+
+#[derive(Deserialize)]
+struct CollectionRelease {
+    basic_information: BasicInformation,
+}
+
+#[derive(Deserialize)]
+struct BasicInformation {
+    id: u64,
+    title: String,
+    year: Option<u32>,
+    thumb: Option<String>,
+    #[serde(default)]
+    artists: Vec<Artist>,
+    #[serde(default)]
+    labels: Vec<Label>,
+    #[serde(default)]
+    formats: Vec<Format>,
+}
+
+/// A page of the user's collection, and how many pages it has.
+pub fn collection_from_json(json: &str) -> Result<(Vec<Candidate>, u32)> {
+    let page: CollectionPage = serde_json::from_str(json)?;
+    let releases = (page.releases.into_iter())
+        .map(|r| r.basic_information)
+        .map(|r| {
+            let label = r.labels.into_iter().next();
+            Candidate {
+                source: Source::Discogs,
+                id: r.id.to_string(),
+                artist: artists(&r.artists),
+                title: r.title,
+                year: (r.year.filter(|&y| y > 0))
+                    .map(|y| y.to_string())
+                    .unwrap_or_default(),
+                label: label.as_ref().map(|l| l.name.clone()).unwrap_or_default(),
+                catalogue_number: label.map(|l| l.catno).unwrap_or_default(),
+                country: String::new(),
+                format: (r.formats.into_iter())
+                    .flat_map(|f| std::iter::once(f.name).chain(f.descriptions))
+                    .collect::<Vec<_>>()
+                    .join(", "),
+                thumbnail: r.thumb.filter(|t| !t.is_empty()),
+                barcode: String::new(),
+                runouts: Vec::new(),
+                score: 0,
+                reason: String::new(),
+            }
+        })
+        .collect();
+    Ok((releases, page.pagination.pages))
 }
 
 #[derive(Deserialize)]

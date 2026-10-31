@@ -409,7 +409,8 @@ impl Ripper {
             catalogs,
             fingerprints,
         )?
-        .with_playback(Arc::new(Cpal));
+        .with_playback(Arc::new(Cpal))
+        .with_collection(discogs.clone());
         Ok(Arc::new(Self { ripper, discogs }))
     }
 
@@ -715,6 +716,30 @@ impl Ripper {
         self.discogs.set_token(token.zip(secret));
     }
 
+    /// The user's Discogs collection as last fetched.
+    pub fn collection(&self) -> Result<Vec<Candidate>> {
+        Ok(self.ripper.collection()?)
+    }
+
+    /// Fetches the user's Discogs collection anew, a page of 100 releases at a time: call it off the main thread.
+    pub fn refresh_collection(&self) -> Result<Vec<Candidate>> {
+        Ok(self.ripper.refresh_collection()?)
+    }
+
+    pub fn forget_collection(&self) -> Result<()> {
+        Ok(self.ripper.forget_collection()?)
+    }
+
+    /// Adds the album's Discogs release to the user's collection: the collection with it.
+    pub fn add_to_collection(&self, album: String) -> Result<Vec<Candidate>> {
+        Ok(self.ripper.add_to_collection(&album)?)
+    }
+
+    /// A new album named after a release of the user's Discogs collection.
+    pub fn rip_from_collection(&self, release: String) -> Result<Album> {
+        Ok(self.ripper.rip_from_collection(&release)?)
+    }
+
     pub fn set_acoustid_key(&self, key: Option<String>) {
         // The build's own user key, from .env, until the user saves theirs.
         (self.ripper).set_acoustid_key(key.or(option_env!("ACOUSTID_USER").map(String::from)));
@@ -819,6 +844,12 @@ pub fn default_pair(name: String) -> u16 {
 }
 
 /// A, B, C… for side `index`.
+/// The releases of the user's collection no album was named after.
+#[uniffi::export]
+pub fn not_ripped(collection: Vec<Candidate>, albums: Vec<Album>) -> Vec<Candidate> {
+    rip_core::not_ripped(&collection, &albums)
+}
+
 #[uniffi::export]
 pub fn side_name(index: u32) -> String {
     rip_core::album::side_name(index as usize)

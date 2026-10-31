@@ -21,7 +21,7 @@ pub use album::{Album, BeatGrid, Export, Exported, Field, Format, Side, SnapMode
 pub use levels::Level;
 pub use photo::{Line, Photo, PhotoKind, Reading};
 pub use player::Playhead;
-pub use release::{Candidate, Criteria, Release, ReleaseTrack, Source};
+pub use release::{Candidate, Criteria, Release, ReleaseTrack, Source, not_ripped};
 pub use ripper::{Analysis, ExportProgress, LevelAdvice, Ripper, Second, Status, StopReason};
 pub use sound::{Colour, Sound};
 pub use speed::SpeedCheck;

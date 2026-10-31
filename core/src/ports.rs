@@ -89,6 +89,9 @@ pub trait Store: Send + Sync {
     fn remove_image(&self, album: &str, file: &str) -> Result<()>;
     /// Keeps what the recording of the take `file` heard and decided each second, beside it.
     fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()>;
+    /// The user's collection as last saved: empty before.
+    fn collection(&self) -> Result<Vec<Candidate>>;
+    fn save_collection(&self, collection: &[Candidate]) -> Result<()>;
 }
 
 /// A track's processed frames, kept until exported, then dropped.
@@ -115,6 +118,13 @@ pub trait Catalog: Send + Sync {
     fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>>;
     fn release(&self, id: &str) -> Result<Release>;
     fn image(&self, url: &str) -> Result<Vec<u8>>;
+}
+
+/// The releases the user owns, on their Discogs account.
+pub trait Collection: Send + Sync {
+    /// Each release once, however many copies the user has.
+    fn releases(&self) -> Result<Vec<Candidate>>;
+    fn add(&self, release: &str) -> Result<()>;
 }
 
 /// Releases holding a recording, found by its sound: AcoustID.

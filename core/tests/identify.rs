@@ -107,6 +107,14 @@ impl Store for Memory {
     fn save_log(&self, _: &str, _: &str, _: &[Second]) -> Result<()> {
         unreachable!()
     }
+
+    fn collection(&self) -> Result<Vec<Candidate>> {
+        unreachable!()
+    }
+
+    fn save_collection(&self, _: &[Candidate]) -> Result<()> {
+        unreachable!()
+    }
 }
 
 /// A catalogue holding one release; `None` fails.

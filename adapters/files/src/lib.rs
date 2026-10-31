@@ -13,7 +13,7 @@ use anyhow::{Context, Result, ensure};
 use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
 use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
-use rip_core::{Album, Export, Level, Second};
+use rip_core::{Album, Candidate, Export, Level, Second};
 use tempfile::NamedTempFile;
 
 pub use tags::tag;
@@ -22,6 +22,8 @@ const BITS: u16 = 24;
 const FULL_SCALE: f32 = ((1 << (BITS - 1)) - 1) as f32;
 /// The prefix of the temporary files holding processed tracks until they are exported.
 const PROCESSED: &str = ".processed-";
+/// The user's Discogs collection, as last fetched, beside the albums' folders.
+const COLLECTION: &str = "collection.json";
 /// Frames handed at a time by `read`.
 const CHUNK_FRAMES: usize = 4096;
 
@@ -219,6 +221,22 @@ impl Store for Files {
     fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()> {
         let path = self.folder(album)?.join(file).with_extension("log.json");
         Ok(fs::write(path, serde_json::to_vec_pretty(log)?)?)
+    }
+
+    fn collection(&self) -> Result<Vec<Candidate>> {
+        match fs::read(self.library.join(COLLECTION)) {
+            Ok(json) => Ok(serde_json::from_slice(&json)?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+            Err(e) => Err(e.into()),
+        }
+    }
+
+    fn save_collection(&self, collection: &[Candidate]) -> Result<()> {
+        fs::create_dir_all(&self.library)?;
+        Ok(fs::write(
+            self.library.join(COLLECTION),
+            serde_json::to_vec(collection)?,
+        )?)
     }
 }
 
