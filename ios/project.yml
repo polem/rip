@@ -32,6 +32,8 @@ targets:
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         # A side keeps recording with the screen locked.
         UIBackgroundModes: [audio]
+        # Exports go on in the background, one task per export.
+        BGTaskSchedulerPermittedIdentifiers: [dev.rip.Rip.export.*]
         NSMicrophoneUsageDescription: Records your turntable from the audio interface.
         NSCameraUsageDescription: Photographs the sleeve and labels to identify the record.
         NSPhotoLibraryUsageDescription: Reads photos of the sleeve and labels to identify the record.

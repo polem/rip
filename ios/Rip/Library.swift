@@ -1,3 +1,6 @@
+#if os(iOS)
+import BackgroundTasks
+#endif
 import Foundation
 import Observation
 
@@ -256,6 +259,36 @@ import Observation
     func export(_ id: String) {
         let ripper = ripper
         exporting[id] = ExportProgress(tracks: [], secondsLeft: nil)
+        #if os(iOS)
+        if #available(iOS 26, *) {
+            let title = album(id)?.title ?? ""
+            // The system kills the app on a second registration of an identifier, so each export gets its own.
+            let identifier = "\(Bundle.main.bundleIdentifier!).export.\(id).\(UUID().uuidString)"
+            let registered = BGTaskScheduler.shared.register(forTaskWithIdentifier: identifier, using: .main) { task in
+                MainActor.assumeIsolated {
+                    let task = task as! BGContinuedProcessingTask
+                    // The core cannot stop an export: a cancel ends the system's task, the export goes on while the app runs.
+                    task.expirationHandler = { task.progress.cancel() }
+                    task.progress.totalUnitCount = 1000
+                    Task {
+                        while let progress = self.exporting[id], !task.progress.isCancelled {
+                            let done = progress.tracks.reduce(0, +) / Float(max(progress.tracks.count, 1))
+                            task.progress.completedUnitCount = Int64(done * 1000)
+                            if let left = progress.secondsLeft {
+                                task.updateTitle(task.title, subtitle: "About \(duration(frames: UInt64(left), rate: 1)) left")
+                            }
+                            try? await Task.sleep(for: .milliseconds(250))
+                        }
+                        task.setTaskCompleted(success: !task.progress.isCancelled)
+                    }
+                }
+            }
+            let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Exporting \(title.isEmpty ? "Untitled" : title)", subtitle: "Starting…")
+            request.strategy = .fail
+            // Without the system's task the export still runs, as long as the app does.
+            if registered { try? BGTaskScheduler.shared.submit(request) }
+        }
+        #endif
         Task {
             while exporting[id] != nil {
                 try? await Task.sleep(for: .milliseconds(250))
