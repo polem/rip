@@ -37,7 +37,11 @@ import SwiftUI
 
     func canDelete(_ album: Album) -> Bool { recorder.album != album.id && library.exporting[album.id] == nil }
 
-    func canExport(_ album: Album) -> Bool { !album.sides.isEmpty && canDelete(album) }
+    /// Not without every side's take: records copied from another device come without them.
+    func canExport(_ album: Album) -> Bool {
+        !album.sides.isEmpty && canDelete(album)
+            && album.sides.allSatisfy { FileManager.default.fileExists(atPath: library.file(album, $0.file).path(percentEncoded: false)) }
+    }
 
     func newRecord() {
         if let album = library.create() { show(.records, [.album(album.id)]) }
@@ -156,6 +160,8 @@ struct MacRootView: View {
         .toolbar {
             ToolbarItem(placement: .principal) { MacPlayer() }
         }
+        // Music leaves the title out, for the player to fit the window's narrowest width.
+        .toolbar(removing: .title)
         // Lists and tables take Space before the menus do; text fields keep it, handling it first.
         .onKeyPress(.space) {
             guard player.current != nil else { return .ignored }
@@ -407,7 +413,7 @@ private struct MacPlayer: View {
                     Image(systemName: "opticaldisc").font(.title3).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
                 }
             }
-            .frame(width: 400, height: 38)
+            .frame(width: 320, height: 38)
             .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 8))
             .onHover { hovered = $0 }
             HStack(spacing: 6) {

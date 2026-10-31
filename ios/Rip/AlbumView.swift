@@ -598,28 +598,39 @@ extension AlbumView {
                     .padding(.vertical, 3)
                     .background(Color.card, in: .capsule)
                 Spacer(minLength: 16)
-                HStack(alignment: .top, spacing: 10) {
-                    primaryAction(album).fixedSize()
-                    if recorder.album == nil, !album.sides.isEmpty { recordLink(album) }
-                    Menu(album.format == .flac ? "FLAC" : "ALAC") {
-                        Picker("Export as", selection: formatBinding(album)) {
-                            Text("FLAC").tag(Format.flac)
-                            Text("ALAC").tag(Format.alac)
-                        }
-                        .pickerStyle(.inline)
-                    }
-                    .fixedSize()
-                    if identified(album), !library.sources.isEmpty {
-                        Button(searching ? "Searching…" : "Change Release", systemImage: "arrow.triangle.2.circlepath") { search() }
-                            .disabled(searching)
-                    }
-                    more(album).menuIndicator(.hidden).fixedSize()
+                // A narrow window keeps the actions the Details and Sound tabs do not have.
+                ViewThatFits(in: .horizontal) {
+                    actions(album, all: true)
+                    actions(album, all: false)
                 }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
             }
             .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
         }
+    }
+
+    private func actions(_ album: Album, all: Bool) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            primaryAction(album).fixedSize()
+            if recorder.album == nil, !album.sides.isEmpty { recordLink(album).fixedSize() }
+            if all {
+                Menu(album.format == .flac ? "FLAC" : "ALAC") {
+                    Picker("Export as", selection: formatBinding(album)) {
+                        Text("FLAC").tag(Format.flac)
+                        Text("ALAC").tag(Format.alac)
+                    }
+                    .pickerStyle(.inline)
+                }
+                .fixedSize()
+                if identified(album), !library.sources.isEmpty {
+                    Button(searching ? "Searching…" : "Change Release", systemImage: "arrow.triangle.2.circlepath") { search() }
+                        .disabled(searching)
+                        .fixedSize()
+                }
+            }
+            more(album).menuIndicator(.hidden).fixedSize()
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 
     private func formatBinding(_ album: Album) -> Binding<Format> {
