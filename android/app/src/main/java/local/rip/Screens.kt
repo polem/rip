@@ -212,9 +212,10 @@ private fun RecordingBanner(recorder: Recorder, open: () -> Unit) {
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun Page(title: String, actions: @Composable RowScope.() -> Unit = {}, content: @Composable () -> Unit) {
-    Scaffold(topBar = { TopAppBar(title = { Text(title) }, actions = actions) }) { padding ->
-        Column(Modifier.padding(padding).padding(horizontal = 16.dp).fillMaxSize()) { content() }
+fun Page(title: String, actions: @Composable RowScope.() -> Unit = {}, bottom: @Composable () -> Unit = {}, scrolls: Boolean = false, content: @Composable () -> Unit) {
+    Scaffold(topBar = { TopAppBar(title = { Text(title) }, actions = actions) }, bottomBar = bottom) { padding ->
+        val column = Modifier.padding(padding).padding(horizontal = 16.dp).fillMaxSize()
+        Column(if (scrolls) column.verticalScroll(rememberScrollState()) else column) { content() }
     }
 }
 
@@ -463,7 +464,7 @@ private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openS
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
                     Text("Side $name", style = MaterialTheme.typography.titleMedium)
-                    Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}", style = MaterialTheme.typography.bodySmall, color = secondary)
+                    Text("${trackCount(side.tracks.size)} · ${duration(side.frames, side.rate)}", style = MaterialTheme.typography.bodySmall, color = secondary)
                 }
                 Box {
                     IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "Side $name options") }
@@ -602,7 +603,21 @@ private fun RecordScreen(library: Library, id: String) {
         reopen()
     }
 
-    Page("Record side") {
+    val stops = recording && !listening && !armed
+    val stop = @Composable {
+        Button(
+            enabled = !busy && !(readingLabel && !recording),
+            onClick = {
+                when {
+                    stops -> recorder.stop()
+                    recording -> recorder.begin()
+                    else -> record()
+                }
+            },
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp),
+        ) { Text(if (stops) "Stop" else if (armed && !listening) "Record now" else "Record") }
+    }
+    Page("Record side", bottom = stop, scrolls = true) {
         if (checklistShown && library.album(id)?.sides?.isEmpty() == true) {
             Checklist(done = { checklistShown = false }, hide = {
                 checklistPrefs.edit().putBoolean("hidden", true).apply()
@@ -708,15 +723,6 @@ private fun RecordScreen(library: Library, id: String) {
             if (it.quiet) Text("Very low level: is the input set to Phono?", color = Color.Red)
             if (recorder.peaks.isNotEmpty()) LiveTracks(it, recorder.peaks, recorder.drawn)
         }
-        Spacer(Modifier.height(16.dp))
-        val stops = recording && !listening && !armed
-        Button(enabled = !busy && !(readingLabel && !recording), onClick = {
-            when {
-                stops -> recorder.stop()
-                recording -> recorder.begin()
-                else -> record()
-            }
-        }) { Text(if (stops) "Stop" else if (armed && !listening) "Record now" else "Record") }
     }
 }
 

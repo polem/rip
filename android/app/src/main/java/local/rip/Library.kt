@@ -263,7 +263,7 @@ class Library(private val context: Context) {
             val exported = background { encodeAndFile(id) }
             exporting -= id
             exported?.let {
-                notice = "${album(id)?.title?.ifEmpty { null } ?: "Untitled"}: $it tracks exported into $exportsName"
+                notice = "${album(id)?.title?.ifEmpty { null } ?: "Untitled"}: ${trackCount(it)} exported into $exportsName"
                 background { ripper -> ripper.albums() }?.let { albums = it }
             }
         }
@@ -345,6 +345,8 @@ private const val STOP_AFTER_SILENCE = "stopAfterSilence"
 private const val SAMPLE_RATE = "sampleRate"
 private const val AUTO_START = "autoStart"
 private const val EXPORTS = "exports"
+
+fun trackCount(count: Int): String = if (count == 1) "1 track" else "$count tracks"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())
 

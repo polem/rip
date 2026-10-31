@@ -36,7 +36,7 @@ fun SettingsScreen(library: Library) {
     val exportsTree = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
         uri?.let { library.run { library.chooseExports(it) } }
     }
-    Page("Settings") {
+    Page("Settings", scrolls = true) {
         Text("Recording", style = MaterialTheme.typography.titleMedium)
         Text("Once music was heard, a recording ends by itself after this long below −50 dB. The silence stays out of the last track.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {

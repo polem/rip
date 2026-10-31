@@ -11,6 +11,8 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -68,6 +70,7 @@ import uniffi.rip_ffi.Track
 import uniffi.rip_ffi.sideName
 
 /// A side's cut editor above its tracks, beside them when the screen is wider than tall.
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit) {
     val album = library.album(id) ?: return
@@ -144,9 +147,9 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
                     }
                     item {
                         OutlinedButton({ library.change { it.autoSplit(id, index.toUInt()) } }) { Text("Auto split") }
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), itemVerticalAlignment = Alignment.CenterVertically) {
                             TextButton({ count = max(1, count - 1) }) { Text("−") }
-                            Text("$count tracks")
+                            Text(trackCount(count))
                             TextButton({ count += 1 }) { Text("+") }
                             OutlinedButton({ library.change { it.resplit(id, index.toUInt(), count.toUInt()) } }) { Text("Split") }
                             OutlinedButton({ library.change { it.resplit(id, index.toUInt(), null) } }) { Text("At silences") }
