@@ -101,12 +101,12 @@ pub struct ReleaseTrack {
     pub producer: String,
 }
 
-/// The releases of the user's collection whose id is not among the albums' Discogs releases, `ripped`, in the
-/// collection's order.
+/// The vinyl releases of the user's collection whose id is not among the albums' Discogs releases, `ripped`, in
+/// the collection's order.
 pub fn not_ripped(collection: &[Candidate], ripped: &[String]) -> Vec<Candidate> {
     let ripped: HashSet<&String> = ripped.iter().collect();
     (collection.iter())
-        .filter(|c| !ripped.contains(&c.id))
+        .filter(|c| c.format.contains("Vinyl") && !ripped.contains(&c.id))
         .cloned()
         .collect()
 }

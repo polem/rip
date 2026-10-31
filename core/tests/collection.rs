@@ -1,6 +1,6 @@
 use rip_core::{Candidate, Source, not_ripped};
 
-fn release(id: &str) -> Candidate {
+fn release(id: &str, format: &str) -> Candidate {
     Candidate {
         source: Source::Discogs,
         id: id.to_string(),
@@ -10,7 +10,7 @@ fn release(id: &str) -> Candidate {
         label: String::new(),
         catalogue_number: String::new(),
         country: String::new(),
-        format: String::new(),
+        format: format.to_string(),
         thumbnail: None,
         barcode: String::new(),
         runouts: Vec::new(),
@@ -20,12 +20,17 @@ fn release(id: &str) -> Candidate {
 }
 
 #[test]
-fn the_releases_not_ripped_are_those_no_album_is_named_after() {
-    let collection = [release("1"), release("2"), release("3")];
+fn the_releases_not_ripped_are_the_vinyl_ones_no_album_is_named_after() {
+    let collection = [
+        release("1", "Vinyl, 12\""),
+        release("2", "Vinyl, LP"),
+        release("3", "Vinyl, 12\""),
+        release("5", "CD, Album"),
+    ];
     let ripped = ["2".to_string(), "4".to_string()];
 
     assert_eq!(
         not_ripped(&collection, &ripped),
-        [release("1"), release("3")]
+        [release("1", "Vinyl, 12\""), release("3", "Vinyl, 12\"")]
     );
 }
