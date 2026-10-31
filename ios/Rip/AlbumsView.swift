@@ -12,9 +12,11 @@ struct AlbumsView: View {
                     NavigationLink(value: Route.album(album.id)) {
                         SongRow(title: album.title.isEmpty ? "Untitled" : album.title, subtitle: album.artist.isEmpty ? "Unknown artist" : album.artist) {
                             AsyncImage(url: library.cover(album)) { $0.resizable().scaledToFill() } placeholder: { Cover(image: nil) }
-                        } trailing: {}
+                        } trailing: {
+                            if library.exporting[album.id] != nil { ProgressView() }
+                        }
                     }
-                    .deleteDisabled(recorder.album == album.id)
+                    .deleteDisabled(recorder.album == album.id || library.exporting[album.id] != nil)
                 }
                 .onDelete { offsets in offsets.map { library.albums[$0] }.forEach(library.delete) }
             }

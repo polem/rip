@@ -110,12 +110,13 @@ pub struct Ripper {
     /// Held while the album is read then saved by a photo's reading or a recording's side, lest one save drop what
     /// the other added: an armed recording begins its side while a label photographed meanwhile is read.
     edits: Arc<Mutex<()>>,
-    /// The last export's, from its start.
-    exporting: Mutex<Option<Exporting>>,
+    /// Each album's running or last export, by the id it was asked by.
+    exporting: Mutex<HashMap<String, Exporting>>,
 }
 
 struct Exporting {
     started: Instant,
+    running: bool,
     frames: Vec<u64>,
     done: Vec<f32>,
 }
@@ -315,7 +316,7 @@ impl Ripper {
             auto_start: AtomicBool::new(false),
             clean_names: AtomicBool::new(true),
             edits: Arc::default(),
-            exporting: Mutex::new(None),
+            exporting: Mutex::default(),
         })
     }
 
@@ -1005,21 +1006,44 @@ impl Ripper {
 
     /// Encodes every track into the music folder, a few in parallel, once all are processed and measured: those
     /// normalised share the gain bringing the loudest one's peak to −1 dBFS, and each is tagged with its ReplayGain
-    /// and the album's.
+    /// and the album's. Albums export at once, but an album exporting is refused another export.
     pub fn export(&self, album: &str) -> Result<Vec<Exported>> {
-        let album = self.store.album(album)?;
-        let mut exports = album.exports();
-        let rate = |file: &str| album.sides.iter().find(|s| s.file == file).unwrap().rate;
-        *self.exporting.lock().unwrap() = Some(Exporting {
-            started: Instant::now(),
-            frames: exports.iter().map(|e| e.end - e.start).collect(),
-            done: vec![0.0; exports.len()],
-        });
+        let stored = self.store.album(album)?;
+        let exports = stored.exports();
+        {
+            let mut exporting = self.exporting.lock().unwrap();
+            ensure!(
+                !exporting.get(album).is_some_and(|e| e.running),
+                "the record is already being exported"
+            );
+            let export = Exporting {
+                started: Instant::now(),
+                running: true,
+                frames: exports.iter().map(|e| e.end - e.start).collect(),
+                done: vec![0.0; exports.len()],
+            };
+            exporting.insert(album.to_string(), export);
+        }
         let done = |track: usize, share: f32| {
-            if let Some(exporting) = &mut *self.exporting.lock().unwrap() {
-                exporting.done[track] = share;
-            }
+            self.exporting.lock().unwrap().get_mut(album).unwrap().done[track] = share;
         };
+        let exported = self.export_tracks(&stored, exports, &done);
+        self.exporting
+            .lock()
+            .unwrap()
+            .get_mut(album)
+            .unwrap()
+            .running = false;
+        exported
+    }
+
+    fn export_tracks(
+        &self,
+        album: &Album,
+        mut exports: Vec<Export>,
+        done: &(dyn Fn(usize, f32) + Sync),
+    ) -> Result<Vec<Exported>> {
+        let rate = |file: &str| album.sides.iter().find(|s| s.file == file).unwrap().rate;
         let (measured, processed): (Vec<_>, Vec<_>) = in_parallel(&exports, |track, e| {
             let mut loudness = Loudness::new(rate(&e.file));
             let mut frames = 0;
@@ -1085,10 +1109,10 @@ impl Ripper {
             .collect())
     }
 
-    /// The running export's progress, or the last one's: none before any.
-    pub fn export_progress(&self) -> Option<ExportProgress> {
+    /// The album's running export's progress, or its last one's: none before any.
+    pub fn export_progress(&self, album: &str) -> Option<ExportProgress> {
         let exporting = self.exporting.lock().unwrap();
-        let exporting = exporting.as_ref()?;
+        let exporting = exporting.get(album)?;
         let total: u64 = exporting.frames.iter().sum();
         let done = (exporting.frames.iter().zip(&exporting.done))
             .map(|(&frames, &done)| frames as f64 * f64::from(done))

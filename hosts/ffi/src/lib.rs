@@ -667,9 +667,9 @@ impl Ripper {
         Ok(self.ripper.export(&album)?)
     }
 
-    /// The running export's progress, polled from another thread while `export` blocks.
-    pub fn export_progress(&self) -> Option<ExportProgress> {
-        self.ripper.export_progress()
+    /// The album's running export's progress, polled from another thread while `export` blocks.
+    pub fn export_progress(&self, album: String) -> Option<ExportProgress> {
+        self.ripper.export_progress(&album)
     }
 
     pub fn identify_by_sound(

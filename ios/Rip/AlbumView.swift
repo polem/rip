@@ -5,9 +5,6 @@ struct AlbumView: View {
     @Environment(Library.self) private var library
     @Environment(Recorder.self) private var recorder
     let id: String
-    @State private var exporting = false
-    @State private var exported: [Exported]?
-    @State private var progress: ExportProgress?
     @State private var analysing = false
     @State private var confirmingSubmission = false
     @State private var submitting = false
@@ -109,9 +106,10 @@ struct AlbumView: View {
                     Text("ALAC").tag(Format.alac)
                 }
                 .pickerStyle(.segmented)
-                Button(exporting ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { export() }
-                    .disabled(exporting || album.sides.isEmpty || recorder.album == id)
-                if exporting, let progress {
+                let progress = library.exporting[id]
+                Button(progress != nil ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { library.export(id) }
+                    .disabled(progress != nil || album.sides.isEmpty || recorder.album == id)
+                if let progress {
                     let names = album.sides.enumerated().flatMap { s, side in
                         side.tracks.enumerated().map { t, track in "\(sideName(index: UInt32(s)))\(t + 1) \(track.title)" }
                     }
@@ -145,17 +143,6 @@ struct AlbumView: View {
                 .navigationTitle("Releases")
                 .toolbar { Button("Cancel") { candidates = nil } }
             }
-        }
-        .task(id: exporting) {
-            progress = nil
-            while exporting, !Task.isCancelled {
-                try? await Task.sleep(for: .milliseconds(250))
-                progress = library.ripper.exportProgress()
-            }
-        }
-        .alert("Exported", isPresented: Binding(get: { exported != nil }, set: { if !$0 { exported = nil } })) {
-        } message: {
-            Text("\(exported?.count ?? 0) tracks")
         }
         .alert("Send fingerprints to AcoustID?", isPresented: $confirmingSubmission) {
             Button("Send") { submit() }
@@ -213,14 +200,6 @@ struct AlbumView: View {
         Task { [id] in
             await library.changeDetached { try $0.analyse(album: id) }
             analysing = false
-        }
-    }
-
-    private func export() {
-        exporting = true
-        Task { [id] in
-            exported = await library.detached { try $0.export(album: id) }
-            exporting = false
         }
     }
 }

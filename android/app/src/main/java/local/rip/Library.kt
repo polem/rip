@@ -14,11 +14,13 @@ import androidx.documentfile.provider.DocumentFile
 import java.io.File
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import uniffi.rip_ffi.Album
 import uniffi.rip_ffi.DiscogsAuthorization
 import uniffi.rip_ffi.DiscogsToken
+import uniffi.rip_ffi.ExportProgress
 import uniffi.rip_ffi.Ripper
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Source
@@ -65,6 +67,9 @@ class Library(private val context: Context) {
         private set
     /** The albums whose photos are being read again. */
     var readingSleeve by mutableStateOf(emptySet<String>())
+        private set
+    /** How far each album being exported is. */
+    var exporting by mutableStateOf(emptyMap<String, ExportProgress>())
         private set
     /** What to tell the user once a screen closed by itself. */
     var notice by mutableStateOf<String?>(null)
@@ -212,6 +217,22 @@ class Library(private val context: Context) {
         }
     }
 
+    /** Exports the album past the screen that asked for it, and tells the user once done. */
+    fun export(id: String) {
+        exporting += id to ExportProgress(emptyList(), null)
+        MainScope().launch {
+            while (id in exporting) {
+                delay(250)
+                if (id in exporting) ripper.exportProgress(id)?.let { exporting += id to it }
+            }
+        }
+        MainScope().launch {
+            val exported = background { encodeAndFile(id) }
+            exporting -= id
+            exported?.let { notice = "${album(id)?.title?.ifEmpty { null } ?: "Untitled"}: $it tracks exported into $exportsName" }
+        }
+    }
+
     /** Runs a ripper call that returns the album it changed; on a failure, the albums are read again. */
     fun change(body: (Ripper) -> Album) = update(run { body(ripper) })
 
@@ -240,7 +261,7 @@ class Library(private val context: Context) {
      * under `Rip/`, where other apps find them: the app's own files are out of their reach. Blocks: call it off the
      * main thread.
      */
-    fun export(id: String): Int {
+    private fun encodeAndFile(id: String): Int {
         val resolver = context.contentResolver
         val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
         val exported = ripper.export(id)

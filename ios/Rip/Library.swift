@@ -60,6 +60,8 @@ import Observation
     }
     /// The albums whose photos are being read again.
     private(set) var readingSleeve: Set<String> = []
+    /// How far each album being exported is.
+    private(set) var exporting: [String: ExportProgress] = [:]
     var error: String?
     /// What to tell the user once a screen closed by itself.
     var notice: String?
@@ -209,6 +211,26 @@ import Observation
             self.error = "\(error)"
         }
         readingSleeve.remove(id)
+    }
+
+    /// Exports the album past the screen that asked for it, and tells the user once done.
+    func export(_ id: String) {
+        let ripper = ripper
+        exporting[id] = ExportProgress(tracks: [], secondsLeft: nil)
+        Task {
+            while exporting[id] != nil {
+                try? await Task.sleep(for: .milliseconds(250))
+                if exporting[id] != nil, let progress = ripper.exportProgress(album: id) { exporting[id] = progress }
+            }
+        }
+        Task {
+            let result = await Task.detached { Result { try ripper.export(album: id) } }.value
+            exporting[id] = nil
+            if let exported = run({ try result.get() }) {
+                let title = album(id)?.title ?? ""
+                notice = "\(title.isEmpty ? "Untitled" : title): \(exported.count) tracks exported"
+            }
+        }
     }
 
     /// Runs a ripper call that returns the album it changed; on a failure, the albums are read again.

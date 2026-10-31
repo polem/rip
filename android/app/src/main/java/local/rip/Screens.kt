@@ -64,11 +64,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
-import kotlinx.coroutines.withContext
-import uniffi.rip_ffi.ExportProgress
 import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
@@ -205,6 +201,7 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, open: (String) 
             Column(Modifier.fillMaxWidth().clickable { open(album.id) }.padding(vertical = 12.dp)) {
                 Text(album.title.ifEmpty { "Untitled" }, style = MaterialTheme.typography.titleMedium)
                 Text(album.artist.ifEmpty { "Unknown artist" }, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                if (album.id in library.exporting) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 4.dp))
             }
             HorizontalDivider()
         }
@@ -216,16 +213,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
     val album = library.album(id) ?: return
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
-    var exporting by remember { mutableStateOf(false) }
-    var exported by remember { mutableStateOf<Int?>(null) }
-    var progress by remember { mutableStateOf<ExportProgress?>(null) }
-    LaunchedEffect(exporting) {
-        progress = null
-        while (exporting) {
-            delay(250)
-            progress = library.ripper.exportProgress()
-        }
-    }
+    val progress = library.exporting[id]
     var analysing by remember { mutableStateOf(false) }
     var confirmingSubmission by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
@@ -258,27 +246,20 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
                 OutlinedButton(
-                    {
-                        exporting = true
-                        scope.launch {
-                            exported = withContext(Dispatchers.IO) { library.run { library.export(id) } }
-                            exporting = false
-                        }
-                    },
-                    enabled = !exporting && album.sides.isNotEmpty() && library.recorder.album != id,
-                ) { Text(if (exporting) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
+                    { library.export(id) },
+                    enabled = progress == null && album.sides.isNotEmpty() && library.recorder.album != id,
+                ) { Text(if (progress != null) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
             }
-            if (exporting) {
+            if (progress != null) {
                 val names = album.sides.flatMapIndexed { s, side ->
                     side.tracks.mapIndexed { t, track -> "${sideName(s.toUInt())}${t + 1} ${track.title}" }
                 }
-                progress?.let { progress ->
-                    progress.tracks.zip(names).forEach { (done, name) ->
-                        Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
-                        LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
-                    }
-                    progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
-                } ?: LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                if (progress.tracks.isEmpty()) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+                progress.tracks.zip(names).forEach { (done, name) ->
+                    Text(name, Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall)
+                    LinearProgressIndicator({ done }, Modifier.fillMaxWidth())
+                }
+                progress.secondsLeft?.let { Text("About ${duration(it.toULong(), 1u)} left", style = MaterialTheme.typography.bodySmall) }
             }
             Spacer(Modifier.height(16.dp))
             OutlinedButton(
@@ -343,14 +324,6 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
             dismissButton = { TextButton({ confirmingSeed = false }) { Text("Cancel") } },
             title = { Text("Add to MusicBrainz?") },
             text = { Text("Opens MusicBrainz's release editor filled with this record and its measured track lengths. Nothing is added until you submit it there.") },
-        )
-    }
-    exported?.let {
-        AlertDialog(
-            onDismissRequest = { exported = null },
-            confirmButton = { TextButton({ exported = null }) { Text("OK") } },
-            title = { Text("Exported") },
-            text = { Text("$it tracks into ${library.exportsName}") },
         )
     }
 }

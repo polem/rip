@@ -1,6 +1,6 @@
 use std::f32::consts::TAU;
 use std::sync::atomic::AtomicBool;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
@@ -45,11 +45,13 @@ impl Capture for NoCapture {
     }
 }
 
-/// One album of one side playing `take`: it keeps what it is asked to export.
+/// One album of one side playing `take`, under any id: it keeps what it is asked to export. Album "1" encodes
+/// only while `gate` is open.
 struct Memory {
     album: Album,
     take: Vec<[f32; 2]>,
     exported: Mutex<Vec<Export>>,
+    gate: RwLock<()>,
 }
 
 impl Store for Memory {
@@ -57,8 +59,11 @@ impl Store for Memory {
         Ok(vec![self.album.clone()])
     }
 
-    fn album(&self, _: &str) -> Result<Album> {
-        Ok(self.album.clone())
+    fn album(&self, id: &str) -> Result<Album> {
+        Ok(Album {
+            id: id.to_string(),
+            ..self.album.clone()
+        })
     }
 
     fn save(&self, _: &Album) -> Result<()> {
@@ -99,7 +104,7 @@ impl Store for Memory {
 
     fn process<'a>(
         &'a self,
-        _: &str,
+        album: &str,
         export: &Export,
         measure: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<Box<dyn Processed + 'a>> {
@@ -111,7 +116,10 @@ impl Store for Memory {
         );
         processor.finish(&mut out);
         measure(&out);
-        Ok(Box::new(Kept(&self.exported)))
+        Ok(Box::new(Kept {
+            exported: &self.exported,
+            gate: (album == "1").then_some(&self.gate),
+        }))
     }
 
     fn remove_image(&self, _: &str, _: &str) -> Result<()> {
@@ -127,12 +135,16 @@ impl Store for Memory {
     }
 }
 
-struct Kept<'a>(&'a Mutex<Vec<Export>>);
+struct Kept<'a> {
+    exported: &'a Mutex<Vec<Export>>,
+    gate: Option<&'a RwLock<()>>,
+}
 
 impl Processed for Kept<'_> {
     fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
+        let _open = self.gate.map(|gate| gate.read().unwrap());
         progress(1.0);
-        self.0.lock().unwrap().push(export.clone());
+        self.exported.lock().unwrap().push(export.clone());
         Ok(())
     }
 }
@@ -168,6 +180,7 @@ fn ripper(first: Vec<[f32; 2]>, second: Vec<[f32; 2]>, sound: Sound) -> (Ripper,
         album,
         take: [first, second].concat(),
         exported: Mutex::default(),
+        gate: RwLock::default(),
     });
     let ripper = Ripper::new(Arc::new(NoCapture), store.clone(), Vec::new(), None).unwrap();
     (ripper, store)
@@ -229,11 +242,37 @@ fn replaygain_brings_a_minus_18_lufs_sine_to_0_db_a_louder_one_down_by_its_exces
 #[test]
 fn an_export_s_progress_ends_with_every_track_done_and_no_time_left() {
     let (ripper, _) = ripper(sine(0.125), sine(0.5), chain(true));
-    assert_eq!(ripper.export_progress(), None);
+    assert_eq!(ripper.export_progress("1"), None);
 
     ripper.export("1").unwrap();
 
-    let progress = ripper.export_progress().unwrap();
+    let progress = ripper.export_progress("1").unwrap();
     assert_eq!(progress.tracks, [1.0, 1.0]);
     assert_eq!(progress.seconds_left, Some(0.0));
+}
+
+#[test]
+fn another_album_exports_while_one_is_exporting_but_the_same_album_is_refused() {
+    let (ripper, store) = ripper(sine(0.125), sine(0.5), chain(true));
+    let closed = store.gate.write().unwrap();
+    std::thread::scope(|scope| {
+        let first = scope.spawn(|| ripper.export("1"));
+        // Processed, its tracks wait at the gate to be encoded.
+        while ripper
+            .export_progress("1")
+            .is_none_or(|p| p.tracks != [0.8, 0.8])
+        {
+            std::thread::yield_now();
+        }
+
+        ripper.export("2").unwrap();
+        let refused = ripper.export("1").unwrap_err();
+
+        assert_eq!(ripper.export_progress("2").unwrap().tracks, [1.0, 1.0]);
+        assert_eq!(ripper.export_progress("1").unwrap().tracks, [0.8, 0.8]);
+        assert_eq!(refused.to_string(), "the record is already being exported");
+        drop(closed);
+        first.join().unwrap().unwrap();
+        assert_eq!(ripper.export_progress("1").unwrap().tracks, [1.0, 1.0]);
+    });
 }
