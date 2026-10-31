@@ -529,14 +529,29 @@ impl Ripper {
         Ok(album)
     }
 
-    /// The album's releases, searched as `names::queries_from_photos` says, best match first.
+    /// The album's releases, searched as `names::queries_from_photos` says, best match first; when that finds none,
+    /// those holding the first track of its first side, or else of its next one, found by their sound.
     pub fn search_album(&self, album: &str) -> Result<Vec<Candidate>> {
         let album = self.store.album(album)?;
         let queries = names::queries_from_photos(&album);
-        if queries.is_empty() {
+        let found = if queries.is_empty() {
+            Vec::new()
+        } else {
+            self.search(&queries)?
+        };
+        if !found.is_empty() {
+            return Ok(self.ranked(&album, found));
+        }
+        if self.fingerprints.is_none() {
             return Ok(Vec::new());
         }
-        Ok(self.ranked(&album, self.search(&queries)?))
+        for side in album.sides.iter().filter(|s| !s.tracks.is_empty()).take(2) {
+            let found = self.heard(&album, side, &side.tracks[0])?;
+            if !found.is_empty() {
+                return Ok(found);
+            }
+        }
+        Ok(Vec::new())
     }
 
     /// The candidates best matching the album first: the best few on Discogs are fetched whole for their barcode and
@@ -1157,15 +1172,27 @@ impl Ripper {
         side: usize,
         track: usize,
     ) -> Result<Vec<Candidate>> {
+        let album = self.store.album(album)?;
+        let side = album.sides.get(side).context("no such side")?;
+        let track = side.tracks.get(track).context("no such track")?;
+        self.heard(&album, side, track)
+    }
+
+    /// The releases holding the track, found by its sound, ranked and said to be.
+    fn heard(&self, album: &Album, side: &Side, track: &Track) -> Result<Vec<Candidate>> {
         let fingerprints = self
             .fingerprints
             .as_ref()
             .context("no fingerprint service")?;
-        let album = self.store.album(album)?;
-        let side = album.sides.get(side).context("no such side")?;
-        let track = side.tracks.get(track).context("no such track")?;
         let (mono, seconds) = self.fingerprint_sound(&album.id, side, track)?;
-        Ok(self.ranked(&album, fingerprints.releases(&mono, seconds)?))
+        let mut found = self.ranked(album, fingerprints.releases(&mono, seconds)?);
+        for candidate in &mut found {
+            candidate.reason = match candidate.reason.as_str() {
+                "" => "found by sound".to_string(),
+                matched => format!("found by sound; {matched}"),
+            };
+        }
+        Ok(found)
     }
 
     /// Names the album and its tracks after a catalogue's release, but for the fields the user typed: a side whose

@@ -801,3 +801,44 @@ fn a_reading_s_names_are_cleaned_unless_switched_off_and_its_credits_fill_the_al
     assert_eq!(printed.artist, "DJ SNEAK");
     assert_eq!(titles(&printed, 0), ["YOU CAN'T HIDE"]);
 }
+
+/// Knows the release of a track lasting `seconds` only.
+struct KnowsTrackOf(u32);
+
+impl Fingerprints for KnowsTrackOf {
+    fn releases(&self, _: &[i16], seconds: u32) -> Result<Vec<Candidate>> {
+        Ok(match seconds == self.0 {
+            true => vec![Candidate {
+                country: "UK".to_string(),
+                ..candidate("mb-1")
+            }],
+            false => Vec::new(),
+        })
+    }
+
+    fn submit(&self, _: &str, _: &[Submission]) -> Result<Vec<u64>> {
+        unimplemented!()
+    }
+
+    fn submission_status(&self, _: &[u64]) -> Result<Vec<SubmissionStatus>> {
+        unimplemented!()
+    }
+}
+
+#[test]
+fn a_fruitless_search_falls_back_to_the_sound_of_each_side_s_first_track_in_turn() {
+    let store = recorded(&[&[(3, -20.0)], &[(5, -20.0)]]);
+    let ripper = ripper(
+        store,
+        vec![shelf(Some(&[]))],
+        Some(Arc::new(KnowsTrackOf(5))),
+    );
+
+    let found = ripper.search_album("1").unwrap();
+
+    let found: Vec<_> = found
+        .iter()
+        .map(|c| (c.id.as_str(), c.reason.as_str()))
+        .collect();
+    assert_eq!(found, [("mb-1", "found by sound")]);
+}
