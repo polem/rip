@@ -73,7 +73,7 @@ struct SettingsView: View {
             } header: {
                 Text("AcoustID")
             } footer: {
-                Text("Submits the fingerprints of identified tracks as you. Your key is at acoustid.org/api-key.")
+                Text("Submits the fingerprints of identified tracks as you; left empty, the key built into the app is used. Your key is at acoustid.org/api-key.")
             }
         }
         .navigationTitle("Settings")

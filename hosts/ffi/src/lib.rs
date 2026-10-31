@@ -707,7 +707,8 @@ impl Ripper {
     }
 
     pub fn set_acoustid_key(&self, key: Option<String>) {
-        self.ripper.set_acoustid_key(key);
+        // The build's own user key, from .env, until the user saves theirs.
+        (self.ripper).set_acoustid_key(key.or(option_env!("ACOUSTID_USER").map(String::from)));
     }
 
     pub fn set_format(&self, album: String, format: Format) -> Result<Album> {
