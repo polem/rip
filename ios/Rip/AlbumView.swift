@@ -30,6 +30,7 @@ struct AlbumView: View {
                 AsyncImage(url: cover) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
                     // Applying another release rewrites the same file.
                     .id([album.cover, album.discogsId ?? album.musicbrainzId])
+                    .clipShape(.rect(cornerRadius: 20))
                     .frame(maxWidth: .infinity, maxHeight: 280)
             }
             Section("Record") {

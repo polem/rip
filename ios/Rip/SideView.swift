@@ -60,6 +60,7 @@ struct SideView: View {
                 tracks(album, side)
             }
         }
+        .background(Color.grouped)
         .navigationTitle("Side \(sideName(index: UInt32(index)))")
         .navigationDestination(item: $identifying) { SoundMatchView(id: id, side: index, track: $0) }
         .sheet(isPresented: Binding(get: { soundOf != nil }, set: { if !$0 { soundOf = nil } })) {
@@ -92,8 +93,8 @@ struct SideView: View {
                         Text("\(sideName(index: UInt32(index)))\(number + 1)").monospacedDigit().foregroundStyle(.secondary)
                         VStack(alignment: .leading) {
                             TextField("Title", text: title(album, number))
-                            if let analysis = analysis(track) {
-                                Text(analysis).font(.caption).foregroundStyle(.secondary)
+                            if track.bpm != nil || track.key != nil {
+                                Tempo(bpm: track.bpm, key: track.key)
                             }
                         }
                         Button("Sound", systemImage: track.sound == nil ? "slider.horizontal.3" : "slider.horizontal.below.square.filled.and.square") {
@@ -141,11 +142,6 @@ struct SideView: View {
         Binding(get: { album.sides[index].tracks[number].title }, set: { value in
             library.change { try $0.setTrackTitle(id: id, side: UInt32(index), track: UInt32(number), title: value) }
         })
-    }
-
-    private func analysis(_ track: Track) -> String? {
-        let parts = [track.bpm.map { "\(Int($0.rounded())) BPM" }, track.key].compactMap { $0 }
-        return parts.isEmpty ? nil : parts.joined(separator: " · ")
     }
 
     private func play(_ side: Side, from frame: UInt64, until: UInt64? = nil) {
@@ -334,8 +330,8 @@ private struct CutEditor: View {
                         left.addRect(rect)
                     }
                 }
-                context.fill(heard, with: .color(.accentColor))
-                context.fill(left, with: .color(.secondary))
+                context.fill(heard, with: .color(.primary.opacity(0.7)))
+                context.fill(left, with: .color(.secondary.opacity(0.5)))
             }
             var beats = Path(), bars = Path()
             for track in side.tracks {
@@ -358,7 +354,7 @@ private struct CutEditor: View {
             context.fill(bars, with: .color(.primary.opacity(0.6)))
             for (edge, frame) in edges {
                 let at = x(Double(frame))
-                let color: Color = edge == selected ? .red : .orange
+                let color: Color = edge == selected ? .accentColor : .accentColor.opacity(0.6)
                 context.fill(Path(CGRect(x: at - 1, y: 0, width: edge == selected ? 3 : 2, height: size.height)), with: .color(color))
                 let knob = if case .cut = edge { size.height - 14 } else { 0.0 }
                 context.fill(Path(ellipseIn: CGRect(x: at - 7, y: knob, width: 14, height: 14)), with: .color(color))

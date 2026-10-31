@@ -20,6 +20,7 @@ struct RipApp: App {
                 .environment(recorder)
                 .environment(music)
                 .environment(player)
+                .fontDesign(.rounded)
         }
     }
 }
@@ -35,19 +36,13 @@ private struct RootView: View {
 
     @Environment(Library.self) private var library
     @Environment(Recorder.self) private var recorder
+    @Environment(Player.self) private var player
     @State private var tab = Tab.records
     @State private var records: [Route] = []
     @State private var nowPlaying = false
 
     var body: some View {
-        TabView(selection: $tab) {
-            SwiftUI.Tab("Records", systemImage: "opticaldisc", value: .records) {
-                docked(AlbumsView(path: $records))
-            }
-            SwiftUI.Tab("Library", systemImage: "music.note.list", value: .library) {
-                docked(NavigationStack { LibraryView() })
-            }
-        }
+        tabs
         .sheet(isPresented: $nowPlaying) { NowPlayingView().presentationDragIndicator(.visible) }
         .alert("Error", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
         } message: {
@@ -56,10 +51,40 @@ private struct RootView: View {
         .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {}
     }
 
+    /// The player rides the tab bar where the system has an accessory for it.
+    @ViewBuilder private var tabs: some View {
+        let tabs = TabView(selection: $tab) {
+            SwiftUI.Tab("Records", systemImage: "opticaldisc", value: .records) {
+                docked(AlbumsView(path: $records))
+            }
+            SwiftUI.Tab("Library", systemImage: "music.note.list", value: .library) {
+                docked(NavigationStack { LibraryView() })
+            }
+        }
+        #if os(iOS)
+        if #available(iOS 26.1, *) {
+            tabs.tabViewBottomAccessory(isEnabled: player.current != nil) { MiniPlayer(floating: false) { nowPlaying = true } }
+        } else {
+            tabs
+        }
+        #else
+        tabs
+        #endif
+    }
+
+    private var accessory: Bool {
+        #if os(iOS)
+        if #available(iOS 26.1, *) { return true }
+        #endif
+        return false
+    }
+
     private func docked(_ content: some View) -> some View {
         content
             .safeAreaInset(edge: .top, spacing: 0) { banner }
-            .safeAreaInset(edge: .bottom, spacing: 0) { MiniPlayer { nowPlaying = true } }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if !accessory { MiniPlayer(floating: true) { nowPlaying = true } }
+            }
     }
 
     /// Back to the record screen from anywhere while its input is open.
@@ -69,14 +94,21 @@ private struct RootView: View {
                 tab = .records
                 records = [.album(album), .record(album)]
             } label: {
-                Label(bannerText, systemImage: recorder.waiting ? "hourglass" : "record.circle")
-                    .font(.subheadline.bold())
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 6)
-                    .background(.red)
-                    .foregroundStyle(.white)
+                HStack(spacing: 8) {
+                    if recorder.waiting {
+                        Image(systemName: "hourglass")
+                    } else {
+                        Circle().fill(.tint).frame(width: 8, height: 8)
+                    }
+                    Text(bannerText)
+                }
+                .font(.subheadline.bold())
+                .padding(.horizontal, 14)
+                .frame(height: 32)
+                .glass(in: Capsule())
             }
             .buttonStyle(.plain)
+            .padding(.bottom, 8)
         }
     }
 

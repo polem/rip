@@ -11,6 +11,10 @@ struct Song: Identifiable, Equatable, Sendable {
     let number: Int
     let duration: Double
     let artwork: Data?
+    let bpm: Double?
+    let key: String
+    /// On the record, like "A1".
+    let position: String
     var id: URL { url }
 
     static func == (a: Song, b: Song) -> Bool { a.url == b.url }
@@ -23,6 +27,7 @@ struct MusicAlbum: Identifiable, Sendable {
     let songs: [Song]
     let artwork: Data?
     let cover: Image?
+    let added: Date
     var id: String { "\(artist)\n\(title)" }
 }
 
@@ -39,7 +44,7 @@ struct MusicAlbum: Identifiable, Sendable {
             (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
                 .filter { ["flac", "m4a"].contains($0.pathExtension.lowercased()) }
         }
-        var tagged: [(song: Song, albumArtist: String, year: String)] = []
+        var tagged: [(song: Song, albumArtist: String, year: String, added: Date)] = []
         for file in files {
             if let read = try? await read(file) { tagged.append(read) }
         }
@@ -49,13 +54,13 @@ struct MusicAlbum: Identifiable, Sendable {
                 let songs = group.map(\.song).sorted { ($0.disc, $0.number, $0.url.lastPathComponent) < ($1.disc, $1.number, $1.url.lastPathComponent) }
                 let artwork = songs.lazy.compactMap(\.artwork).first
                 return MusicAlbum(title: songs[0].album, artist: group[0].albumArtist, year: group[0].year, songs: songs,
-                                  artwork: artwork, cover: artwork.flatMap(Image.init(data:)))
+                                  artwork: artwork, cover: artwork.flatMap(Image.init(data:)), added: group.map(\.added).max() ?? .distantPast)
             }
             .sorted { ($0.artist.lowercased(), $0.title.lowercased()) < ($1.artist.lowercased(), $1.title.lowercased()) }
     }
 
     /// FLAC's Vorbis comments, else the M4A's iTunes atoms.
-    private nonisolated static func read(_ file: URL) async throws -> (song: Song, albumArtist: String, year: String) {
+    private nonisolated static func read(_ file: URL) async throws -> (song: Song, albumArtist: String, year: String, added: Date) {
         let (metadata, duration) = try await AVURLAsset(url: file).load(.metadata, .duration)
         func item(_ vorbis: String, _ itunes: AVMetadataIdentifier) -> AVMetadataItem? {
             metadata.first { $0.identifier == AVMetadataIdentifier(rawValue: "vorb/\(vorbis)") || $0.identifier == itunes }
@@ -78,8 +83,12 @@ struct MusicAlbum: Identifiable, Sendable {
                         artist: artist, album: await text("ALBUM", .iTunesMetadataAlbum),
                         disc: await number("DISCNUMBER", .iTunesMetadataDiscNumber),
                         number: await number("TRACKNUMBER", .iTunesMetadataTrackNumber),
-                        duration: duration.seconds, artwork: artwork)
-        return (song, albumArtist.isEmpty ? artist : albumArtist, await text("DATE", .iTunesMetadataReleaseDate))
+                        duration: duration.seconds, artwork: artwork,
+                        bpm: Double(await text("BPM", .iTunesMetadataBeatsPerMin)),
+                        key: await text("INITIALKEY", AVMetadataIdentifier(rawValue: "itlk/com.apple.iTunes.initialkey")),
+                        position: await text("VINYLTRACK", AVMetadataIdentifier(rawValue: "itlk/com.apple.iTunes.VINYLTRACK")))
+        let added = (try? file.resourceValues(forKeys: [.creationDateKey]).creationDate) ?? .distantPast
+        return (song, albumArtist.isEmpty ? artist : albumArtist, await text("DATE", .iTunesMetadataReleaseDate), added)
     }
 }
 

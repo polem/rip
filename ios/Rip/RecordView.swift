@@ -31,17 +31,25 @@ struct RecordView: View {
                 Label("Set input \(letter) to Phono in the interface's settings", systemImage: "info.circle")
             }
             Section {
-                meter("L", recorder.status?.leftDb ?? -90)
-                meter("R", recorder.status?.rightDb ?? -90)
-                advice
+                if let status = recorder.status, !status.armed {
+                    HStack(alignment: .firstTextBaseline) {
+                        Text(duration(frames: status.frames, rate: status.rate))
+                            .font(.system(size: 44, weight: .bold))
+                            .monospacedDigit()
+                        Spacer()
+                        Text("\((Double(status.rate) / 1000).formatted()) kHz · 24-bit").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    if !recorder.peaks.isEmpty { waveform(status.tracks) }
+                }
+                VStack(alignment: .leading, spacing: 8) {
+                    meter("L", recorder.status?.leftDb ?? -90)
+                    meter("R", recorder.status?.rightDb ?? -90)
+                    advice
+                }
             } footer: {
-                Text("Music should peak around −12 dB, in the marked zone.")
+                Text("Music should peak around −12 dB, in the marked zone. Listen plays the input on the current output while recording: wired or USB headphones hear it without delay.")
             }
-            Section {
-                Toggle("Listen", isOn: $library.listen)
-            } footer: {
-                Text("Plays the input on the current output while recording: wired or USB headphones hear it without delay.")
-            }
+            .listRowSeparator(.hidden)
             Section {
                 Toggle("Auto-start", isOn: $library.autoStart).disabled(fixed)
             } footer: {
@@ -58,8 +66,6 @@ struct RecordView: View {
                     Label("Waiting for the record…", systemImage: "hourglass")
                 }
             } else if let status = recorder.status {
-                LabeledContent("Time", value: duration(frames: status.frames, rate: status.rate))
-                LabeledContent("Rate", value: "\(status.rate) Hz · 24-bit")
                 if library.sampleRate != 0, status.rate != UInt32(library.sampleRate) {
                     Label("Recording at \(status.rate) Hz: the input or the audio route has no \(library.sampleRate) Hz", systemImage: "info.circle")
                 }
@@ -73,25 +79,29 @@ struct RecordView: View {
                 }
                 if !recorder.peaks.isEmpty {
                     Section {
-                        waveform(status.tracks)
                         ForEach(status.tracks.indices, id: \.self) { trackRow(status, $0) }
+                            .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+                    } header: {
+                        Text("Tracks").font(.title3.bold()).foregroundStyle(Color.primary).textCase(nil)
                     } footer: {
                         Text("Cuts and names may still change until the side is stopped.")
                     }
                 }
             }
-            let stops = recorder.recording && !recorder.listening && !recorder.waiting
-            Button(stops ? "Stop" : recorder.waiting && !recorder.listening ? "Record now" : "Record", systemImage: stops ? "stop.fill" : "record.circle") {
-                if stops {
-                    recorder.stop()
-                } else if recorder.recording {
-                    recorder.begin()
-                } else {
-                    recorder.start()
+        }
+        .safeAreaInset(edge: .bottom) { dock }
+        .toolbar {
+            if recorder.recording {
+                ToolbarItem(placement: .principal) {
+                    HStack(spacing: 8) {
+                        Circle().fill(.tint).frame(width: 8, height: 8)
+                        Text(stops ? "Recording side \(sideName(index: recorder.side))" : "Waiting for the record…").font(.subheadline.bold())
+                    }
+                    .padding(.horizontal, 14)
+                    .frame(height: 32)
+                    .glass(in: Capsule())
                 }
             }
-            .tint(.red)
-            .disabled(recorder.busy || (readingLabel && !recorder.recording))
         }
         .navigationTitle("Record a side")
         .onAppear { recorder.show(id) }
@@ -99,6 +109,45 @@ struct RecordView: View {
         .onChange(of: library.listen) { recorder.reopen() }
         .onChange(of: library.autoStart) { recorder.reopen() }
         .onChange(of: recorder.stops) { dismiss() }
+    }
+
+    private var stops: Bool { recorder.recording && !recorder.listening && !recorder.waiting }
+
+    /// Listening and the record button, floating over the form.
+    private var dock: some View {
+        @Bindable var library = library
+        let disabled = recorder.busy || (readingLabel && !recorder.recording)
+        return HStack {
+            Toggle(isOn: $library.listen) { Label("Listen", systemImage: "headphones") }
+                .font(.subheadline.weight(.semibold))
+                .fixedSize()
+            Spacer()
+            Button {
+                if stops {
+                    recorder.stop()
+                } else if recorder.recording {
+                    recorder.begin()
+                } else {
+                    recorder.start()
+                }
+            } label: {
+                Label(stops ? "Stop" : recorder.waiting && !recorder.listening ? "Record now" : "Record", systemImage: stops ? "stop.fill" : "record.circle")
+                    .font(.callout.bold())
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 24)
+                    .frame(height: 56)
+                    .background(.tint, in: Capsule())
+                    .shadow(color: .accentColor.opacity(0.25), radius: 6, y: 4)
+            }
+            .buttonStyle(.plain)
+            .disabled(disabled)
+            .opacity(disabled ? 0.5 : 1)
+        }
+        .padding(.leading, 24)
+        .padding(.trailing, 8)
+        .frame(height: 72)
+        .glass(in: Capsule())
+        .padding(.horizontal, 20)
     }
 
     private var checklist: some View {
@@ -137,7 +186,8 @@ struct RecordView: View {
 
     /// From −60 to 0 dB, the target zone from −18 to −6 marked.
     private func meter(_ name: String, _ db: Float) -> some View {
-        LabeledContent(name) {
+        HStack(spacing: 8) {
+            Text(name).font(.caption.bold()).foregroundStyle(.secondary).frame(width: 12, alignment: .leading)
             GeometryReader { geometry in
                 let x = { (db: Float) in geometry.size.width * CGFloat(max(0, min(1, (db + 60) / 60))) }
                 ZStack(alignment: .leading) {
@@ -146,8 +196,9 @@ struct RecordView: View {
                     Capsule().fill(db > -3 ? .red : db > -6 ? .yellow : .green).frame(width: x(db))
                 }
             }
-            .frame(height: 10)
-            Text(db <= -90 ? "−∞" : String(format: "%.0f", db)).monospacedDigit().frame(width: 36, alignment: .trailing)
+            .frame(height: 6)
+            Text(db <= -90 ? "−∞" : String(format: "%.0f", db)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                .frame(width: 28, alignment: .trailing)
         }
     }
 
@@ -159,21 +210,28 @@ struct RecordView: View {
                 let height = max(CGFloat(peak) * size.height, 1)
                 heard.addRect(CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height))
             }
-            context.fill(heard, with: .color(.accentColor))
+            context.fill(heard, with: .color(.primary.opacity(0.7)))
             for track in tracks.dropFirst() where track.start < recorder.drawn {
                 let x = size.width * CGFloat(track.start) / CGFloat(recorder.drawn)
-                context.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.orange))
+                context.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.accentColor))
             }
         }
-        .frame(height: 80)
+        .frame(height: 64)
     }
 
     private func trackRow(_ status: Status, _ index: Int) -> some View {
         let track = status.tracks[index]
-        let analysed = [track.bpm.map { String(format: "%.0f BPM", $0) }, track.key].compactMap { $0 }
         let playing = index == status.tracks.count - 1 && status.recording
-        return LabeledContent(track.title.isEmpty ? "Track \(index + 1)" : track.title) {
-            Text(playing ? "Playing…" : analysed.joined(separator: " · "))
+        let length = duration(frames: track.end > track.start ? track.end - track.start : 0, rate: status.rate)
+        return SongRow(title: track.title.isEmpty ? "Track \(index + 1)" : track.title,
+                       subtitle: "\(sideName(index: recorder.side))\(index + 1) · \(length)") {
+            AsyncImage(url: library.album(id).flatMap(library.cover)) { $0.resizable().scaledToFill() } placeholder: { Cover(image: nil) }
+        } trailing: {
+            if playing {
+                Text("Recording").font(.footnote.weight(.semibold)).foregroundStyle(.tint)
+            } else {
+                Tempo(bpm: track.bpm, key: track.key)
+            }
         }
     }
 }

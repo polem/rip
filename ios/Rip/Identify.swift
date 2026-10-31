@@ -330,7 +330,7 @@ struct CandidatesSection: View {
                 Color.secondary.opacity(0.2)
             }
             .frame(width: 56, height: 56)
-            .clipShape(.rect(cornerRadius: 4))
+            .clipShape(.rect(cornerRadius: 10))
             VStack(alignment: .leading) {
                 Text("\(candidate.artist) – \(candidate.title)").font(.headline)
                 Group {

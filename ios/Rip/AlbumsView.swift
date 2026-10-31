@@ -10,10 +10,9 @@ struct AlbumsView: View {
             List {
                 ForEach(library.albums, id: \.id) { album in
                     NavigationLink(value: Route.album(album.id)) {
-                        VStack(alignment: .leading) {
-                            Text(album.title.isEmpty ? "Untitled" : album.title).font(.headline)
-                            Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.secondary)
-                        }
+                        SongRow(title: album.title.isEmpty ? "Untitled" : album.title, subtitle: album.artist.isEmpty ? "Unknown artist" : album.artist) {
+                            AsyncImage(url: library.cover(album)) { $0.resizable().scaledToFill() } placeholder: { Cover(image: nil) }
+                        } trailing: {}
                     }
                     .deleteDisabled(recorder.album == album.id)
                 }
