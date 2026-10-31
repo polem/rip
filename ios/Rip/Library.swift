@@ -198,7 +198,7 @@ import Observation
     }
 
     /// The releases of the collection no record was named after.
-    var unripped: [Candidate] { discogsConnected ? notRipped(collection: collection, albums: albums) : [] }
+    var unripped: [Candidate] { discogsConnected ? notRipped(collection: collection, ripped: albums.compactMap(\.discogsId)) : [] }
 
     func inCollection(_ album: Album) -> Bool { collection.contains { $0.id == album.discogsId } }
 

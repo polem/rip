@@ -1,4 +1,4 @@
-use rip_core::{Album, Candidate, Source, not_ripped};
+use rip_core::{Candidate, Source, not_ripped};
 
 fn release(id: &str) -> Candidate {
     Candidate {
@@ -20,22 +20,12 @@ fn release(id: &str) -> Candidate {
 }
 
 #[test]
-fn the_releases_not_ripped_are_those_no_album_was_named_after() {
+fn the_releases_not_ripped_are_those_no_album_is_named_after() {
     let collection = [release("1"), release("2"), release("3")];
-    let albums = [
-        Album {
-            id: "a".to_string(),
-            discogs_id: Some("2".to_string()),
-            ..Album::default()
-        },
-        Album {
-            id: "b".to_string(),
-            ..Album::default()
-        },
-    ];
+    let ripped = ["2".to_string(), "4".to_string()];
 
     assert_eq!(
-        not_ripped(&collection, &albums),
+        not_ripped(&collection, &ripped),
         [release("1"), release("3")]
     );
 }

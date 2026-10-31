@@ -6,9 +6,10 @@ struct CollectionView: View {
     @Binding var path: [Route]
     @State private var query = ""
     @State private var ripping: String?
+    @State private var unripped: [Candidate] = []
 
     var body: some View {
-        let releases = library.unripped.filter {
+        let releases = unripped.filter {
             query.isEmpty || $0.artist.localizedStandardContains(query) || $0.title.localizedStandardContains(query)
         }
         List(releases, id: \.id) { release in
@@ -25,6 +26,7 @@ struct CollectionView: View {
             .disabled(ripping != nil)
         }
         .navigationTitle("Not ripped")
+        .onChange(of: [library.collection.map(\.id), library.albums.compactMap(\.discogsId)], initial: true) { unripped = library.unripped }
         .searchable(text: $query)
         .refreshable { await library.refreshCollection() }
         .toolbar {
@@ -48,7 +50,9 @@ struct CollectionStatus: View {
     @State private var adding = false
 
     var body: some View {
-        if library.inCollection(album) {
+        if library.refreshingCollection && !library.inCollection(album) {
+            Label("Checking your Discogs collection…", systemImage: "hourglass").foregroundStyle(.secondary)
+        } else if library.inCollection(album) {
             Label("In your Discogs collection", systemImage: "checkmark.circle").foregroundStyle(.secondary)
         } else {
             Button(adding ? "Adding…" : "Add to Discogs collection", systemImage: "plus.circle") {

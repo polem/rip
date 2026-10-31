@@ -41,7 +41,8 @@ fun CollectionScreen(library: Library, open: (String) -> Unit) = Page("Not rippe
         OutlinedButton({ scope.launch { library.refreshCollection() } }, enabled = !library.refreshingCollection) { Text("Refresh") }
     }
     if (library.refreshingCollection || ripping != null) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
-    val releases = library.unripped.filter { query.isBlank() || it.artist.contains(query, true) || it.title.contains(query, true) }
+    val unripped = remember(library.collection, library.albums) { library.unripped }
+    val releases = unripped.filter { query.isBlank() || it.artist.contains(query, true) || it.title.contains(query, true) }
     LazyColumn {
         items(releases, key = { it.id }) { release ->
             Row(
@@ -76,7 +77,9 @@ fun CollectionScreen(library: Library, open: (String) -> Unit) = Page("Not rippe
 fun CollectionStatus(library: Library, album: Album) {
     val scope = rememberCoroutineScope()
     var adding by remember { mutableStateOf(false) }
-    if (library.inCollection(album)) {
+    if (library.refreshingCollection && !library.inCollection(album)) {
+        Text("Checking your Discogs collection…", color = MaterialTheme.colorScheme.onSurfaceVariant)
+    } else if (library.inCollection(album)) {
         Text("✓ In your Discogs collection", color = MaterialTheme.colorScheme.onSurfaceVariant)
     } else {
         OutlinedButton({

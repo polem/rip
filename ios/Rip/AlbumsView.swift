@@ -6,11 +6,12 @@ struct AlbumsView: View {
     @Binding var path: [Route]
 
     var body: some View {
+        let unripped = library.unripped
         NavigationStack(path: $path) {
             List {
-                if !library.unripped.isEmpty {
+                if !unripped.isEmpty {
                     NavigationLink(value: Route.collection) {
-                        LabeledContent("In your collection, not ripped", value: "\(library.unripped.count)")
+                        LabeledContent("In your collection, not ripped", value: "\(unripped.count)")
                     }
                 }
                 ForEach(library.albums, id: \.id) { album in
@@ -44,7 +45,7 @@ struct AlbumsView: View {
                 }
             }
             .overlay {
-                if library.albums.isEmpty && library.unripped.isEmpty { ContentUnavailableView("No records yet", systemImage: "opticaldisc") }
+                if library.albums.isEmpty && unripped.isEmpty { ContentUnavailableView("No records yet", systemImage: "opticaldisc") }
             }
         }
     }

@@ -113,7 +113,7 @@ class Library(private val context: Context) {
     }
 
     /** The releases of the collection no record was named after. */
-    val unripped get() = if (discogsConnected) notRipped(collection, albums) else emptyList()
+    val unripped get() = if (discogsConnected) notRipped(collection, albums.mapNotNull { it.discogsId }) else emptyList()
 
     fun inCollection(album: Album) = collection.any { it.id == album.discogsId }
 

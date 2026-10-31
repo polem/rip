@@ -233,10 +233,10 @@ impl Store for Files {
 
     fn save_collection(&self, collection: &[Candidate]) -> Result<()> {
         fs::create_dir_all(&self.library)?;
-        Ok(fs::write(
-            self.library.join(COLLECTION),
-            serde_json::to_vec(collection)?,
-        )?)
+        // Renamed over the old one: a crash never leaves half a collection.
+        let temporary = self.library.join(COLLECTION).with_extension("json.new");
+        fs::write(&temporary, serde_json::to_vec(collection)?)?;
+        Ok(fs::rename(temporary, self.library.join(COLLECTION))?)
     }
 }
 

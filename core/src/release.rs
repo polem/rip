@@ -2,7 +2,9 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::album::{Album, Field};
+use std::collections::HashSet;
+
+use crate::album::Field;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Source {
@@ -99,10 +101,12 @@ pub struct ReleaseTrack {
     pub producer: String,
 }
 
-/// The releases of the user's collection no album was named after, in the collection's order.
-pub fn not_ripped(collection: &[Candidate], albums: &[Album]) -> Vec<Candidate> {
+/// The releases of the user's collection whose id is not among the albums' Discogs releases, `ripped`, in the
+/// collection's order.
+pub fn not_ripped(collection: &[Candidate], ripped: &[String]) -> Vec<Candidate> {
+    let ripped: HashSet<&String> = ripped.iter().collect();
     (collection.iter())
-        .filter(|c| !albums.iter().any(|a| a.discogs_id.as_ref() == Some(&c.id)))
+        .filter(|c| !ripped.contains(&c.id))
         .cloned()
         .collect()
 }

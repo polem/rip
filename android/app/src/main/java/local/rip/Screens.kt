@@ -198,10 +198,11 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, collection: () 
         Button({ library.create()?.let { open(it.id) } }) { Text("New record") }
         OutlinedButton(settings) { Text("Settings") }
     }
+    val unripped = library.unripped
     LazyColumn {
-        if (library.unripped.isNotEmpty()) {
+        if (unripped.isNotEmpty()) {
             item {
-                Text("In your collection, not ripped · ${library.unripped.size}", Modifier.fillMaxWidth().clickable(onClick = collection).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
+                Text("In your collection, not ripped · ${unripped.size}", Modifier.fillMaxWidth().clickable(onClick = collection).padding(vertical = 12.dp), style = MaterialTheme.typography.titleMedium)
                 HorizontalDivider()
             }
         }

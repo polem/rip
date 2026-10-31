@@ -844,10 +844,10 @@ pub fn default_pair(name: String) -> u16 {
 }
 
 /// A, B, C… for side `index`.
-/// The releases of the user's collection no album was named after.
+/// The releases of the user's collection whose id is not among `ripped`, the albums' Discogs releases.
 #[uniffi::export]
-pub fn not_ripped(collection: Vec<Candidate>, albums: Vec<Album>) -> Vec<Candidate> {
-    rip_core::not_ripped(&collection, &albums)
+pub fn not_ripped(collection: Vec<Candidate>, ripped: Vec<String>) -> Vec<Candidate> {
+    rip_core::not_ripped(&collection, &ripped)
 }
 
 #[uniffi::export]
