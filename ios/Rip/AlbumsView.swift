@@ -2,24 +2,30 @@ import SwiftUI
 
 struct AlbumsView: View {
     @Environment(Library.self) private var library
-    @State private var path: [String] = []
+    @Environment(Recorder.self) private var recorder
+    @Binding var path: [Route]
 
     var body: some View {
-        @Bindable var library = library
         NavigationStack(path: $path) {
             List {
                 ForEach(library.albums, id: \.id) { album in
-                    NavigationLink(value: album.id) {
+                    NavigationLink(value: Route.album(album.id)) {
                         VStack(alignment: .leading) {
                             Text(album.title.isEmpty ? "Untitled" : album.title).font(.headline)
                             Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.secondary)
                         }
                     }
+                    .deleteDisabled(recorder.album == album.id)
                 }
                 .onDelete { offsets in offsets.map { library.albums[$0] }.forEach(library.delete) }
             }
             .navigationTitle("Records")
-            .navigationDestination(for: String.self) { AlbumView(id: $0) }
+            .navigationDestination(for: Route.self) { route in
+                switch route {
+                case .album(let id): AlbumView(id: id)
+                case .record(let id): RecordView(id: id)
+                }
+            }
             .toolbar {
                 NavigationLink {
                     SettingsView()
@@ -27,17 +33,12 @@ struct AlbumsView: View {
                     Label("Settings", systemImage: "gear")
                 }
                 Button("New record", systemImage: "plus") {
-                    if let album = library.create() { path.append(album.id) }
+                    if let album = library.create() { path.append(.album(album.id)) }
                 }
             }
             .overlay {
                 if library.albums.isEmpty { ContentUnavailableView("No records yet", systemImage: "opticaldisc") }
             }
         }
-        .alert("Error", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
-        } message: {
-            Text(library.error ?? "")
-        }
-        .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {}
     }
 }

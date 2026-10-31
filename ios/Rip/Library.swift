@@ -108,6 +108,11 @@ import Observation
         ripper.setAutoStart(on: autoStart)
     }
 
+    /// Where exported tracks are found: the exports folder, and the app's own when another was chosen.
+    var musicFolders: [URL] {
+        exports == Folder.exports.standard ? [exports] : [exports, Folder.exports.standard]
+    }
+
     func isChosen(_ folder: Folder) -> Bool { UserDefaults.standard.data(forKey: folder.rawValue) != nil }
 
     /// Keeps `folder` in `url`, the app's own when `nil`: albums recorded before stay where they were.

@@ -180,9 +180,11 @@ struct LabelPhoto: View {
     var body: some View {
         if !skipped, let album = library.album(id), !album.photos.contains(where: { $0.kind == .label(side: side) }),
            (try? library.ripper.nextSideListed(album: id)) == false {
+            // Read here: the picker's label is built off the main actor.
+            let pick = reading ? "Reading…" : "Pick a photo"
             Section {
                 PhotosPicker(selection: $picked, matching: .images) {
-                    Label(reading ? "Reading…" : "Pick a photo", systemImage: "photo")
+                    Label(pick, systemImage: "photo")
                 }
                 .onChange(of: picked) {
                     if let item = picked { add { try await item.loadTransferable(type: Data.self) } }

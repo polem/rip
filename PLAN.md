@@ -80,6 +80,17 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.
 - **Player** in the app: before/after comparison, playback around each cut.
+- **Recording across the app**: a side records or waits for the record whatever screen is shown, a red banner
+  leading back to it; only Stop ends it, leaving closes an input opened only to listen. On iOS the session is
+  `.playAndRecord`, `.measurement`, with A2DP and mixed with others while the input is open: music plays on AirPods
+  as the interface records (the AirPods' microphone is never the input, the interface is asserted again on route
+  changes), at the rate the route allows. Interruptions and route changes are noted in the take's log; the capture
+  resumes once the session is active again.
+- **Music player**: the exported files, read from their tags wherever they were exported (AVFoundation; MediaStore
+  or the chosen tree with `MediaMetadataRetriever`), in a Library tab beside Records: albums, search, Now Playing,
+  a mini player on every screen. `AVQueuePlayer` with the lock screen's and AirPods' controls; Media3 ExoPlayer in a
+  `MediaSessionService` on Android. While recording, iOS' mixable session keeps Rip off the lock screen's Now
+  Playing.
 - **Analysis**: BPM and key, from dj's `core/library`; tags `BPM`, `INITIALKEY` (`Am`).
 - **Speed** is reported, never corrected: tuning offset from A440 and tempi across the record, Discogs durations
   when known; warning above 0.5 % and for 33/45 (×1.35), per side with a confidence. Not genre-specific.

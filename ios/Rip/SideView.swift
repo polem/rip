@@ -3,6 +3,7 @@ import SwiftUI
 /// A side's cut editor above its tracks, side by side when the screen is wider than tall.
 struct SideView: View {
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     let id: String
     let index: Int
     @State private var count = 0
@@ -149,6 +150,7 @@ struct SideView: View {
 
     private func play(_ side: Side, from frame: UInt64, until: UInt64? = nil) {
         playUntil = until
+        player.pause()
         library.run {
             try AudioSession.preparePlayback(rate: side.rate)
             try library.ripper.play(album: id, side: UInt32(index), from: frame, processed: processed)

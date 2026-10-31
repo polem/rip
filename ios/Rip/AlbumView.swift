@@ -3,8 +3,8 @@ import SwiftUI
 
 struct AlbumView: View {
     @Environment(Library.self) private var library
+    @Environment(Recorder.self) private var recorder
     let id: String
-    @State private var recording = false
     @State private var exporting = false
     @State private var exported: [Exported]?
     @State private var progress: ExportProgress?
@@ -64,13 +64,18 @@ struct AlbumView: View {
                             }
                         }
                     }
+                    .deleteDisabled(recorder.album == id)
                 }
                 .onDelete { offsets in
                     for index in offsets.sorted(by: >) {
                         library.change { try $0.deleteSide(album: id, side: UInt32(index)) }
                     }
                 }
-                Button("Record side \(sideName(index: UInt32(album.sides.count)))", systemImage: "record.circle") { recording = true }
+                // One side at a time: another record's recording is reached from here too.
+                let other = recorder.album.flatMap { $0 == id ? nil : $0 }
+                NavigationLink(value: Route.record(other ?? id)) {
+                    Label(other == nil ? "Record side \(sideName(index: UInt32(album.sides.count)))" : "Go to the recording", systemImage: "record.circle")
+                }
             }
             Section("Sound") {
                 SoundControls(sound: album.sound) { sound in
@@ -80,7 +85,7 @@ struct AlbumView: View {
             Section {
                 HStack {
                     Button(analysing ? "Analysing…" : "Analyse", systemImage: "metronome") { analyse() }
-                        .disabled(analysing || album.sides.isEmpty)
+                        .disabled(analysing || album.sides.isEmpty || recorder.album == id)
                     if analysing {
                         Spacer()
                         ProgressView()
@@ -98,7 +103,7 @@ struct AlbumView: View {
                 }
                 .pickerStyle(.segmented)
                 Button(exporting ? "Exporting…" : "Export \(album.format == .flac ? "FLAC" : "ALAC")", systemImage: "square.and.arrow.down") { export() }
-                    .disabled(exporting || album.sides.isEmpty)
+                    .disabled(exporting || album.sides.isEmpty || recorder.album == id)
                 if exporting, let progress {
                     let names = album.sides.enumerated().flatMap { s, side in
                         side.tracks.enumerated().map { t, track in "\(sideName(index: UInt32(s)))\(t + 1) \(track.title)" }
@@ -122,7 +127,6 @@ struct AlbumView: View {
             }
         }
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
-        .sheet(isPresented: $recording) { RecordView(id: id) }
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {

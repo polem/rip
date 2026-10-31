@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 
 struct SettingsView: View {
     @Environment(Library.self) private var library
+    @Environment(Recorder.self) private var recorder
     @Environment(\.webAuthenticationSession) private var session
     @State private var connecting = false
     @State private var acoustidKey = ""
@@ -95,6 +96,8 @@ struct SettingsView: View {
         }
         // Each button its own target: in a form row, a tap would trigger them all.
         .buttonStyle(.borderless)
+        // Choosing one makes another ripper, which would leave the recording's behind.
+        .disabled(recorder.recording)
     }
 
     private func saveAcoustidKey() {
