@@ -117,6 +117,7 @@ fn country(country: &str, texts: &[String]) -> bool {
 
 fn has_country(texts: &[String], name: &str) -> bool {
     match name.len() {
+        0 => false,
         ..=3 => (texts.iter()).any(|t| t.split(|c: char| !c.is_alphanumeric()).any(|w| w == name)),
         _ => has_words(texts, name),
     }
