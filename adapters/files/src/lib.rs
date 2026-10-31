@@ -209,6 +209,13 @@ impl Store for Files {
         Ok(fs::write(folder.join(file), jpeg)?)
     }
 
+    fn remove_image(&self, album: &str, file: &str) -> Result<()> {
+        match fs::remove_file(self.folder(album)?.join(file)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()> {
         let path = self.folder(album)?.join(file).with_extension("log.json");
         Ok(fs::write(path, serde_json::to_vec_pretty(log)?)?)

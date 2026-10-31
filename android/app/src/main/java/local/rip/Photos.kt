@@ -5,7 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.ImageDecoder
 import android.net.Uri
-import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -13,10 +13,12 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -49,11 +51,33 @@ fun PhotoStrip(library: Library, album: Album) {
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         album.photos.forEachIndexed { index, photo ->
             var open by remember { mutableStateOf(false) }
+            var options by remember { mutableStateOf(false) }
+            var deleting by remember { mutableStateOf(false) }
             Box {
-                Column(Modifier.clickable { open = true }) {
+                Column(Modifier.combinedClickable(onLongClick = { options = true }) { open = true }) {
                     val file = photo.file?.let { library.file(album, it) }
                     Picture(file, Modifier.size(64.dp)) { file?.let { BitmapFactory.decodeFile(it.path) } }
                     Text(photo.kind.name, style = MaterialTheme.typography.bodySmall)
+                }
+                DropdownMenu(options, { options = false }) {
+                    DropdownMenuItem({ Text("Delete photo", color = MaterialTheme.colorScheme.error) }, {
+                        options = false
+                        deleting = true
+                    })
+                }
+                if (deleting) {
+                    AlertDialog(
+                        onDismissRequest = { deleting = false },
+                        confirmButton = {
+                            TextButton({
+                                deleting = false
+                                library.change { it.deletePhoto(album.id, index.toUInt()) }
+                            }) { Text("Delete") }
+                        },
+                        dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
+                        title = { Text("Delete this photo?") },
+                        text = { Text("The photo is removed from the album.") },
+                    )
                 }
                 DropdownMenu(open, { open = false }) {
                     kinds.forEach { kind ->

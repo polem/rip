@@ -114,6 +114,10 @@ impl Store for Memory {
         Ok(Box::new(Kept(&self.exported)))
     }
 
+    fn remove_image(&self, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
         unreachable!()
     }

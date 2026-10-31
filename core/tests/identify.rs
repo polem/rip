@@ -96,6 +96,10 @@ impl Store for Memory {
         unreachable!()
     }
 
+    fn remove_image(&self, _: &str, _: &str) -> Result<()> {
+        Ok(())
+    }
+
     fn save_image(&self, _: &str, _: &str, _: &[u8]) -> Result<()> {
         Ok(())
     }
@@ -526,6 +530,31 @@ fn the_sleeve_s_front_is_the_cover_until_a_catalogue_s_replaces_it_for_good() {
     assert_eq!(from_photo.as_deref(), Some("front-0.jpg"));
     assert_eq!(from_catalogue.as_deref(), Some("cover.jpg"));
     assert_eq!(after_photo.as_deref(), Some("cover.jpg"));
+}
+
+#[test]
+fn deleting_a_front_photo_drops_its_cover_and_frees_no_file_name_a_photo_left_holds() {
+    let front = Photo {
+        kind: PhotoKind::Front,
+        ..photo(&[("Artist", 0.1)])
+    };
+    let back = Photo {
+        kind: PhotoKind::Back,
+        ..photo(&[("Songs", 0.1)])
+    };
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+    ripper.add_photo("1", front, &[0xFF, 0xD8]).unwrap();
+    ripper.add_photo("1", back, &[0xFF, 0xD8]).unwrap();
+    ripper.photo_cover("1", 0, &[0xFF, 0xD8]).unwrap();
+
+    let deleted = ripper.delete_photo("1", 0).unwrap();
+    let added = ripper
+        .add_photo("1", Photo::default(), &[0xFF, 0xD8])
+        .unwrap();
+
+    assert_eq!(deleted.cover, None);
+    assert_eq!(deleted.photos[0].file.as_deref(), Some("photo-2.jpg"));
+    assert_eq!(added.photos[1].file.as_deref(), Some("photo-1.jpg"));
 }
 
 #[test]

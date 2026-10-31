@@ -414,7 +414,10 @@ impl Ripper {
     pub fn add_photo(&self, album: &str, mut photo: Photo, jpeg: &[u8]) -> Result<Album> {
         let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
-        let file = format!("photo-{}.jpg", album.photos.len() + 1);
+        let file = (1..)
+            .map(|n| format!("photo-{n}.jpg"))
+            .find(|f| album.photos.iter().all(|p| p.file.as_ref() != Some(f)))
+            .unwrap();
         self.store.save_image(&album.id, &file, jpeg)?;
         photo.file = Some(file);
         album.photos.push(photo);
@@ -429,6 +432,23 @@ impl Ripper {
         album.photos.get_mut(index).context("no such photo")?.kind = kind;
         let reading = photo::read(&album.photos);
         self.read_into(album, reading)
+    }
+
+    /// Drops photo `index` with its JPEG, and fills the album anew from the photos left. A front's cover goes with it,
+    /// unless a catalogue's is.
+    pub fn delete_photo(&self, album: &str, index: usize) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
+        let mut album = self.store.album(album)?;
+        ensure!(index < album.photos.len(), "no such photo");
+        let removed = album.photos.remove(index);
+        let cover = (album.cover)
+            .take_if(|c| removed.kind == PhotoKind::Front && c.as_str() != CATALOGUE_COVER);
+        let reading = photo::read(&album.photos);
+        let album = self.read_into(album, reading)?;
+        for file in removed.file.iter().chain(&cover) {
+            self.store.remove_image(&album.id, file)?;
+        }
+        Ok(album)
     }
 
     /// Whether the album's tracklist places tracks on the side recorded next: its label is then not needed.

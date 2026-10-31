@@ -450,6 +450,10 @@ impl Ripper {
         Ok(self.ripper.set_photo_kind(&album, photo as usize, kind)?)
     }
 
+    pub fn delete_photo(&self, album: String, photo: u32) -> Result<Album> {
+        Ok(self.ripper.delete_photo(&album, photo as usize)?)
+    }
+
     pub fn photo_cover(&self, album: String, photo: u32, jpeg: Vec<u8>) -> Result<Album> {
         Ok(self.ripper.photo_cover(&album, photo as usize, &jpeg)?)
     }

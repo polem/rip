@@ -19,6 +19,7 @@ struct PhotoStrip: View {
     @Environment(Library.self) private var library
     let album: Album
     let changed: () -> Void
+    @State private var deleting: Int?
 
     var body: some View {
         let sides = (0..<UInt32(max(album.sides.count, 2))).map { sideName(index: $0) }
@@ -30,6 +31,8 @@ struct PhotoStrip: View {
                         ForEach(kinds, id: \.self) { kind in
                             Button(kind.name) { set(index, kind) }
                         }
+                        Divider()
+                        Button("Delete Photo", systemImage: "trash", role: .destructive) { deleting = index }
                     } label: {
                         VStack {
                             AsyncImage(url: photo.file.map { library.file(album, $0) }) { $0.resizable().scaledToFill() } placeholder: {
@@ -44,6 +47,16 @@ struct PhotoStrip: View {
                 }
             }
         }
+        .confirmationDialog("Delete this photo?", isPresented: Binding(get: { deleting != nil }, set: { if !$0 { deleting = nil } }), titleVisibility: .visible, presenting: deleting) { index in
+            Button("Delete Photo", role: .destructive) { delete(index) }
+        } message: { _ in
+            Text("The photo is removed from the album.")
+        }
+    }
+
+    private func delete(_ index: Int) {
+        library.change { try $0.deletePhoto(album: album.id, photo: UInt32(index)) }
+        if library.album(album.id)?.photos.isEmpty == false { changed() }
     }
 
     private func set(_ index: Int, _ kind: PhotoKind) {

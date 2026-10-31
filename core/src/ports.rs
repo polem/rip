@@ -85,6 +85,8 @@ pub trait Store: Send + Sync {
     ) -> Result<Box<dyn Processed + 'a>>;
     /// Keeps a JPEG, a cover or a photo, as `file` in the album's folder.
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()>;
+    /// Drops the JPEG `file` from the album's folder.
+    fn remove_image(&self, album: &str, file: &str) -> Result<()>;
     /// Keeps what the recording of the take `file` heard and decided each second, beside it.
     fn save_log(&self, album: &str, file: &str, log: &[Second]) -> Result<()>;
 }
