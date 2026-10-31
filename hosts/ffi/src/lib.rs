@@ -180,6 +180,7 @@ pub struct SpeedCheck {
     pub ratio: f64,
     pub confidence: f32,
     pub wrong_rpm: bool,
+    pub lengths: Option<f64>,
 }
 
 #[uniffi::remote(Record)]

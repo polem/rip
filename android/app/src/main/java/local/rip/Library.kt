@@ -355,6 +355,7 @@ fun speedWarning(side: Side, index: Int): String? {
     if (speed.wrongRpm) {
         return if (speed.ratio > 1) "Side $name was likely played at 45 instead of 33" else "Side $name was likely played at 33 instead of 45"
     }
-    val percent = "%.1f".format(kotlin.math.abs(speed.ratio - 1) * 100)
-    return "Side $name plays $percent % ${if (speed.ratio > 1) "fast" else "slow"} — check the pitch control"
+    val lengths = speed.lengths ?: return null
+    val percent = Math.round(kotlin.math.abs(1 / lengths - 1) * 100)
+    return "Side $name lasts $percent % ${if (lengths < 1) "longer" else "shorter"} than the release says: check the speed or the split"
 }

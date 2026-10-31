@@ -5,8 +5,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::album::Side;
 
-/// Off by more than this, a side is worth a warning.
-const WARNING: f64 = 0.005;
+/// Lasting this much longer or shorter than the release says, a side is worth a warning: tuning alone is
+/// too often off by a few per cent for reasons other than the turntable.
+const LENGTH_WARNING: f64 = 0.2;
 /// How close two estimates of the ratio agree: release durations are rounded to the second, and a cut point
 /// may not fall where the release's does.
 const AGREEMENT: f64 = 0.01;
@@ -27,11 +28,14 @@ pub struct SpeedCheck {
     pub confidence: f32,
     /// Played at 33⅓ RPM for 45, or the other way round.
     pub wrong_rpm: bool,
+    /// The release's durations over the measured ones, when it gives any: below 1 when the side lasts longer.
+    #[serde(default)]
+    pub lengths: Option<f64>,
 }
 
 impl SpeedCheck {
     pub fn warns(&self) -> bool {
-        self.wrong_rpm || (self.ratio - 1.0).abs() > WARNING
+        self.wrong_rpm || self.lengths.is_some_and(|l| (1.0 / l - 1.0).abs() > LENGTH_WARNING)
     }
 }
 
@@ -77,6 +81,7 @@ pub fn check(side: &Side) -> Option<SpeedCheck> {
         ratio,
         confidence: 1.0 - doubt,
         wrong_rpm,
+        lengths: durations,
     })
 }
 

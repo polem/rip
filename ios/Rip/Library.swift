@@ -352,6 +352,7 @@ func speedWarning(_ side: Side, index: Int) -> String? {
     if speed.wrongRpm {
         return speed.ratio > 1 ? "Side \(name) was likely played at 45 instead of 33" : "Side \(name) was likely played at 33 instead of 45"
     }
-    let percent = abs(speed.ratio - 1) * 100
-    return "Side \(name) plays \(percent.formatted(.number.precision(.fractionLength(1)))) % \(speed.ratio > 1 ? "fast" : "slow") — check the pitch control"
+    guard let lengths = speed.lengths else { return nil }
+    let percent = Int((abs(1 / lengths - 1) * 100).rounded())
+    return "Side \(name) lasts \(percent) % \(lengths < 1 ? "longer" : "shorter") than the release says: check the speed or the split"
 }

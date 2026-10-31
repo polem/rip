@@ -23,7 +23,7 @@ fn track(start: u64, seconds: u64) -> Track {
 }
 
 #[test]
-fn a_side_whose_tracks_are_all_40_cents_sharp_plays_2_3_percent_fast() {
+fn a_side_40_cents_sharp_plays_2_3_percent_fast_without_a_warning() {
     let side = side(vec![
         Track {
             tuning_cents: Some(40.0),
@@ -44,7 +44,7 @@ fn a_side_whose_tracks_are_all_40_cents_sharp_plays_2_3_percent_fast() {
     let speed = check(&side).unwrap();
 
     assert!((speed.ratio - 1.0234).abs() < 0.0005, "{speed:?}");
-    assert!(speed.warns());
+    assert!(!speed.warns());
     assert!(!speed.wrong_rpm);
 }
 
@@ -88,4 +88,23 @@ fn a_correctly_tuned_side_gives_no_warning() {
 
     assert!(!speed.warns(), "{speed:?}");
     assert!(speed.confidence > 0.8, "{speed:?}");
+}
+
+#[test]
+fn a_side_lasting_a_quarter_longer_than_its_release_is_warned_about() {
+    let side = side(vec![
+        Track {
+            release_seconds: Some(240),
+            ..track(0, 300)
+        },
+        Track {
+            release_seconds: Some(200),
+            ..track(2_400_000, 250)
+        },
+    ]);
+
+    let speed = check(&side).unwrap();
+
+    assert!(!speed.wrong_rpm, "{speed:?}");
+    assert!(speed.warns());
 }
