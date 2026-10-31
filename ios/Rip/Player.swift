@@ -15,6 +15,9 @@ import Observation
     private(set) var index: Int?
     private(set) var playing = false
     private(set) var elapsed: Double = 0
+    var volume: Float = 1 {
+        didSet { player.volume = volume }
+    }
     var shuffle = false {
         didSet { reshuffle() }
     }

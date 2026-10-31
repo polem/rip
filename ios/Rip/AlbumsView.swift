@@ -32,6 +32,7 @@ struct AlbumsView: View {
                 case .album(let id): AlbumView(id: id)
                 case .record(let id): RecordView(id: id)
                 case .collection: CollectionView(path: $path)
+                case .music: EmptyView()
                 }
             }
             .toolbar {

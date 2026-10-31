@@ -108,6 +108,7 @@ struct RecordView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { dock }
+        #if os(iOS)
         .toolbar {
             if recorder.recording {
                 ToolbarItem(placement: .principal) {
@@ -121,6 +122,7 @@ struct RecordView: View {
                 }
             }
         }
+        #endif
         .navigationTitle("Record a side")
         .onAppear { recorder.show(id) }
         .onDisappear { recorder.leave() }
@@ -131,7 +133,7 @@ struct RecordView: View {
 
     private var stops: Bool { recorder.recording && !recorder.listening && !recorder.waiting }
 
-    /// Listening and the record button, floating over the form.
+    /// Listening and the record button, floating over the form; on a Mac, in a bar under it.
     private var dock: some View {
         @Bindable var library = library
         let disabled = recorder.busy || (readingLabel && !recorder.recording)
@@ -161,11 +163,19 @@ struct RecordView: View {
             .disabled(disabled)
             .opacity(disabled ? 0.5 : 1)
         }
+        #if os(macOS)
+        .controlSize(.small)
+        .padding(.horizontal, 20)
+        .frame(height: 64)
+        .background(.bar)
+        .overlay(alignment: .top) { Divider() }
+        #else
         .padding(.leading, 24)
         .padding(.trailing, 8)
         .frame(height: 72)
         .glass(in: Capsule())
         .padding(.horizontal, 20)
+        #endif
     }
 
     private var checklist: some View {

@@ -4,7 +4,12 @@ import SwiftUI
 struct CollectionView: View {
     @Environment(Library.self) private var library
     @Binding var path: [Route]
+    #if os(macOS)
+    /// The sidebar's search.
+    var query = ""
+    #else
     @State private var query = ""
+    #endif
     @State private var ripping: String?
     @State private var unripped: [Candidate] = []
 
@@ -27,7 +32,9 @@ struct CollectionView: View {
         }
         .navigationTitle("Not ripped")
         .onChange(of: [library.collection.map(\.id), library.albums.compactMap(\.discogsId)], initial: true) { unripped = library.unripped }
+        #if os(iOS)
         .searchable(text: $query)
+        #endif
         .refreshable { await library.refreshCollection() }
         .toolbar {
             if library.refreshingCollection { ProgressView() }

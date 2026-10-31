@@ -6,22 +6,44 @@ struct RipApp: App {
     @State private var recorder: Recorder
     @State private var music = Music()
     @State private var player = Player()
+    #if os(macOS)
+    @State private var shell: MacShell
+    #endif
 
     init() {
         let library = Library()
+        let recorder = Recorder(library: library)
         _library = State(initialValue: library)
-        _recorder = State(initialValue: Recorder(library: library))
+        _recorder = State(initialValue: recorder)
+        #if os(macOS)
+        _shell = State(initialValue: MacShell(library: library, recorder: recorder))
+        #endif
     }
 
     var body: some Scene {
-        WindowGroup {
-            RootView()
-                .environment(library)
-                .environment(recorder)
-                .environment(music)
-                .environment(player)
-                .fontDesign(.rounded)
+        #if os(macOS)
+        Window("Rip", id: "main") {
+            environments(MacRootView().environment(shell))
         }
+        .defaultSize(width: 1200, height: 800)
+        .commands { MacCommands(shell: shell, player: player) }
+        Settings {
+            environments(SettingsView().formStyle(.grouped).frame(width: 520, height: 640))
+        }
+        #else
+        WindowGroup {
+            environments(RootView())
+        }
+        #endif
+    }
+
+    private func environments(_ content: some View) -> some View {
+        content
+            .environment(library)
+            .environment(recorder)
+            .environment(music)
+            .environment(player)
+            .fontDesign(.rounded)
     }
 }
 
@@ -29,6 +51,18 @@ enum Route: Hashable {
     case album(String)
     case record(String)
     case collection
+    /// An exported album, by `MusicAlbum.id`.
+    case music(String)
+}
+
+extension View {
+    func libraryAlerts(_ library: Library) -> some View {
+        alert("Error", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
+        } message: {
+            Text(library.error ?? "")
+        }
+        .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {}
+    }
 }
 
 /// Records and the music library in tabs, with the recording's banner above and the player below each.
@@ -45,11 +79,7 @@ private struct RootView: View {
     var body: some View {
         tabs
         .sheet(isPresented: $nowPlaying) { NowPlayingView().presentationDragIndicator(.visible) }
-        .alert("Error", isPresented: Binding(get: { library.error != nil }, set: { if !$0 { library.error = nil } })) {
-        } message: {
-            Text(library.error ?? "")
-        }
-        .alert(library.notice ?? "", isPresented: Binding(get: { library.notice != nil }, set: { if !$0 { library.notice = nil } })) {}
+        .libraryAlerts(library)
     }
 
     /// The player rides the tab bar where the system has an accessory for it.

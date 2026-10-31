@@ -160,12 +160,28 @@ private struct AlbumGrid: View {
     }
 }
 
-private struct AlbumTile: View {
+struct AlbumTile: View {
+    @Environment(Player.self) private var player
     let album: MusicAlbum
+    @State private var hovered = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
             Cover(image: album.cover, radius: 14).aspectRatio(1, contentMode: .fit).shadow(color: .black.opacity(0.06), radius: 7, y: 4)
+                #if os(macOS)
+                .overlay(alignment: .bottomLeading) {
+                    if hovered {
+                        Button("Play \(album.title)", systemImage: "play.fill") { player.play(album.songs) }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.plain)
+                            .foregroundStyle(.white)
+                            .frame(width: 32, height: 32)
+                            .background(.tint, in: Circle())
+                            .padding(10)
+                    }
+                }
+                .onHover { hovered = $0 }
+                #endif
             Text(album.title).font(.subheadline.weight(.semibold)).lineLimit(1).padding(.top, 6)
             Text(album.artist).font(.footnote).foregroundStyle(.secondary).lineLimit(1)
         }
@@ -195,21 +211,31 @@ struct MusicAlbumView: View {
 
     var body: some View {
         List {
+            Group {
+            #if os(macOS)
+            HStack(alignment: .bottom, spacing: 24) {
+                Cover(image: album.cover, radius: 20).frame(width: 220, height: 220).shadow(color: .black.opacity(0.14), radius: 15, y: 12)
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(album.title).font(.largeTitle.bold()).lineLimit(2)
+                    Text(album.artist).font(.title2).foregroundStyle(.tint)
+                    if !album.year.isEmpty { Text(album.year).font(.subheadline).foregroundStyle(.secondary) }
+                    buttons.padding(.top, 12)
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 12)
+            #else
             VStack(spacing: 8) {
                 Cover(image: album.cover, radius: 20).frame(width: 240, height: 240).shadow(color: .black.opacity(0.14), radius: 15, y: 12)
                     .padding(.bottom, 8)
                 Text(album.title).font(.title2.bold()).multilineTextAlignment(.center)
                 Text(album.artist).font(.title3).foregroundStyle(.tint)
                 if !album.year.isEmpty { Text(album.year).font(.subheadline).foregroundStyle(.secondary) }
-                HStack(spacing: 12) {
-                    Button("Play", systemImage: "play.fill") { player.play(album.songs) }
-                    Button("Shuffle", systemImage: "shuffle") { player.play(album.songs, from: Int.random(in: album.songs.indices), shuffled: true) }
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .padding(.top, 8)
+                buttons.padding(.top, 8)
             }
             .frame(maxWidth: .infinity)
+            #endif
+            }
             .listRowSeparator(.hidden)
             .listRowBackground(Color.clear)
             .padding(.bottom, 16)
@@ -240,6 +266,15 @@ struct MusicAlbumView: View {
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif
+    }
+
+    private var buttons: some View {
+        HStack(spacing: 12) {
+            Button("Play", systemImage: "play.fill") { player.play(album.songs) }
+            Button("Shuffle", systemImage: "shuffle") { player.play(album.songs, from: Int.random(in: album.songs.indices), shuffled: true) }
+        }
+        .buttonStyle(.bordered)
+        .controlSize(.large)
     }
 }
 

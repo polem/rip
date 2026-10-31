@@ -31,7 +31,7 @@ struct AlbumView: View {
         let selected = tab ?? (album.sides.isEmpty && !identified(album) ? .details : .sides)
         return Form {
             // A header, not a row: a row would turn the record link into a whole-row disclosure.
-            Section {} header: { header(album) }
+            Section {} header: { header(album, selected) }
             switch selected {
             case .sides: sides(album)
             case .details: details(album)
@@ -44,15 +44,9 @@ struct AlbumView: View {
         .toolbarTitleDisplayMode(.inline)
         // The header shows the title; it stays the navigation title for the back button of the screens pushed from here.
         .toolbar {
-            ToolbarItem(placement: .principal) {
-                Picker("Section", selection: Binding(get: { selected }, set: { tab = $0 })) {
-                    Text("Sides").tag(AlbumTab.sides)
-                    Text("Details").tag(AlbumTab.details)
-                    Text("Sound").tag(AlbumTab.sound)
-                }
-                .pickerStyle(.segmented)
-                .fixedSize()
-            }
+            #if os(iOS)
+            ToolbarItem(placement: .principal) { picker(selected) }
+            #endif
             ToolbarItem(placement: .primaryAction) { more(album) }
         }
         .sensoryFeedback(.success, trigger: album.lastExport?.at)
@@ -121,11 +115,30 @@ struct AlbumView: View {
         }
     }
 
-    private func header(_ album: Album) -> some View {
+    private func picker(_ selected: AlbumTab) -> some View {
+        Picker("Section", selection: Binding(get: { selected }, set: { tab = $0 })) {
+            Text("Sides").tag(AlbumTab.sides)
+            Text("Details").tag(AlbumTab.details)
+            Text("Sound").tag(AlbumTab.sound)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+    }
+
+    /// On a Mac, Music's album page: a big cover beside the title, and the sections under them, the toolbar's centre
+    /// holding the player.
+    private func header(_ album: Album, _ selected: AlbumTab) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-        return layout {
+        #if os(macOS)
+        let (side, title, artist, artistStyle) = (CGFloat(220), Font.largeTitle.bold(), Font.title2, AnyShapeStyle(.tint))
+        #else
+        let (side, title, artist, artistStyle) = (CGFloat(120), Font.title3.bold(), Font.body, AnyShapeStyle(.secondary))
+        #endif
+        return VStack(spacing: 24) {
+        layout {
             Group {
                 if let cover = library.cover(album) {
                     AsyncImage(url: cover) { $0.resizable().scaledToFill() } placeholder: { Color.card }
@@ -139,11 +152,11 @@ struct AlbumView: View {
                         .background(Color.card)
                 }
             }
-            .frame(width: 120, height: 120)
+            .frame(width: side, height: side)
             .clipShape(.rect(cornerRadius: 16))
             VStack(alignment: .leading, spacing: 4) {
-                Text(album.title.isEmpty ? "Untitled" : album.title).font(.title3.bold()).lineLimit(2)
-                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.secondary).lineLimit(1)
+                Text(album.title.isEmpty ? "Untitled" : album.title).font(title).lineLimit(2)
+                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).font(artist).foregroundStyle(artistStyle).lineLimit(1)
                 let release = [album.year, [album.label, album.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " ")]
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
@@ -159,7 +172,11 @@ struct AlbumView: View {
                 Spacer(minLength: 8)
                 primaryAction(album)
             }
-            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
+            .frame(maxWidth: .infinity, minHeight: side, alignment: .leading)
+        }
+        #if os(macOS)
+        picker(selected)
+        #endif
         }
         .font(.body)
         .foregroundStyle(.primary)
