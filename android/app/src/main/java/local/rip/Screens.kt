@@ -10,11 +10,14 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -25,13 +28,19 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Album
+import androidx.compose.material.icons.filled.LibraryMusic
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
@@ -40,9 +49,9 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -64,8 +73,6 @@ import uniffi.rip_ffi.Format
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Status
-import uniffi.rip_ffi.StopReason
-import uniffi.rip_ffi.defaultPair
 import uniffi.rip_ffi.inputPairs
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
@@ -80,27 +87,76 @@ private sealed interface Screen {
 }
 
 @Composable
-fun Screens(library: Library) {
+fun Screens(library: Library, music: Music, playback: Playback) {
     var screen by remember { mutableStateOf<Screen>(Screen.Albums) }
-    BackHandler(screen != Screen.Albums) {
-        screen = when (val s = screen) {
-            is Screen.Record -> Screen.AlbumScreen(s.id)
-            is Screen.SideScreen -> Screen.AlbumScreen(s.id)
-            is Screen.SoundMatch -> Screen.SideScreen(s.id, s.side)
-            else -> Screen.Albums
+    var inLibrary by remember { mutableStateOf(false) }
+    var shelf by remember { mutableStateOf<MusicAlbum?>(null) }
+    var nowPlaying by remember { mutableStateOf(false) }
+    BackHandler(nowPlaying || inLibrary || screen != Screen.Albums) {
+        when {
+            nowPlaying -> nowPlaying = false
+            inLibrary -> if (shelf != null) shelf = null else inLibrary = false
+            else -> screen = when (val s = screen) {
+                is Screen.Record -> Screen.AlbumScreen(s.id)
+                is Screen.SideScreen -> Screen.AlbumScreen(s.id)
+                is Screen.SoundMatch -> Screen.SideScreen(s.id, s.side)
+                else -> Screen.Albums
+            }
         }
     }
-    when (val s = screen) {
-        Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }) { screen = Screen.AlbumScreen(it) }
-        is Screen.AlbumScreen -> AlbumScreen(
-            library,
-            s.id,
-            record = { screen = Screen.Record(s.id) },
-        ) { screen = Screen.SideScreen(s.id, it) }
-        is Screen.Record -> RecordScreen(library, s.id) { screen = Screen.AlbumScreen(s.id) }
-        is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
-        is Screen.SoundMatch -> SoundMatchScreen(library, s.id, s.side, s.track) { screen = Screen.SideScreen(s.id, s.side) }
-        Screen.Settings -> SettingsScreen(library)
+    val recorder = library.recorder
+    // A side stopping leaves the screen in sight alone, but for its own record screen: that goes back to the album.
+    DisposableEffect(recorder) {
+        recorder.stopped = { id -> if (screen == Screen.Record(id)) screen = Screen.AlbumScreen(id) }
+        onDispose { recorder.stopped = null }
+    }
+    LaunchedEffect(inLibrary) { if (inLibrary) music.refresh() }
+    Scaffold(
+        bottomBar = {
+            Column {
+                recorder.album?.takeIf { recorder.recording && !recorder.listening && (inLibrary || nowPlaying || screen != Screen.Record(it)) }?.let { id ->
+                    RecordingBanner(recorder) {
+                        inLibrary = false
+                        nowPlaying = false
+                        screen = Screen.Record(id)
+                    }
+                }
+                if (!nowPlaying) MiniPlayer(playback) { nowPlaying = true }
+                NavigationBar {
+                    listOf(false to "Records", true to "Library").forEach { (library, label) ->
+                        NavigationBarItem(
+                            inLibrary == library && !nowPlaying,
+                            {
+                                inLibrary = library
+                                nowPlaying = false
+                            },
+                            { Icon(if (library) Icons.Filled.LibraryMusic else Icons.Filled.Album, null) },
+                            label = { Text(label) },
+                        )
+                    }
+                }
+            }
+        },
+    ) { padding ->
+        Box(Modifier.padding(padding).consumeWindowInsets(padding)) {
+            when {
+                nowPlaying -> NowPlayingScreen(playback)
+                inLibrary -> shelf?.let { AlbumPage(it, playback) } ?: LibraryScreen(music) { shelf = it }
+                else -> when (val s = screen) {
+                    Screen.Albums -> AlbumsScreen(library, settings = { screen = Screen.Settings }) { screen = Screen.AlbumScreen(it) }
+                    // One recording at a time: another album's Record goes back to the one going on.
+                    is Screen.AlbumScreen -> AlbumScreen(
+                        library,
+                        s.id,
+                        record = { screen = Screen.Record(recorder.album ?: s.id) },
+                    ) { screen = Screen.SideScreen(s.id, it) }
+                    is Screen.Record -> RecordScreen(library, s.id)
+                    is Screen.SideScreen -> SideScreen(library, s.id, s.index) { screen = Screen.SoundMatch(s.id, s.index, it) }
+                    is Screen.SoundMatch -> SoundMatchScreen(library, s.id, s.side, s.track) { screen = Screen.SideScreen(s.id, s.side) }
+                    Screen.Settings -> SettingsScreen(library)
+                }
+            }
+        }
     }
     library.error?.let {
         AlertDialog(
@@ -117,6 +173,17 @@ fun Screens(library: Library) {
             text = { Text(it) },
         )
     }
+}
+
+/** Where the side being recorded is at, on every other screen: tapping it goes back to its record screen. */
+@Composable
+private fun RecordingBanner(recorder: Recorder, open: () -> Unit) {
+    val status = recorder.status
+    Text(
+        if (recorder.armed || status == null) "Waiting for the record…" else "Recording side ${sideName(recorder.side.toUInt())} · ${duration(status.frames, status.rate)}",
+        Modifier.fillMaxWidth().background(Color(0xFFC62828)).clickable(onClick = open).padding(horizontal = 16.dp, vertical = 8.dp),
+        color = Color.White,
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -176,7 +243,8 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
                 Row(Modifier.fillMaxWidth().clickable { openSide(index) }.padding(vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                     Text("Side ${sideName(index.toUInt())}", Modifier.weight(1f), style = MaterialTheme.typography.titleMedium)
                     Text("${side.tracks.size} tracks · ${duration(side.frames, side.rate)}")
-                    TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }) { Text("Delete") }
+                    // The take in progress becomes the next side: deleting one would move it.
+                    TextButton({ library.change { it.deleteSide(id, index.toUInt()) } }, enabled = library.recorder.album != id) { Text("Delete") }
                 }
                 speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 HorizontalDivider()
@@ -197,7 +265,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
                             exporting = false
                         }
                     },
-                    enabled = !exporting && album.sides.isNotEmpty(),
+                    enabled = !exporting && album.sides.isNotEmpty() && library.recorder.album != id,
                 ) { Text(if (exporting) "Exporting…" else "Export ${if (album.format == Format.FLAC) "FLAC" else "ALAC"}") }
             }
             if (exporting) {
@@ -221,7 +289,7 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
                         analysing = false
                     }
                 },
-                enabled = !analysing && album.sides.isNotEmpty(),
+                enabled = !analysing && album.sides.isNotEmpty() && library.recorder.album != id,
             ) { Text(if (analysing) "Analysing…" else "Analyse") }
             Text("Measures each track's tempo and key, and checks each side's speed.", color = MaterialTheme.colorScheme.onSurfaceVariant)
             if (analysing) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -288,98 +356,27 @@ private fun AlbumScreen(library: Library, id: String, record: () -> Unit, openSi
 }
 
 @Composable
-private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
+private fun RecordScreen(library: Library, id: String) {
     val context = LocalContext.current
-    val scope = rememberCoroutineScope()
-    val inputs = remember { library.run { library.ripper.inputs() } ?: emptyList() }
-    // The input last chosen, by its name, opened again when present; each interface's pair last recorded, those chosen
-    // under the Audio 6's former names dropped.
-    val inputChoice = remember { context.getSharedPreferences("input", Context.MODE_PRIVATE) }
-    val pairChoices = remember { context.getSharedPreferences("inputPairs", Context.MODE_PRIVATE) }
-    fun pairOf(chosen: Input?) = chosen?.let { pairChoices.getInt(it.name, defaultPair(it.name).toInt()).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
-    var input by remember { mutableStateOf(inputs.firstOrNull { it.name == inputChoice.getString("name", null) }) }
+    val recorder = library.recorder
+    val inputs = remember { recorder.inputs() }
+    val input = recorder.input
     val pairs = input?.let { inputPairs(it.name, it.channels) } ?: emptyList()
-    var pair by remember { mutableIntStateOf(pairOf(input)) }
-    var recording by remember { mutableStateOf(false) }
-    var busy by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<Status?>(null) }
-    // The side being recorded, and its peaks as of `drawn` frames.
-    var side by remember { mutableIntStateOf(0) }
-    var peaks by remember { mutableStateOf(emptyList<Float>()) }
-    var drawn by remember { mutableStateOf(0uL) }
+    val recording = recorder.recording
+    val busy = recorder.busy
+    val status = recorder.status
+    val armed = recorder.armed
+    val listening = recorder.listening
     var readingLabel by remember { mutableStateOf(false) }
-    // The input is open only to be listened to and metered: Record starts its take.
-    var listening by remember { mutableStateOf(false) }
     var listenOnly by remember { mutableStateOf(false) }
     val checklistPrefs = remember { context.getSharedPreferences("checklist", Context.MODE_PRIVATE) }
     var checklistShown by remember { mutableStateOf(!checklistPrefs.getBoolean("hidden", false)) }
-
-    fun start(listen: Boolean = false) {
-        busy = true
-        side = library.album(id)?.sides?.size ?: 0
-        peaks = emptyList()
-        drawn = 0uL
-        RecordingService.start(context)
-        scope.launch {
-            recording = library.background {
-                input?.let { input -> phonoInput(input.name, pair.toUShort())?.let { Traktor.setPhono(context, pair) } }
-                if (listen) it.listen(id, input?.id, pair.toUShort()) else it.start(id, input?.id, pair.toUShort())
-            } != null
-            listening = recording && listen
-            if (!recording) RecordingService.stop(context)
-            busy = false
-        }
-    }
-
-    fun stop(reason: StopReason? = null) {
-        recording = false
-        busy = true
-        scope.launch {
-            library.changeInBackground { it.stop() }
-            RecordingService.stop(context)
-            // The new side is then named and cut after the sleeve's tracklist.
-            if (library.album(id)?.photos?.any { it.lines.isNotEmpty() } == true) library.readSleeve(id)
-            when (reason) {
-                StopReason.SILENCE -> library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
-                StopReason.LOCKED_GROOVE -> library.notice = "Stopped at the run-out groove"
-                null -> {}
-            }
-            done()
-        }
-    }
-
-    // Armed: nothing is taken yet.
-    val armed = recording && status?.armed == true
-
-    // Closes the input of an armed recording, which made no side.
-    fun closeArmed(then: () -> Unit) {
-        recording = false
-        listening = false
-        busy = true
-        scope.launch {
-            library.background { it.disarm() }
-            RecordingService.stop(context)
-            status = null
-            busy = false
-            then()
-        }
-    }
-
-    // Leaving while stopping would drop the album the stop returns; leaving while armed closes the input.
-    BackHandler(recording || busy) { if (armed && !busy) closeArmed(done) }
-
-    fun choose(chosen: Input?) {
-        input = chosen
-        pair = pairOf(chosen)
-        inputChoice.edit().putString("name", chosen?.name).apply()
-        if (chosen != null && phonoInput(chosen.name, 1u) != null) Traktor.askPermission(context)
-    }
 
     fun granted(permission: String) = ContextCompat.checkSelfPermission(context, permission) == PackageManager.PERMISSION_GRANTED
 
     // Recording goes on without the notification, which only shows the foreground service.
     val permissions = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        if (granted(Manifest.permission.RECORD_AUDIO)) start(listenOnly) else library.error = "Rip may not use the microphone: allow it in Settings."
+        if (granted(Manifest.permission.RECORD_AUDIO)) recorder.start(id, listenOnly) else library.error = "Rip may not use the microphone: allow it in Settings."
     }
 
     fun record(listen: Boolean = false) {
@@ -388,33 +385,30 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             Manifest.permission.RECORD_AUDIO,
             Manifest.permission.POST_NOTIFICATIONS.takeIf { Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU },
         ).filterNot(::granted)
-        if (needed.isEmpty()) start(listen) else permissions.launch(needed.toTypedArray())
+        if (needed.isEmpty()) recorder.start(id, listen) else permissions.launch(needed.toTypedArray())
     }
 
-    // Opens the input as soon as the screen is: armed with Auto-start, else only listened to with Listen.
+    // Opens the input: armed with Auto-start, else only listened to with Listen.
     fun open() {
         if (library.autoStart) record() else if (library.listen) record(listen = true)
     }
 
     // Opens the input again on the input, pair and settings chosen, while nothing was taken yet.
     fun reopen() {
-        if (busy || (recording && !armed)) return
-        if (armed) closeArmed(::open) else open()
+        if (busy || recorder.capturing) return
+        if (armed) recorder.disarm(::open) else open()
     }
 
-    LaunchedEffect(library.autoStart, library.listen, input, pair) { reopen() }
+    // Coming back to a recording goes on with it. Leaving one only listened to closes its input, which nothing waits on.
+    DisposableEffect(id) {
+        if (recorder.album == null) open()
+        onDispose { if (recorder.listening) recorder.disarm() }
+    }
 
-    LaunchedEffect(recording) {
-        while (recording) {
-            val s = library.ripper.status()
-            status = s
-            if (!s.armed && s.frames >= drawn + s.rate) {
-                library.background { it.overview(id, side.toUInt(), 0uL, s.frames, 300u) }?.let { peaks = it }
-                drawn = s.frames
-            }
-            if (!s.recording) stop(s.stopReason)
-            delay(50)
-        }
+    fun choose(chosen: Input?) {
+        recorder.choose(chosen)
+        if (chosen != null && phonoInput(chosen.name, 1u) != null) Traktor.askPermission(context)
+        reopen()
     }
 
     Page("Record side") {
@@ -441,9 +435,9 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
             Text("Channels", style = MaterialTheme.typography.titleMedium)
             pairs.forEachIndexed { i, name ->
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    RadioButton(pair == i, {
-                        pair = i
-                        pairChoices.edit().putInt(input!!.name, i).apply()
+                    RadioButton(recorder.pair == i, {
+                        recorder.choosePair(i)
+                        reopen()
                     }, enabled = !busy && (!recording || armed))
                     Text(name)
                 }
@@ -454,26 +448,32 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
         Meter("R", status?.rightDb ?: -90f)
         when (status?.levelAdvice) {
             LevelAdvice.HOT -> Text("Too hot: lower the input gain, clicks can clip", color = Color.Red)
-            LevelAdvice.LOW -> if (status?.quiet != true) Text("Very low: raise the gain", color = Color(0xFFFF9800))
+            LevelAdvice.LOW -> if (status.quiet != true) Text("Very low: raise the gain", color = Color(0xFFFF9800))
             LevelAdvice.GOOD -> Text("Good level", color = Color(0xFF2E7D32))
             null -> {}
         }
         Text("Music should peak around −12 dB, in the marked zone.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Listen", Modifier.weight(1f))
-            Switch(library.listen, library::listenWhileRecording)
+            Switch(library.listen, {
+                library.listenWhileRecording(it)
+                reopen()
+            })
         }
         Text("Plays the input in wired or USB headphones while recording.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text("Auto-start", Modifier.weight(1f))
-            Switch(library.autoStart, library::startAutomatically, enabled = !busy && (!recording || armed))
+            Switch(library.autoStart, {
+                library.startAutomatically(it)
+                reopen()
+            }, enabled = !busy && (!recording || armed))
         }
         Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.", color = MaterialTheme.colorScheme.onSurfaceVariant)
         val album = library.album(id)
         if ((status?.armed != false || readingLabel) && album != null) {
             LabelPhoto(library, album, sideName(album.sides.size.toUInt())) { readingLabel = it }
         }
-        if (status?.armed == true && status?.noSignal == true) {
+        if (status?.armed == true && status.noSignal) {
             Text("No signal on this input — check the interface and pair", color = Color(0xFFFF9800))
         } else if (status?.armed == true && !listening) {
             Text("Waiting for the record…")
@@ -487,17 +487,14 @@ private fun RecordScreen(library: Library, id: String, done: () -> Unit) {
                 Text("${it.dropped} frames lost, ${it.errors} errors: this take has gaps", color = Color.Red)
             }
             if (it.quiet) Text("Very low level: is the input set to Phono?", color = Color.Red)
-            if (peaks.isNotEmpty()) LiveTracks(it, peaks, drawn)
+            if (recorder.peaks.isNotEmpty()) LiveTracks(it, recorder.peaks, recorder.drawn)
         }
         Spacer(Modifier.height(16.dp))
         val stops = recording && !listening && !armed
         Button(enabled = !busy && !(readingLabel && !recording), onClick = {
             when {
-                stops -> stop()
-                recording -> {
-                    library.ripper.begin()
-                    listening = false
-                }
+                stops -> recorder.stop()
+                recording -> recorder.begin()
                 else -> record()
             }
         }) { Text(if (stops) "Stop" else if (armed && !listening) "Record now" else "Record") }

@@ -8,4 +8,6 @@ class RipApp : Application() {
         RustContext.init(this)
         Library(this)
     }
+    val music by lazy { Music(this, library) }
+    val playback by lazy { Playback(this) }
 }

@@ -12,11 +12,12 @@ import androidx.compose.foundation.isSystemInDarkTheme
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val library = (application as RipApp).library
+        val app = application as RipApp
+        val library = app.library
         intent.data?.let(library::openedFrom)
         setContent {
             MaterialTheme(colorScheme = if (isSystemInDarkTheme()) darkColorScheme() else lightColorScheme()) {
-                Screens(library)
+                Screens(library, app.music, app.playback)
             }
         }
     }

@@ -33,6 +33,7 @@ class Library(private val context: Context) {
     private val secrets = Secrets(context)
     private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
     val ripper = Ripper(takes.path, music.path, null)
+    val recorder = Recorder(context, this)
     var error by mutableStateOf<String?>(null)
     var albums by mutableStateOf(emptyList<Album>())
         private set

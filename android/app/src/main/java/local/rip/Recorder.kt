@@ -1,0 +1,150 @@
+package local.rip
+
+import android.content.Context
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import kotlinx.coroutines.MainScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import uniffi.rip_ffi.Input
+import uniffi.rip_ffi.Status
+import uniffi.rip_ffi.StopReason
+import uniffi.rip_ffi.defaultPair
+import uniffi.rip_ffi.inputPairs
+import uniffi.rip_ffi.phonoInput
+
+/** The one recording, past the record screen: the user may go anywhere in the app while a side records. */
+class Recorder(private val context: Context, private val library: Library) {
+    private val scope = MainScope()
+    // The input last chosen, by its name, opened again when present; each interface's pair last recorded, those chosen
+    // under the Audio 6's former names dropped.
+    private val inputChoice = context.getSharedPreferences("input", Context.MODE_PRIVATE)
+    private val pairChoices = context.getSharedPreferences("inputPairs", Context.MODE_PRIVATE)
+    /** The album whose input is open, or which a stop is saving. */
+    var album by mutableStateOf<String?>(null)
+        private set
+    var input by mutableStateOf<Input?>(null)
+        private set
+    var pair by mutableIntStateOf(0)
+        private set
+    var recording by mutableStateOf(false)
+        private set
+    var busy by mutableStateOf(false)
+        private set
+    var status by mutableStateOf<Status?>(null)
+        private set
+    /** The side being recorded, and its peaks as of `drawn` frames. */
+    var side by mutableIntStateOf(0)
+        private set
+    var peaks by mutableStateOf(emptyList<Float>())
+        private set
+    var drawn by mutableStateOf(0uL)
+        private set
+    /** The input is open only to be listened to and metered: [begin] starts its take. */
+    var listening by mutableStateOf(false)
+        private set
+    /** Told the album whose side stopped. */
+    var stopped: ((String) -> Unit)? = null
+
+    /** Nothing is taken yet. */
+    val armed get() = recording && status?.armed == true
+    /** A side is being taken. */
+    val capturing get() = recording && !armed
+
+    private fun pairOf(chosen: Input?) =
+        chosen?.let { pairChoices.getInt(it.name, defaultPair(it.name).toInt()).coerceAtMost(inputPairs(it.name, it.channels).size - 1) } ?: 0
+
+    /** The inputs present, the one last chosen selected again unless a recording holds one. */
+    fun inputs(): List<Input> = (library.run { library.ripper.inputs() } ?: emptyList()).also { inputs ->
+        if (album != null) return@also
+        input = inputs.firstOrNull { it.name == inputChoice.getString("name", null) }
+        pair = pairOf(input)
+    }
+
+    fun choose(chosen: Input?) {
+        input = chosen
+        pair = pairOf(chosen)
+        inputChoice.edit().putString("name", chosen?.name).apply()
+    }
+
+    fun choosePair(index: Int) {
+        pair = index
+        pairChoices.edit().putInt(input!!.name, index).apply()
+    }
+
+    fun start(id: String, listen: Boolean) {
+        album = id
+        busy = true
+        side = library.album(id)?.sides?.size ?: 0
+        peaks = emptyList()
+        drawn = 0uL
+        RecordingService.start(context)
+        scope.launch {
+            recording = library.background {
+                input?.let { input -> phonoInput(input.name, pair.toUShort())?.let { Traktor.setPhono(context, pair) } }
+                if (listen) it.listen(id, input?.id, pair.toUShort()) else it.start(id, input?.id, pair.toUShort())
+            } != null
+            listening = recording && listen
+            busy = false
+            if (recording) poll(id) else close()
+        }
+    }
+
+    private fun poll(id: String) = scope.launch {
+        while (recording) {
+            val s = library.ripper.status()
+            status = s
+            if (!s.armed && s.frames >= drawn + s.rate) {
+                library.background { it.overview(id, side.toUInt(), 0uL, s.frames, 300u) }?.let { peaks = it }
+                drawn = s.frames
+            }
+            if (!s.recording) stop(s.stopReason)
+            delay(50)
+        }
+    }
+
+    /** Starts the take of an input opened to listen or armed. */
+    fun begin() {
+        library.ripper.begin()
+        listening = false
+    }
+
+    fun stop(reason: StopReason? = null) {
+        val id = album ?: return
+        recording = false
+        busy = true
+        scope.launch {
+            library.changeInBackground { it.stop() }
+            close()
+            // The new side is then named and cut after the sleeve's tracklist.
+            if (library.album(id)?.photos?.any { it.lines.isNotEmpty() } == true) library.readSleeve(id)
+            when (reason) {
+                StopReason.SILENCE -> library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
+                StopReason.LOCKED_GROOVE -> library.notice = "Stopped at the run-out groove"
+                null -> {}
+            }
+            stopped?.invoke(id)
+        }
+    }
+
+    /** Closes the input of an armed recording, which made no side. */
+    fun disarm(then: () -> Unit = {}) {
+        recording = false
+        busy = true
+        scope.launch {
+            library.background { it.disarm() }
+            close()
+            then()
+        }
+    }
+
+    private fun close() {
+        RecordingService.stop(context)
+        album = null
+        listening = false
+        status = null
+        busy = false
+    }
+}
