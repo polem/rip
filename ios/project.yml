@@ -48,7 +48,7 @@ targets:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: dev.rip.Rip
         ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME: AccentColor
-        ASSETCATALOG_COMPILER_APPICON_NAME: ""
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         # Signed to run on this Mac only, until there is a team to sign for.
         CODE_SIGN_IDENTITY[sdk=macosx*]: "-"
         GENERATE_INFOPLIST_FILE: false

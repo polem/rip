@@ -6,7 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MICROPHONE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
-    <application android:name=".RipApp" android:label="Rip" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:name=".RipApp" android:label="Rip" android:icon="@mipmap/ic_launcher" android:roundIcon="@mipmap/ic_launcher" android:theme="@android:style/Theme.Material.NoActionBar">
         <!-- singleTask: Discogs' sign-in and MusicBrainz's editor, in a Custom Tab, come back to this activity rather than a new one. -->
         <activity
             android:name=".MainActivity"
