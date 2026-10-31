@@ -225,6 +225,8 @@ struct Shared {
     edits: Arc<Mutex<()>>,
     /// The probability of music in each second, as the host's classifier pushes it.
     music: Mutex<Vec<f32>>,
+    /// What the host told of the input, for the log.
+    notes: Mutex<Vec<String>>,
 }
 
 /// The take's sound for the host's sound classifier: mono, near `ANALYSIS_RATE`, from its frame `start` at `rate`.
@@ -763,6 +765,13 @@ impl Ripper {
             music.resize(second + 1, probability);
         }
         music[second] = probability;
+    }
+
+    /// Keeps `note` in the recording's log at the second the input has reached, such as a gap the system made in it.
+    pub fn note(&self, note: &str) {
+        if let Some(r) = self.recording.lock().unwrap().as_ref() {
+            r.shared.notes.lock().unwrap().push(note.to_string());
+        }
     }
 
     /// Ends the recording: its side is split into tracks. Should the take's writer have failed, the side is kept
@@ -1589,6 +1598,9 @@ impl Writer {
         let window = levels::window(self.rate) as usize;
         let written = (|| -> Result<()> {
             loop {
+                for note in std::mem::take(&mut *self.shared.notes.lock().unwrap()) {
+                    self.log.decide(note);
+                }
                 if self.shared.stop.load(Ordering::Acquire) {
                     // Closed before the last read: what the callback pushed until then is all written.
                     self.stream = None;
@@ -2006,7 +2018,10 @@ impl Log {
     }
 
     fn decide(&mut self, decision: String) {
-        self.second.decision = Some(decision);
+        self.second.decision = Some(match self.second.decision.take() {
+            Some(before) => format!("{before}; {decision}"),
+            None => decision,
+        });
     }
 
     /// The seconds heard, the last maybe in part, with `music`, the classifier's probability in each.

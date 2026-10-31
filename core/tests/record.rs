@@ -805,3 +805,43 @@ fn an_armed_input_at_digital_silence_for_three_seconds_has_no_signal() {
     resumed.store(true, Ordering::Release);
     assert!(status.no_signal);
 }
+
+#[test]
+fn a_recording_keeps_every_frame_while_listening_and_playback_change_and_logs_its_gaps() {
+    let store = Arc::new(Memory::default());
+    let interface = Interface {
+        rate: RATE,
+        frames: hum(3.0),
+        rest: hum(2.0),
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    };
+    let (drained, resumed) = (
+        Arc::clone(&interface.drained),
+        Arc::clone(&interface.resumed),
+    );
+    let ripper = Ripper::new(Arc::new(interface), store.clone(), Vec::new(), None).unwrap();
+    ripper.start("1", None, 0).unwrap();
+    while !drained.load(Ordering::Acquire) {
+        std::thread::yield_now();
+    }
+
+    ripper.set_monitor(true);
+    ripper.note("gap: interrupted");
+    ripper.pause().unwrap();
+    ripper.stop_playback().unwrap();
+    ripper.set_monitor(false);
+    ripper.note("resumed");
+    resumed.store(true, Ordering::Release);
+    while ripper.status().frames < 5 * RATE as u64 {
+        std::thread::yield_now();
+    }
+    ripper.stop().unwrap();
+
+    assert_eq!(store.take.lock().unwrap().len(), 5 * RATE as usize);
+    let log = store.log.lock().unwrap();
+    let noted = log
+        .iter()
+        .find_map(|s| s.decision.as_deref().filter(|d| d.contains("gap")));
+    assert_eq!(noted, Some("gap: interrupted; resumed"));
+}

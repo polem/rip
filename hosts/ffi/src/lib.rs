@@ -506,6 +506,11 @@ impl Ripper {
         self.ripper.begin();
     }
 
+    /// Keeps `note` in the recording's log at the second it has reached: a gap the system made, a route change.
+    pub fn note(&self, note: String) {
+        self.ripper.note(&note);
+    }
+
     pub fn status(&self) -> Status {
         self.ripper.status()
     }

@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{Device, SampleFormat, StreamConfig, SupportedStreamConfigRange};
+use cpal::{Device, ErrorKind, SampleFormat, StreamConfig, SupportedStreamConfigRange};
 use rip_core::inputs::{sample_rate, stereo};
 use rip_core::ports::{Capture, Glitches, Input, Opened};
 use rtrb::Producer;
@@ -52,7 +52,15 @@ impl Capture for Cpal {
         let input = input.map(str::to_string);
         on_own_thread(
             move || open_stream(input.as_deref(), pair, rate, frames, monitor, glitches),
-            |(_, monitor): &mut (cpal::Stream, Monitor)| monitor.tick(),
+            |(stream, monitor): &mut (cpal::Stream, Monitor)| {
+                // cpal resumes after an interruption only when the system says it should: a take resumes whenever
+                // the session is active again. Playing a playing stream does nothing.
+                #[cfg(target_os = "ios")]
+                let _ = stream.play();
+                #[cfg(not(target_os = "ios"))]
+                let _ = stream;
+                monitor.tick()
+            },
         )
     }
 }
@@ -168,8 +176,11 @@ fn open_stream(
             let monitor = on.load(Ordering::Relaxed).then_some(&mut listened);
             route(data, channels, pair, &mut frames, monitor, &glitches);
         },
-        move |_| {
-            errors.errors.fetch_add(1, Ordering::Relaxed);
+        move |error| {
+            // A route that changed under the stream, headphones coming or going, leaves it recording.
+            if error.kind() != ErrorKind::DeviceChanged {
+                errors.errors.fetch_add(1, Ordering::Relaxed);
+            }
         },
         None,
     )?;
