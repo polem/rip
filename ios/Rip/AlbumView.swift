@@ -40,6 +40,12 @@ struct AlbumView: View {
                 DetailField(album: album, field: .label, name: "Label")
                 DetailField(album: album, field: .catalogueNumber, name: "Catalogue number")
                 DetailField(album: album, field: .barcode, name: "Barcode")
+                if let discogsId = album.discogsId {
+                    ReleaseLink(name: "Discogs release", code: "r\(discogsId)", url: "https://www.discogs.com/release/\(discogsId)")
+                }
+                if let mbid = album.musicbrainzId {
+                    ReleaseLink(name: "MusicBrainz release", code: mbid, url: "https://musicbrainz.org/release/\(mbid)")
+                }
                 SleevePhotos(id: id) { if !library.sources.isEmpty { search() } }
                 if !library.sources.isEmpty {
                     Button(searching ? "Searching…" : "Search releases", systemImage: "magnifyingglass") { search() }
@@ -215,6 +221,29 @@ struct AlbumView: View {
         Task { [id] in
             exported = await library.detached { try $0.export(album: id) }
             exporting = false
+        }
+    }
+}
+
+/// A release's code, which opens its page in the catalogue and is copied from its menu.
+private struct ReleaseLink: View {
+    let name: String
+    let code: String
+    let url: String
+
+    var body: some View {
+        LabeledContent(name) {
+            Link(code, destination: URL(string: url)!)
+        }
+        .contextMenu {
+            Button("Copy", systemImage: "doc.on.doc") {
+                #if os(iOS)
+                UIPasteboard.general.string = code
+                #else
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(code, forType: .string)
+                #endif
+            }
         }
     }
 }

@@ -1,6 +1,7 @@
 package local.rip
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
@@ -118,6 +119,8 @@ fun AlbumDetails(library: Library, album: Album) {
     DetailField(library, album, Field.LABEL, "Label")
     DetailField(library, album, Field.CATALOGUE_NUMBER, "Catalogue number")
     DetailField(library, album, Field.BARCODE, "Barcode")
+    album.discogsId?.let { ReleaseLink("Discogs release", "r$it", "https://www.discogs.com/release/$it") }
+    album.musicbrainzId?.let { ReleaseLink("MusicBrainz release", it, "https://musicbrainz.org/release/$it") }
     if (album.photos.isNotEmpty()) PhotoStrip(library, album)
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ pick.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = reading == 0 && album.id !in library.readingSleeve) {
@@ -182,6 +185,16 @@ private fun DetailField(library: Library, album: Album, field: Field, label: Str
                 set(chip)
             }, { Text(chip) })
         }
+    }
+}
+
+/** A release's [code], which opens its page in the catalogue. */
+@Composable
+private fun ReleaseLink(name: String, code: String, url: String) {
+    val context = LocalContext.current
+    Row(Modifier.fillMaxWidth(), Arrangement.SpaceBetween, Alignment.CenterVertically) {
+        Text(name)
+        TextButton({ context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(url))) }) { Text(code) }
     }
 }
 
