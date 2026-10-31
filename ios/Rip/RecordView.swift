@@ -203,20 +203,9 @@ struct RecordView: View {
     }
 
     private func waveform(_ tracks: [Track]) -> some View {
-        Canvas { context, size in
-            let (mid, step) = (size.height / 2, size.width / CGFloat(recorder.peaks.count))
-            var heard = Path()
-            for (i, peak) in recorder.peaks.enumerated() {
-                let height = max(CGFloat(peak) * size.height, 1)
-                heard.addRect(CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height))
-            }
-            context.fill(heard, with: .color(.primary.opacity(0.7)))
-            for track in tracks.dropFirst() where track.start < recorder.drawn {
-                let x = size.width * CGFloat(track.start) / CGFloat(recorder.drawn)
-                context.fill(Path(CGRect(x: x - 1, y: 0, width: 2, height: size.height)), with: .color(.accentColor))
-            }
-        }
-        .frame(height: 64)
+        Waveform(peaks: recorder.peaks,
+                 cuts: tracks.dropFirst().filter { $0.start < recorder.drawn }.map { Double($0.start) / Double(recorder.drawn) })
+            .frame(height: 64)
     }
 
     private func trackRow(_ status: Status, _ index: Int) -> some View {

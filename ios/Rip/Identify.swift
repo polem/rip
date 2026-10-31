@@ -3,27 +3,44 @@ import PhotosUI
 import SwiftUI
 import Vision
 
-/// Buttons reading photos of the sleeve and labels into the album, each once the user confirmed what it shows, then
-/// all its photos together: `read` comes once they are.
+/// Photos of the sleeve and labels, taken or picked, each read into the album once the user confirmed what it shows,
+/// then all its photos together: `read` comes once they are. `prominent` leads with taking one.
 struct SleevePhotos: View {
     @Environment(Library.self) private var library
     let id: String
+    let prominent: Bool
     let read: () -> Void
     @State private var picked: [PhotosPickerItem] = []
+    @State private var choosing = false
     @State private var camera = false
     @State private var reading = 0
     @State private var pending: [PendingPhoto] = []
 
     var body: some View {
-        let readingSleeve = library.readingSleeve.contains(id)
-        let title = reading > 0 ? "Reading…" : readingSleeve ? "Reading the sleeve…" : "Read photos of the sleeve"
-        if let album = library.album(id), !album.photos.isEmpty {
+        let busy = reading > 0 || library.readingSleeve.contains(id)
+        let title = reading > 0 ? "Reading…" : busy ? "Reading the sleeve…" : nil
+        let photos = library.album(id)?.photos ?? []
+        if let album = library.album(id), !photos.isEmpty {
             PhotoStrip(album: album) { readSleeve() }
         }
-        PhotosPicker(selection: $picked, matching: .images) {
-            Label(title, systemImage: "text.viewfinder")
+        Group {
+            if prominent {
+                Button { if hasCamera { camera = true } else { choosing = true } } label: {
+                    Label(title ?? "Photograph the sleeve", systemImage: "camera").frame(maxWidth: .infinity)
+                }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.large)
+            } else {
+                Menu {
+                    if hasCamera { Button("Take a photo", systemImage: "camera") { camera = true } }
+                    Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
+                } label: {
+                    Label(title ?? "Add a photo", systemImage: "plus")
+                }
+            }
         }
-        .disabled(reading > 0 || readingSleeve)
+        .disabled(busy)
+        .photosPicker(isPresented: $choosing, selection: $picked, matching: .images)
         .onChange(of: picked) {
             for item in picked {
                 add { try await item.loadTransferable(type: Data.self) }
@@ -32,17 +49,26 @@ struct SleevePhotos: View {
         }
         .confirmingPhotos($pending) { save($0) }
         #if os(iOS)
-        if UIImagePickerController.isSourceTypeAvailable(.camera) {
-            Button("Take a photo", systemImage: "camera") { camera = true }
-                .sheet(isPresented: $camera) {
-                    Camera { jpeg in add { jpeg } }.ignoresSafeArea()
-                }
+        .sheet(isPresented: $camera) {
+            Camera { jpeg in add { jpeg } }.ignoresSafeArea()
         }
         #endif
-        if library.album(id)?.photos.isEmpty == false {
-            Button("Read the photos again", systemImage: "arrow.clockwise") { readSleeve() }
-                .disabled(reading > 0 || readingSleeve)
+        if prominent && hasCamera {
+            Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
+                .disabled(busy)
         }
+        if !photos.isEmpty {
+            Button("Read the photos again", systemImage: "arrow.clockwise") { readSleeve() }
+                .disabled(busy)
+        }
+    }
+
+    private var hasCamera: Bool {
+        #if os(iOS)
+        UIImagePickerController.isSourceTypeAvailable(.camera)
+        #else
+        false
+        #endif
     }
 
     private func add(_ photo: @escaping @Sendable () async throws -> Data?) {
