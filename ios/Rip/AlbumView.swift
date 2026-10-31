@@ -49,6 +49,8 @@ struct AlbumView: View {
         .background(Color.grouped)
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
         .toolbarTitleDisplayMode(.inline)
+        // The header shows the title; it stays the navigation title for the back button of the screens pushed from here.
+        .toolbar { ToolbarItem(placement: .principal) { Text("") } }
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {
