@@ -20,6 +20,11 @@ struct PhotoStrip: View {
     let album: Album
     let changed: () -> Void
     @State private var deleting: Int?
+    #if os(macOS)
+    private let thumbnail: CGFloat = 112
+    #else
+    private let thumbnail: CGFloat = 64
+    #endif
 
     var body: some View {
         let sides = (0..<UInt32(max(album.sides.count, 2))).map { sideName(index: $0) }
@@ -38,7 +43,7 @@ struct PhotoStrip: View {
                             AsyncImage(url: photo.file.map { library.file(album, $0) }) { $0.resizable().scaledToFill() } placeholder: {
                                 Color.secondary.opacity(0.2)
                             }
-                            .frame(width: 64, height: 64)
+                            .frame(width: thumbnail, height: thumbnail)
                             .clipShape(.rect(cornerRadius: 4))
                             Text(photo.kind.name).font(.caption)
                         }

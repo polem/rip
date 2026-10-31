@@ -20,6 +20,9 @@ struct AlbumView: View {
     @State private var candidates: [Candidate]?
     @State private var undoable = false
     @Environment(\.webAuthenticationSession) private var session
+    #if os(macOS)
+    @State private var editing: Int?
+    #endif
 
     var body: some View {
         if let album = library.album(id) {
@@ -29,26 +32,32 @@ struct AlbumView: View {
 
     private func form(_ album: Album) -> some View {
         let selected = tab ?? (album.sides.isEmpty && !identified(album) ? .details : .sides)
-        return Form {
-            // A header, not a row: a row would turn the record link into a whole-row disclosure.
-            Section {} header: { header(album, selected) }
-            switch selected {
-            case .sides: sides(album)
-            case .details: details(album)
-            case .sound: sound(album)
+        return Group {
+            #if os(macOS)
+            page(album, selected)
+            #else
+            Form {
+                // A header, not a row: a row would turn the record link into a whole-row disclosure.
+                Section {} header: { header(album) }
+                switch selected {
+                case .sides: sides(album)
+                case .details: details(album)
+                case .sound: sound(album)
+                }
             }
+            .scrollContentBackground(.hidden)
+            #endif
         }
-        .scrollContentBackground(.hidden)
         .background(Color.grouped)
         .navigationTitle(album.title.isEmpty ? "Untitled" : album.title)
         .toolbarTitleDisplayMode(.inline)
         // The header shows the title; it stays the navigation title for the back button of the screens pushed from here.
+        #if os(iOS)
         .toolbar {
-            #if os(iOS)
             ToolbarItem(placement: .principal) { picker(selected) }
-            #endif
             ToolbarItem(placement: .primaryAction) { more(album) }
         }
+        #endif
         .sensoryFeedback(.success, trigger: album.lastExport?.at)
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
@@ -97,7 +106,7 @@ struct AlbumView: View {
                 Text("Tempo, key and speed of each side")
                 Image(systemName: "metronome")
             }
-            .disabled(analysing || album.sides.isEmpty || recorder.album == id)
+            .disabled(analysing || album.sides.isEmpty || recorder.album == id || !album.sides.allSatisfy { hasTake(album, $0) })
             Button(submitting ? "Sending…" : "Send fingerprints to AcoustID", systemImage: "waveform") { confirmingSubmission = true }
                 .disabled(submitting || !album.sides.contains { $0.tracks.contains { $0.musicbrainzRecording != nil } })
             if album.musicbrainzId == nil {
@@ -126,37 +135,17 @@ struct AlbumView: View {
         .fixedSize()
     }
 
-    /// On a Mac, Music's album page: a big cover beside the title, and the sections under them, the toolbar's centre
-    /// holding the player.
-    private func header(_ album: Album, _ selected: AlbumTab) -> some View {
+    private func header(_ album: Album) -> some View {
         let layout = dynamicTypeSize.isAccessibilitySize
             ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
             : AnyLayout(HStackLayout(alignment: .top, spacing: 16))
-        #if os(macOS)
-        let (side, title, artist, artistStyle) = (CGFloat(220), Font.largeTitle.bold(), Font.title2, AnyShapeStyle(.tint))
-        #else
-        let (side, title, artist, artistStyle) = (CGFloat(120), Font.title3.bold(), Font.body, AnyShapeStyle(.secondary))
-        #endif
-        return VStack(spacing: 24) {
-        layout {
-            Group {
-                if let cover = library.cover(album) {
-                    AsyncImage(url: cover) { $0.resizable().scaledToFill() } placeholder: { Color.card }
-                        // Applying another release rewrites the same file.
-                        .id([album.cover, album.discogsId ?? album.musicbrainzId])
-                } else {
-                    Image(systemName: "opticaldisc")
-                        .font(.largeTitle)
-                        .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .background(Color.card)
-                }
-            }
-            .frame(width: side, height: side)
+        return layout {
+            cover(album)
+            .frame(width: 120, height: 120)
             .clipShape(.rect(cornerRadius: 16))
             VStack(alignment: .leading, spacing: 4) {
-                Text(album.title.isEmpty ? "Untitled" : album.title).font(title).lineLimit(2)
-                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).font(artist).foregroundStyle(artistStyle).lineLimit(1)
+                Text(album.title.isEmpty ? "Untitled" : album.title).font(.title3.bold()).lineLimit(2)
+                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).foregroundStyle(.secondary).lineLimit(1)
                 let release = [album.year, [album.label, album.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " ")]
                     .filter { !$0.isEmpty }
                     .joined(separator: " · ")
@@ -172,17 +161,32 @@ struct AlbumView: View {
                 Spacer(minLength: 8)
                 primaryAction(album)
             }
-            .frame(maxWidth: .infinity, minHeight: side, alignment: .leading)
-        }
-        #if os(macOS)
-        picker(selected)
-        #endif
+            .frame(maxWidth: .infinity, minHeight: 120, alignment: .leading)
         }
         .font(.body)
         .foregroundStyle(.primary)
         .textCase(nil)
         .listRowInsets(EdgeInsets())
         .padding(.bottom, 4)
+    }
+
+    @ViewBuilder private func cover(_ album: Album) -> some View {
+        if let cover = library.cover(album) {
+            AsyncImage(url: cover) { $0.resizable().scaledToFill() } placeholder: { Color.card }
+                // Applying another release rewrites the same file.
+                .id([album.cover, album.discogsId ?? album.musicbrainzId])
+        } else {
+            Image(systemName: "opticaldisc")
+                .font(.largeTitle)
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color.card)
+        }
+    }
+
+    /// Records imported from another device come without their takes: those sides show, but nothing plays or exports.
+    private func hasTake(_ album: Album, _ side: Side) -> Bool {
+        FileManager.default.fileExists(atPath: library.file(album, side.file).path(percentEncoded: false))
     }
 
     @ViewBuilder private func primaryAction(_ album: Album) -> some View {
@@ -213,9 +217,11 @@ struct AlbumView: View {
             }
         } else {
             VStack(alignment: .leading, spacing: 4) {
+                let takes = album.sides.allSatisfy { hasTake(album, $0) }
                 Button(album.lastExport == nil ? "Export" : "Export again", systemImage: "square.and.arrow.down") { library.export(id) }
                     .buttonStyle(.borderedProminent)
-                Text(album.format == .flac ? "FLAC" : "ALAC").font(.caption).foregroundStyle(.secondary)
+                    .disabled(!takes)
+                Text(takes ? album.format == .flac ? "FLAC" : "ALAC" : "Recordings not on this device").font(.caption).foregroundStyle(.secondary)
             }
         }
     }
@@ -455,9 +461,18 @@ private struct DetailField: View {
         var seen: Set<String> = [value]
         let chips = (online + photoSuggestions(photos: album.photos, field: field)).filter { seen.insert($0).inserted }
         VStack(alignment: .leading, spacing: 2) {
+            #if os(macOS)
+            LabeledContent(name) {
+                TextField(name, text: Binding(get: { value }, set: { set($0); typed = $0 }))
+                    .labelsHidden()
+                    .textFieldStyle(.plain)
+                    .multilineTextAlignment(.trailing)
+            }
+            #else
             Text(name).font(.caption).foregroundStyle(.secondary)
             TextField("", text: Binding(get: { value }, set: { set($0); typed = $0 }))
                 .accessibilityLabel(name)
+            #endif
             if !chips.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     HStack {
@@ -507,14 +522,300 @@ private struct SideStrip: View {
     let id: String
     let index: Int
     let side: Side
+    var height: CGFloat = 44
     @State private var peaks: [Float] = []
+    @State private var hovered: Double?
 
     var body: some View {
         Waveform(peaks: peaks, cuts: side.tracks.dropFirst().map { Double($0.start) / Double(max(side.frames, 1)) })
-            .frame(height: 44)
+            .frame(height: height)
+            #if os(macOS)
+            .overlay {
+                GeometryReader { geometry in
+                    Color.clear.contentShape(Rectangle()).onContinuousHover { phase in
+                        if case .active(let point) = phase { hovered = point.x / max(geometry.size.width, 1) } else { hovered = nil }
+                    }
+                }
+            }
+            .overlay(alignment: .topLeading) {
+                if let hovered, let number = side.tracks.lastIndex(where: { Double($0.start) <= hovered * Double(side.frames) }) {
+                    let track = side.tracks[number]
+                    Text("\(sideName(index: UInt32(index)))\(number + 1) \(track.title.isEmpty ? "Track \(number + 1)" : track.title) · \(duration(frames: track.end - track.start, rate: side.rate))")
+                        .font(.caption.weight(.semibold))
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.regularMaterial, in: .rect(cornerRadius: 4))
+                        .padding(4)
+                        .allowsHitTesting(false)
+                }
+            }
+            #endif
             .task(id: side.file) {
                 let (id, index, frames) = (id, UInt32(index), side.frames)
                 peaks = await library.detached { try $0.overview(album: id, side: index, from: 0, to: frames, buckets: 160) } ?? []
             }
     }
 }
+
+#if os(macOS)
+/// Music's album page: the cover beside the title and the record's actions, the sections under them in a readable width.
+extension AlbumView {
+    private func page(_ album: Album, _ selected: AlbumTab) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 28) {
+                macHeader(album)
+                picker(selected)
+                switch selected {
+                case .sides: macSides(album)
+                case .details: macDetails(album)
+                case .sound: macSound(album)
+                }
+            }
+            .frame(maxWidth: 1000, alignment: .leading)
+            .padding(32)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .navigationDestination(item: $editing) { SideView(id: id, index: $0) }
+    }
+
+    private func macHeader(_ album: Album) -> some View {
+        HStack(alignment: .top, spacing: 28) {
+            cover(album)
+                .frame(width: 240, height: 240)
+                .clipShape(.rect(cornerRadius: 12))
+                .shadow(color: .black.opacity(0.14), radius: 15, y: 12)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(album.title.isEmpty ? "Untitled" : album.title).font(.largeTitle.bold()).lineLimit(2)
+                Text(album.artist.isEmpty ? "Unknown artist" : album.artist).font(.title2).foregroundStyle(.tint).lineLimit(1)
+                let release = [album.year, [album.label, album.catalogueNumber].filter { !$0.isEmpty }.joined(separator: " "), album.country, album.size]
+                    .filter { !$0.isEmpty }
+                    .joined(separator: " · ")
+                if !release.isEmpty { Text(release).foregroundStyle(.secondary).lineLimit(1) }
+                Text(album.discogsId != nil ? "Discogs" : album.musicbrainzId != nil ? "MusicBrainz" : "Not identified")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 3)
+                    .background(Color.card, in: .capsule)
+                Spacer(minLength: 16)
+                HStack(alignment: .top, spacing: 10) {
+                    primaryAction(album).fixedSize()
+                    if recorder.album == nil, !album.sides.isEmpty { recordLink(album) }
+                    Menu(album.format == .flac ? "FLAC" : "ALAC") {
+                        Picker("Export as", selection: formatBinding(album)) {
+                            Text("FLAC").tag(Format.flac)
+                            Text("ALAC").tag(Format.alac)
+                        }
+                        .pickerStyle(.inline)
+                    }
+                    .fixedSize()
+                    if identified(album), !library.sources.isEmpty {
+                        Button(searching ? "Searching…" : "Change Release", systemImage: "arrow.triangle.2.circlepath") { search() }
+                            .disabled(searching)
+                    }
+                    more(album).menuIndicator(.hidden).fixedSize()
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
+            }
+            .frame(maxWidth: .infinity, minHeight: 240, alignment: .topLeading)
+        }
+    }
+
+    private func formatBinding(_ album: Album) -> Binding<Format> {
+        Binding(get: { album.format }, set: { format in library.change { try $0.setFormat(album: id, format: format) } })
+    }
+
+    /// As `play` finds it.
+    private func exported(_ album: Album) -> MusicAlbum? {
+        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
+        return music.albums.first { $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title) }
+    }
+
+    private func macSides(_ album: Album) -> some View {
+        let exported = exported(album)
+        let featured = album.sides.contains { $0.tracks.contains { !$0.artist.isEmpty && $0.artist != album.artist } }
+        return VStack(alignment: .leading, spacing: 36) {
+            ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in
+                let name = sideName(index: UInt32(index))
+                let take = hasTake(album, side)
+                VStack(alignment: .leading, spacing: 10) {
+                    Button { editing = index } label: {
+                        HStack(alignment: .firstTextBaseline, spacing: 6) {
+                            Text("Side \(name)").font(.title3.bold())
+                            Text("· \(side.tracks.count) tracks · \(duration(frames: side.frames, rate: side.rate))")
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                            if take { Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary) }
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .disabled(!take)
+                    SideStrip(id: id, index: index, side: side, height: 64)
+                    if !take {
+                        Label("This side's recording isn't on this Mac: it can't be edited or exported here.", systemImage: "info.circle")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
+                    if let warning = speedWarning(side, index: index) {
+                        Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
+                    }
+                    VStack(spacing: 0) {
+                        ForEach(Array(side.tracks.enumerated()), id: \.offset) { number, track in
+                            MacTrackRow(position: "\(name)\(number + 1)", title: track.title.isEmpty ? "Track \(number + 1)" : track.title,
+                                        artist: featured ? track.artist : nil, bpm: track.bpm, key: track.key,
+                                        time: duration(frames: track.end - track.start, rate: side.rate),
+                                        song: exported?.songs.first { $0.position == "\(name)\(number + 1)" }, songs: exported?.songs ?? [],
+                                        edit: take ? { editing = index } : nil)
+                        }
+                    }
+                }
+            }
+            if recorder.album == nil, !album.sides.isEmpty {
+                recordLink(album).buttonStyle(.bordered).controlSize(.large)
+            }
+        }
+    }
+
+    private func card<Content: View>(_ title: String, @ViewBuilder _ content: () -> Content) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title).font(.headline)
+            VStack(alignment: .leading, spacing: 10) { content() }
+                .padding(14)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(Color.card, in: .rect(cornerRadius: 10))
+        }
+    }
+
+    private func macDetails(_ album: Album) -> some View {
+        let release = VStack(alignment: .leading, spacing: 24) {
+            if identified(album) {
+                card("Release") {
+                    HStack(spacing: 12) {
+                        cover(album).frame(width: 56, height: 56).clipShape(.rect(cornerRadius: 8))
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text([album.artist, album.title].filter { !$0.isEmpty }.joined(separator: " – ")).font(.headline)
+                            Group {
+                                Text([album.label, album.catalogueNumber, album.country].filter { !$0.isEmpty }.joined(separator: " · "))
+                                Text([album.size, album.year].filter { !$0.isEmpty }.joined(separator: " · "))
+                            }
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                        }
+                    }
+                    if let discogsId = album.discogsId {
+                        Divider()
+                        ReleaseLink(name: "Discogs", code: "r\(discogsId)", url: "https://www.discogs.com/release/\(discogsId)")
+                        if library.discogsConnected { CollectionStatus(album: album) }
+                    }
+                    if let mbid = album.musicbrainzId {
+                        Divider()
+                        ReleaseLink(name: "MusicBrainz", code: mbid, url: "https://musicbrainz.org/release/\(mbid)")
+                    }
+                    undo
+                }
+                card("Sleeve photos") {
+                    SleevePhotos(id: id, prominent: false) { if !library.sources.isEmpty { search() } }
+                }
+            } else {
+                card("Identify") {
+                    SleevePhotos(id: id, prominent: true) { if !library.sources.isEmpty { search() } }
+                    if !library.sources.isEmpty {
+                        Button(searching ? "Searching…" : "Search Releases", systemImage: "magnifyingglass") { search() }
+                            .disabled(searching)
+                    }
+                    undo
+                    Text("The sleeve's and labels' text names the record and finds its release.").font(.footnote).foregroundStyle(.secondary)
+                }
+            }
+        }
+        let fields = card("Album") {
+            ForEach([(Field.artist, "Artist"), (.title, "Album title"), (.year, "Year"), (.label, "Label"),
+                     (.catalogueNumber, "Catalogue number"), (.barcode, "Barcode")], id: \.1) { field, name in
+                DetailField(album: album, field: field, name: name)
+                if field != .barcode { Divider() }
+            }
+        }
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .top, spacing: 24) {
+                release.frame(width: 420)
+                fields.frame(minWidth: 380, idealWidth: 420)
+            }
+            VStack(alignment: .leading, spacing: 24) {
+                release
+                fields
+            }
+        }
+    }
+
+    private func macSound(_ album: Album) -> some View {
+        VStack(alignment: .leading, spacing: 28) {
+            SoundControls(sound: album.sound) { sound in
+                library.change { try $0.setSound(album: id, track: nil, sound: sound) }
+            }
+            .tiles
+            card("Export as") {
+                Picker("Format", selection: formatBinding(album)) {
+                    Text("FLAC").tag(Format.flac)
+                    Text("ALAC").tag(Format.alac)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                Text("Into the “\(library.exports.lastPathComponent)” folder").font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+}
+
+/// A track on a side, like a row of Music's album page: double-clicked, its exported song plays.
+private struct MacTrackRow: View {
+    @Environment(Player.self) private var player
+    let position: String
+    let title: String
+    let artist: String?
+    let bpm: Double?
+    let key: String?
+    let time: String
+    let song: Song?
+    let songs: [Song]
+    /// Without the side's take, nothing to edit.
+    let edit: (() -> Void)?
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(position).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
+            Text(title).foregroundStyle(song != nil && player.current == song ? Color.accentColor : .primary).frame(maxWidth: .infinity, alignment: .leading)
+            if let artist { Text(artist).foregroundStyle(.secondary).frame(maxWidth: 220, alignment: .leading) }
+            Text(bpm.map { "\(Int($0.rounded()))" } ?? "").foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
+            Tempo(bpm: nil, key: key).frame(width: 44, alignment: .leading)
+            Text(time).foregroundStyle(.secondary).frame(width: 48, alignment: .trailing)
+        }
+        .lineLimit(1)
+        .monospacedDigit()
+        .padding(.horizontal, 10)
+        .frame(height: 34)
+        .background(hovered ? AnyShapeStyle(.quaternary.opacity(0.6)) : AnyShapeStyle(.clear), in: .rect(cornerRadius: 6))
+        .overlay(alignment: .bottom) { if !hovered { Divider().padding(.leading, 54) } }
+        .contentShape(Rectangle())
+        .onHover { hovered = $0 }
+        .onTapGesture(count: 2) { play() }
+        .contextMenu {
+            Button("Play", systemImage: "play") { play() }.disabled(song == nil)
+            Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { song.map { player.enqueue([$0], next: true) } }
+                .disabled(song == nil)
+            Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { song.map { player.enqueue([$0], next: false) } }
+                .disabled(song == nil)
+            Divider()
+            Button("Open Side Editor", systemImage: "waveform") { edit?() }.disabled(edit == nil)
+        }
+        .help(song == nil ? "Export the record to play this track" : "")
+    }
+
+    private func play() {
+        if let song, let index = songs.firstIndex(of: song) { player.play(songs, from: index) }
+    }
+}
+#endif

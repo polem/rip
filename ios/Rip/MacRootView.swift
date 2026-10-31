@@ -99,6 +99,7 @@ struct MacRootView: View {
     @Environment(Library.self) private var library
     @Environment(Recorder.self) private var recorder
     @Environment(Music.self) private var music
+    @Environment(Player.self) private var player
     @FocusState private var searchFocused: Bool
 
     var body: some View {
@@ -154,6 +155,12 @@ struct MacRootView: View {
         }
         .toolbar {
             ToolbarItem(placement: .principal) { MacPlayer() }
+        }
+        // Lists and tables take Space before the menus do; text fields keep it, handling it first.
+        .onKeyPress(.space) {
+            guard player.current != nil else { return .ignored }
+            player.toggle()
+            return .handled
         }
         .formStyle(.grouped)
         .frame(minWidth: 1000, minHeight: 640)
@@ -286,8 +293,12 @@ private struct MacSongs: View {
         Table(songs, selection: $selection, sortOrder: $order) {
             TableColumn("Title", value: \.title) { song in
                 HStack(spacing: 8) {
-                    Cover(image: albums[song.id]?.cover, radius: 4).frame(width: 24, height: 24)
-                    Text(song.title).foregroundStyle(player.current == song ? Color.accentColor : .primary)
+                    if player.current == song {
+                        Image(systemName: "speaker.wave.2.fill").frame(width: 24, height: 24)
+                    } else {
+                        Cover(image: albums[song.id]?.cover, radius: 4).frame(width: 24, height: 24)
+                    }
+                    Text(song.title)
                 }
             }
             .width(min: 160, ideal: 260)
@@ -373,7 +384,7 @@ private struct MacPlayer: View {
             .disabled(song == nil)
             HStack(spacing: 0) {
                 if let song {
-                    Cover(image: song.artwork.flatMap(Image.init(data:)), radius: 6).frame(width: 36, height: 36).padding(.leading, 2)
+                    Cover(image: song.artwork.flatMap(Image.init(data:)), radius: 5).frame(width: 32, height: 32).padding(.leading, 3)
                     VStack(spacing: 2) {
                         Text(song.title).font(.subheadline.weight(.semibold))
                         if hovered {
@@ -396,7 +407,7 @@ private struct MacPlayer: View {
                     Image(systemName: "opticaldisc").font(.title3).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
                 }
             }
-            .frame(width: 400, height: 40)
+            .frame(width: 400, height: 38)
             .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 8))
             .onHover { hovered = $0 }
             HStack(spacing: 6) {

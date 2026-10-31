@@ -7,7 +7,7 @@ extension Color {
     static let card = Color(uiColor: .secondarySystemGroupedBackground)
     #else
     static let grouped = Color(nsColor: .windowBackgroundColor)
-    static let card = Color(nsColor: .controlBackgroundColor)
+    static let card = Color(nsColor: .quaternarySystemFill)
     #endif
 }
 

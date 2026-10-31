@@ -223,7 +223,7 @@ struct MusicAlbumView: View {
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 12)
+            .listRowInsets(EdgeInsets(top: 12, leading: 20, bottom: 0, trailing: 20))
             #else
             VStack(spacing: 8) {
                 Cover(image: album.cover, radius: 20).frame(width: 240, height: 240).shadow(color: .black.opacity(0.14), radius: 15, y: 12)

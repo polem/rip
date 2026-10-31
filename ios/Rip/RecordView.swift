@@ -137,6 +137,11 @@ struct RecordView: View {
     private var dock: some View {
         @Bindable var library = library
         let disabled = recorder.busy || (readingLabel && !recorder.recording)
+        #if os(macOS)
+        let height: CGFloat = 36
+        #else
+        let height: CGFloat = 56
+        #endif
         return HStack {
             Toggle(isOn: $library.listen) { Label("Listen", systemImage: "headphones") }
                 .font(.subheadline.weight(.semibold))
@@ -155,7 +160,7 @@ struct RecordView: View {
                     .font(.callout.bold())
                     .foregroundStyle(.white)
                     .padding(.horizontal, 24)
-                    .frame(height: 56)
+                    .frame(height: height)
                     .background(.tint, in: Capsule())
                     .shadow(color: .accentColor.opacity(0.25), radius: 6, y: 4)
             }
