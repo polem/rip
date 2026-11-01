@@ -1,6 +1,7 @@
 //! `Store` on disk: `<library>/<album>/album.json` beside its sides' takes, 24-bit FLAC each with its levels (WAV
 //! for those recorded before #82), and tracks exported as tagged FLAC or ALAC into the music folder.
 
+mod audio;
 mod flac;
 mod levels;
 mod tags;
@@ -17,6 +18,7 @@ use rip_core::sound::Processor;
 use rip_core::{Album, Candidate, Export, Level, Second};
 use tempfile::NamedTempFile;
 
+pub use audio::open_audio;
 pub use tags::tag;
 
 const BITS: u16 = 24;

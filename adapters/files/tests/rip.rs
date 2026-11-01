@@ -2,8 +2,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use anyhow::Result;
-use rip_core::ports::{Capture, Glitches, Input, Opened};
-use rip_core::{Field, Ripper};
+use rip_core::ports::{Capture, Glitches, Input, Opened, Store};
+use rip_core::{Field, Ripper, StopReason};
 use rtrb::Producer;
 use store_files::Files;
 
@@ -147,4 +147,47 @@ fn a_side_left_by_a_killed_app_is_found_again() {
     // Up to the last whole FLAC block.
     assert_eq!(side.frames, 79 * 8000 / 4096 * 4096);
     assert_eq!(side.tracks.len(), 2);
+}
+
+#[test]
+fn an_imported_file_becomes_a_side_split_at_its_gap() {
+    let library = tempfile::tempdir().unwrap();
+    let music = tempfile::tempdir().unwrap();
+    let store = Arc::new(Files::new(library.path(), music.path()));
+    let ripper = Ripper::new(Arc::new(Turntable), store.clone(), Vec::new(), None).unwrap();
+    let id = ripper.create_album().unwrap().id;
+    let wav = library.path().join("side.wav");
+    let spec = hound::WavSpec {
+        channels: 1,
+        sample_rate: RATE,
+        bits_per_sample: 16,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::create(&wav, spec).unwrap();
+    for (seconds, playing) in [(1, false), (35, true), (2, false), (40, true), (1, false)] {
+        for i in 0..seconds * RATE {
+            let song = (i as f32 * 440.0 * std::f32::consts::TAU / RATE as f32).sin() * 16_000.0;
+            let groove = if i % 2 == 0 { 30 } else { -30 };
+            writer
+                .write_sample(if playing { song as i16 } else { groove })
+                .unwrap();
+        }
+    }
+    writer.finalize().unwrap();
+
+    let audio = store_files::open_audio(&wav).unwrap();
+    assert_eq!(
+        (audio.rate, audio.frames, audio.lossy),
+        (RATE, Some(79 * 8000), false)
+    );
+    ripper.import_side(&id, audio).unwrap();
+    while ripper.status().recording {
+        std::thread::yield_now();
+    }
+    assert_eq!(ripper.status().stop_reason, Some(StopReason::EndOfFile));
+    let album = ripper.stop().unwrap();
+
+    let side = &album.sides[0];
+    assert_eq!((side.frames, side.tracks.len()), (79 * 8000, 2));
+    assert_eq!(store.levels(&id, &side.file).unwrap().len(), 79 * 20);
 }

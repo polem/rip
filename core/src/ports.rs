@@ -159,6 +159,19 @@ pub struct SubmissionStatus {
 /// What fingerprints are taken at: Chromaprint's own rate, so the adapter resamples nothing.
 pub const FINGERPRINT_RATE: u32 = 11_025;
 
+/// An audio file's sound, decoded as it is pulled.
+pub struct Audio {
+    pub rate: u32,
+    /// As the file tells it, when it does.
+    pub frames: Option<u64>,
+    /// Decoded from MP3 or AAC: not the sound of the record.
+    pub lossy: bool,
+    /// Its stereo frames, a few at a time.
+    pub pcm: Decoding,
+}
+
+pub type Decoding = Box<dyn Iterator<Item = Result<Vec<[f32; 2]>>> + Send>;
+
 pub trait TakeWriter: Send {
     fn write(&mut self, frames: &[[f32; 2]], levels: &[Level]) -> Result<()>;
     /// Makes what is written so far readable, should the app be killed.

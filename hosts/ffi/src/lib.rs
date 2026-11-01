@@ -6,6 +6,7 @@ mod android;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -257,6 +258,7 @@ pub enum StopReason {
     Silence,
     LockedGroove,
     Unplugged,
+    EndOfFile,
 }
 
 #[uniffi::remote(Record)]
@@ -285,6 +287,15 @@ pub struct Corner {
 pub struct TrackIndex {
     pub side: u32,
     pub track: u32,
+}
+
+/// An audio file being imported as a side.
+#[derive(uniffi::Record)]
+pub struct Import {
+    /// As the file tells it, when it does.
+    pub frames: Option<u64>,
+    /// MP3 or AAC: not lossless.
+    pub lossy: bool,
 }
 
 #[uniffi::remote(Record)]
@@ -550,6 +561,18 @@ impl Ripper {
         Ok(self
             .ripper
             .listen(&album, input.as_deref(), usize::from(pair))?)
+    }
+
+    /// Imports the audio file at `path` as a new side, as `start` records one, polled by `status` until it ends as
+    /// `StopReason::EndOfFile`: the file is read until then.
+    pub fn import_side(&self, album: String, path: String) -> Result<Import> {
+        let audio = store_files::open_audio(Path::new(&path))?;
+        let import = Import {
+            frames: audio.frames,
+            lossy: audio.lossy,
+        };
+        self.ripper.import_side(&album, audio)?;
+        Ok(import)
     }
 
     pub fn begin(&self) {

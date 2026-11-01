@@ -11,7 +11,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
-use rtrb::{Consumer, RingBuffer};
+use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
 
 use crate::album::{
@@ -26,8 +26,8 @@ use crate::loudness::{self, Loudness};
 use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing, TrackWav, album_gain};
 use crate::ports::{
-    Capture, Catalog, Collection, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store,
-    Submission, SubmissionStatus, TakeWriter,
+    Audio, Capture, Catalog, Collection, Decoding, FINGERPRINT_RATE, Fingerprints, Glitches, Input,
+    Opened, Playback, Store, Submission, SubmissionStatus, TakeWriter,
 };
 use crate::release::{Candidate, Criteria, Release, ReleaseTrack, Source};
 use crate::sound::{Sound, normalising_gain};
@@ -181,6 +181,8 @@ pub enum StopReason {
     LockedGroove,
     /// The input went away.
     Unplugged,
+    /// The imported file is all written.
+    EndOfFile,
 }
 
 struct Recording {
@@ -673,13 +675,19 @@ impl Ripper {
     /// Records a new side of `album` from the stereo pair `pair` of `input`, the system's default when `None`.
     pub fn start(&self, album: &str, input: Option<&str>, pair: usize) -> Result<()> {
         let auto_start = self.auto_start.load(Ordering::Relaxed);
-        self.open(album, input, pair, auto_start.then_some(true))
+        self.open(album, input, pair, auto_start.then_some(true), None)
+    }
+
+    /// Writes `audio` as a new side of `album`, as fast as it decodes, its levels and tracks found as a recording's:
+    /// it ends as `StopReason::EndOfFile`, and `stop` cancels it as it ends a recording.
+    pub fn import_side(&self, album: &str, audio: Audio) -> Result<()> {
+        self.open(album, None, 0, None, Some(audio))
     }
 
     /// Opens the input as `start` does, armed but waiting for `begin` rather than the record: its meters run and it is
     /// listened to.
     pub fn listen(&self, album: &str, input: Option<&str>, pair: usize) -> Result<()> {
-        self.open(album, input, pair, Some(false))
+        self.open(album, input, pair, Some(false), None)
     }
 
     /// Starts the take of an open input now: an armed recording's with the `PRE_ROLL_SECONDS` before, a listened
@@ -691,13 +699,14 @@ impl Ripper {
     }
 
     /// Opens the input for a new side, `armed` to wait for the record when `Some(true)`, for `begin` when
-    /// `Some(false)`.
+    /// `Some(false)`; takes `audio` rather than the input when given.
     fn open(
         &self,
         album: &str,
         input: Option<&str>,
         pair: usize,
         armed: Option<bool>,
+        audio: Option<Audio>,
     ) -> Result<()> {
         let mut recording = self.recording.lock().unwrap();
         self.stop_playback()?;
@@ -725,14 +734,26 @@ impl Ripper {
             ..Shared::default()
         });
         let rate = self.sample_rate.load(Ordering::Relaxed);
-        let opened = self.capture.open(
-            input,
-            pair,
-            (rate > 0).then_some(rate),
-            producer,
-            Arc::clone(&self.monitor),
-            Arc::clone(&shared.glitches),
-        )?;
+        let (opened, import) = match audio {
+            Some(audio) => (
+                Opened {
+                    rate: audio.rate,
+                    stream: Box::new(()),
+                },
+                Some((audio.pcm, producer)),
+            ),
+            None => (
+                self.capture.open(
+                    input,
+                    pair,
+                    (rate > 0).then_some(rate),
+                    producer,
+                    Arc::clone(&self.monitor),
+                    Arc::clone(&shared.glitches),
+                )?,
+                None,
+            ),
+        };
         let factor = (opened.rate / ANALYSIS_RATE).max(1);
         shared.analysis.lock().unwrap().rate = opened.rate / factor;
         let state = match armed {
@@ -762,7 +783,12 @@ impl Ripper {
                 sum: 0.0,
                 count: 0,
             },
-            stop_after_silence: self.stop_after_silence.load(Ordering::Relaxed),
+            // A file plays to its end, past its silences and run-out groove.
+            stop_after_silence: match import {
+                Some(_) => 0,
+                None => self.stop_after_silence.load(Ordering::Relaxed),
+            },
+            import,
             shared: Arc::clone(&shared),
             log: Log::new(opened.rate),
         };
@@ -1860,6 +1886,8 @@ fn resample(samples: &[f32], from: u32, to: u32) -> Vec<i16> {
 struct Writer {
     stream: Option<Box<dyn Any + Send>>,
     frames: Consumer<[f32; 2]>,
+    /// An imported file's frames, pushed to `frames` as they decode.
+    import: Option<(Decoding, Producer<[f32; 2]>)>,
     state: State,
     store: Arc<dyn Store>,
     album: String,
@@ -1889,6 +1917,22 @@ impl Writer {
                 if self.shared.stop.load(Ordering::Acquire) {
                     // Closed before the last read: what the callback pushed until then is all written.
                     self.stream = None;
+                }
+                if let Some((pcm, frames)) = &mut self.import
+                    && self.stream.is_some()
+                {
+                    match pcm.next().transpose()? {
+                        Some(decoded) => {
+                            frames
+                                .write_chunk_uninit(decoded.len())?
+                                .fill_from_iter(decoded);
+                        }
+                        None => {
+                            self.stream = None;
+                            self.log.decide("stop: end of the file".to_string());
+                            let _ = self.shared.stop_reason.set(StopReason::EndOfFile);
+                        }
+                    }
                 }
                 let available = self.frames.slots();
                 if available == 0 && self.shared.glitches.unplugged.load(Ordering::Acquire) {
