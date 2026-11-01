@@ -4,20 +4,22 @@ const WIDTH: usize = 480;
 const HEIGHT: usize = 360;
 /// The camera's focal length, in pixels.
 const FOCAL: f32 = 400.0;
-/// A tilt of 40°.
-const TILT: (f32, f32) = (0.643, 0.766);
+/// A tilt of 40°, as its sine and cosine.
+const STEEP: (f32, f32) = (0.643, 0.766);
+/// A tilt of 28°.
+const SLANTED: (f32, f32) = (0.469, 0.883);
 /// The label's centre, in millimetres from the camera.
 const LABEL: [f32; 3] = [20.0, -10.0, 200.0];
 
 /// Where pixel (`x`, `y`) of the photo is on the record, in millimetres from its centre: the record lies `LABEL` away
-/// from the camera, tilted by `TILT` about the photo's horizontal.
-fn on_record(x: f32, y: f32) -> [f32; 2] {
+/// from the camera, tilted by `tilt` about the photo's horizontal.
+fn on_record(tilt: (f32, f32), x: f32, y: f32) -> [f32; 2] {
     let ray = [
         (x - WIDTH as f32 / 2.0) / FOCAL,
         (y - HEIGHT as f32 / 2.0) / FOCAL,
         1.0,
     ];
-    let (sin, cos) = TILT;
+    let (sin, cos) = tilt;
     let normal = [0.0, sin, cos];
     let dot = |a: [f32; 3], b: [f32; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
     let t = dot(normal, LABEL) / dot(normal, ray);
@@ -29,14 +31,12 @@ fn on_record(x: f32, y: f32) -> [f32; 2] {
     [off[0], dot(off, [0.0, cos, -sin])]
 }
 
-/// An RGBA photo whose pixels are as grey as `shade` says of the point they show.
-fn photo(shade: impl Fn([f32; 2]) -> u8) -> Vec<u8> {
+/// An RGBA photo at `tilt` whose pixels are as grey as `shade` says of the point they show.
+fn photo(tilt: (f32, f32), shade: impl Fn([f32; 2]) -> u8) -> Vec<u8> {
     (0..WIDTH * HEIGHT)
         .flat_map(|i| {
-            let grey = shade(on_record(
-                (i % WIDTH) as f32 + 0.5,
-                (i / WIDTH) as f32 + 0.5,
-            ));
+            let at = on_record(tilt, (i % WIDTH) as f32 + 0.5, (i / WIDTH) as f32 + 0.5);
+            let grey = shade(at);
             [grey, grey, grey, 255]
         })
         .collect()
@@ -51,7 +51,7 @@ fn letter([x, y]: [f32; 2]) -> bool {
 
 #[test]
 fn a_label_photographed_at_an_angle_is_squared_around_its_centre() {
-    let rgba = photo(|at| {
+    let rgba = photo(STEEP, |at| {
         let radius = at[0].hypot(at[1]);
         match radius {
             r if r < 4.0 => 10,
@@ -64,7 +64,7 @@ fn a_label_photographed_at_an_angle_is_squared_around_its_centre() {
 
     let corners = label_corners(&rgba, WIDTH, HEIGHT).expect("a label");
 
-    let flat = corners.map(|[x, y]| on_record(x * WIDTH as f32, y * HEIGHT as f32));
+    let flat = corners.map(|[x, y]| on_record(STEEP, x * WIDTH as f32, y * HEIGHT as f32));
     for (corner, next) in flat.iter().zip(flat.iter().cycle().skip(1)) {
         let (from_centre, side) = (
             corner[0].hypot(corner[1]),
@@ -77,14 +77,14 @@ fn a_label_photographed_at_an_angle_is_squared_around_its_centre() {
 
 #[test]
 fn a_photo_of_text_without_a_label_has_none() {
-    let rgba = photo(|at| if letter(at) { 40 } else { 200 });
+    let rgba = photo(STEEP, |at| if letter(at) { 40 } else { 200 });
 
     assert_eq!(label_corners(&rgba, WIDTH, HEIGHT), None);
 }
 
 #[test]
 fn a_sleeve_photographed_at_an_angle_on_a_busy_table_is_found_with_its_corners_out_of_the_photo() {
-    let rgba = photo(|[x, y]| match x.abs().max(y.abs()) {
+    let rgba = photo(SLANTED, |[x, y]| match x.abs().max(y.abs()) {
         r if r < 70.0 && letter([x, y]) => 50,
         r if r < 80.0 => 200,
         _ if letter([x * 2.0, y * 3.0]) => 100,
@@ -93,7 +93,7 @@ fn a_sleeve_photographed_at_an_angle_on_a_busy_table_is_found_with_its_corners_o
 
     let corners = sleeve_corners(&rgba, WIDTH, HEIGHT).expect("a sleeve");
 
-    for [x, y] in corners.map(|[x, y]| on_record(x * WIDTH as f32, y * HEIGHT as f32)) {
+    for [x, y] in corners.map(|[x, y]| on_record(SLANTED, x * WIDTH as f32, y * HEIGHT as f32)) {
         assert!(
             (x.abs() - 80.0).abs() < 5.0 && (y.abs() - 80.0).abs() < 5.0,
             "{corners:?}"

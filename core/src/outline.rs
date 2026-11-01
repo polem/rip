@@ -97,7 +97,7 @@ pub fn sleeve_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vecto
         .map(|(i, j)| (lines[i], lines[j]))
         .filter(|(a, b)| {
             let ((normal, at), (other, other_at)) = (foot(a), foot(b));
-            dot(normal, other).abs() > 0.75 && dot(sub(other_at, at), normal).abs() > 0.4 * short
+            dot(normal, other).abs() > 0.85 && dot(sub(other_at, at), normal).abs() > 0.4 * short
         })
         .collect();
     let inside = |p: Vector| (0.0..w as f32).contains(&p[0]) && (0.0..h as f32).contains(&p[1]);
@@ -164,7 +164,7 @@ pub fn sleeve_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vecto
                 && area >= 0.3 * (w * h) as f32
                 && seen
                 && support >= 1.8)
-                .then_some((support, corners))
+                .then_some((support * area, corners))
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))?;
     Some(corners.map(|c| relative(c, step, width, height)))
@@ -205,7 +205,7 @@ fn lines(edges: &[Edge], w: usize, h: usize) -> Vec<(f32, f32)> {
         if !found.iter().any(close) {
             found.push((angle, distance));
         }
-        if found.len() == 24 {
+        if found.len() == 16 {
             break;
         }
     }
