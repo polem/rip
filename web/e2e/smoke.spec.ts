@@ -216,3 +216,44 @@ test('records live in the folder picked, laid out as the Mac app keeps them, and
   await page.getByRole('link', { name: 'Records' }).click()
   await expect(page.getByText('No records yet')).toBeVisible()
 })
+
+test.describe('on a phone', () => {
+  test.use({ viewport: { width: 390, height: 844 } })
+
+  test('no page scrolls sideways', async ({ page }) => {
+    const fits = async () =>
+      expect(
+        await page.evaluate(() => {
+          const main = document.querySelector('main')!
+          return [document.documentElement.scrollWidth, main.scrollWidth - main.clientWidth]
+        }),
+      ).toEqual([390, 0])
+    const tabs = page.getByRole('navigation')
+    await page.goto('/records')
+    await page.getByRole('button', { name: 'New record' }).click()
+    await page.getByTestId('import').setInputFiles({ name: 'side-a.wav', mimeType: 'audio/wav', buffer: side() })
+    await expect(page.getByTestId('tracks').getByRole('listitem')).toHaveCount(2, { timeout: 120_000 })
+    await fits()
+    await page.getByRole('tab', { name: 'Details' }).click()
+    await fits()
+    await page.getByRole('tab', { name: 'Sound' }).click()
+    await page.getByRole('button', { name: 'Fine-tune' }).click()
+    await fits()
+    await tabs.getByRole('link', { name: 'Records' }).click()
+    await expect(page.getByRole('main').getByRole('listitem')).toHaveCount(1)
+    await fits()
+    await tabs.getByRole('link', { name: 'Albums' }).click()
+    await expect(page.getByRole('heading', { name: 'Albums' })).toBeVisible()
+    await fits()
+    await tabs.getByRole('link', { name: 'Songs' }).click()
+    await expect(page.getByRole('heading', { name: 'Songs' })).toBeVisible()
+    await fits()
+    await tabs.getByRole('link', { name: 'Recording' }).click()
+    await page.getByRole('button', { name: 'Allow audio inputs' }).click()
+    await expect(page.getByText(/kHz, \d+ channels/)).toBeVisible()
+    await fits()
+    await tabs.getByRole('link', { name: 'Settings' }).click()
+    await expect(page.getByRole('heading', { name: 'Settings' })).toBeVisible()
+    await fits()
+  })
+})

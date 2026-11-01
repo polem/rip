@@ -25,15 +25,15 @@ function Records() {
     await navigate({ to: '/records/$id', params: { id: album.id } })
   }
   return (
-    <div className="mx-auto max-w-3xl p-8">
-      <header className="mb-4 flex items-center gap-4">
+    <div className="mx-auto max-w-3xl p-4 md:p-8">
+      <header className="mb-4 flex flex-wrap items-center gap-4">
         <h1 className="text-2xl font-bold">Records</h1>
         <span className="flex-1" />
         {albums.length > 0 && (
           <Input
             type="search"
             placeholder="Search"
-            className="max-w-60"
+            className="order-last md:order-none md:max-w-60"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />

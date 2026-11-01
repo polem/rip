@@ -2,6 +2,7 @@ import { Loader2, Pause, Play } from 'lucide-react'
 import { createContext, type ReactNode, useContext, useEffect, useRef, useState } from 'react'
 import { duration } from '@/components/bits'
 import { type Album, rip } from '@/lib/rip'
+import { cn } from '@/lib/utils'
 
 type Playing = { album: Album; side: number; track: number }
 
@@ -68,16 +69,16 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 }
 
 /** The toolbar's player: the track playing, its time, and play or pause. */
-export function Toolbar() {
+export function Toolbar({ className }: { className: string }) {
   const { playing, frame, paused, loading, toggle } = usePlayer()
   if (!playing) return null
   const side = playing.album.sides[playing.side]
   const track = side.tracks[playing.track]
   const length = track.end - track.start
   return (
-    <div className="glass sticky top-3 z-10 mx-auto mt-3 flex w-[min(36rem,calc(100%-2rem))] items-center gap-3 rounded-full px-3 py-2">
+    <div className={cn('glass z-10 flex items-center gap-3 rounded-full px-3 py-2', className)}>
       <button
-        className="flex size-9 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground"
+        className="flex size-11 shrink-0 items-center justify-center rounded-full bg-primary text-primary-foreground md:size-9"
         aria-label={paused ? 'Play' : 'Pause'}
         onClick={toggle}
       >

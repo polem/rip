@@ -18,14 +18,14 @@ function Songs() {
   )
   const songs = all.filter(({ album, track }) => matches(query, track.title, track.artist || album.artist, album.title))
   return (
-    <div className="mx-auto max-w-3xl p-8">
-      <header className="mb-4 flex items-center justify-between gap-4">
+    <div className="mx-auto max-w-3xl p-4 md:p-8">
+      <header className="mb-4 flex flex-wrap items-center justify-between gap-4">
         <h1 className="text-2xl font-bold">Songs</h1>
         {all.length > 0 && (
           <Input
             type="search"
             placeholder="Search"
-            className="max-w-60"
+            className="order-last md:order-none md:max-w-60"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
           />

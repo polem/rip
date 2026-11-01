@@ -14,7 +14,7 @@ const FIELDS: [Field, keyof Album, string][] = [
 
 export function Details({ album, change }: { album: Album; change: Change }) {
   return (
-    <Card className="grid grid-cols-2 gap-4">
+    <Card className="grid gap-4 md:grid-cols-2">
       {FIELDS.map(([field, key, label]) => (
         <div key={field} className="flex flex-col gap-1.5">
           <Label htmlFor={field}>{label}</Label>

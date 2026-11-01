@@ -19,13 +19,13 @@ function Library() {
     await navigate({ to: '/records' })
   }
   return (
-    <div className="mx-auto max-w-md p-8 text-center">
+    <div className="mx-auto max-w-md p-4 text-center md:p-8">
       <FolderOpen className="mx-auto mb-4 size-10 text-muted-foreground" />
       <h1 className="mb-2 text-2xl font-bold">“{picked.folder.name}”</h1>
       <p className="mb-6 text-muted-foreground">
         Rip keeps your records in this folder, and needs your leave to open it again.
       </p>
-      <div className="flex justify-center gap-2">
+      <div className="flex flex-wrap justify-center gap-2">
         <Button
           onClick={async () => {
             if ((await picked.folder.requestPermission({ mode: 'readwrite' })) === 'granted') await open()

@@ -11,7 +11,7 @@ export const Route = createRootRoute({
   head: () => ({
     meta: [
       { charSet: 'utf-8' },
-      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1, viewport-fit=cover' },
       { title: 'Rip' },
     ],
     links: [{ rel: 'stylesheet', href: css }],
@@ -50,7 +50,8 @@ function Shell({ children }: { children: ReactNode }) {
 }
 
 const item =
-  'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground/80 hover:bg-accent data-[status=active]:bg-primary/10 data-[status=active]:text-primary data-[status=active]:font-semibold'
+  'flex min-h-12 flex-1 flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted-foreground data-[status=active]:text-primary md:min-h-0 md:flex-none md:flex-row md:justify-start md:gap-2 md:rounded-md md:px-2 md:py-1.5 md:text-sm md:font-normal md:text-foreground/80 md:hover:bg-accent md:data-[status=active]:bg-primary/10 md:data-[status=active]:font-semibold md:data-[status=active]:text-primary'
+const icon = 'size-6 md:size-4'
 
 function Layout() {
   const { theme } = useSettings()
@@ -81,29 +82,30 @@ function Layout() {
   }, [navigate])
   return (
     <PlayerProvider>
-      <div className="flex h-dvh">
-        <nav className="flex w-52 shrink-0 flex-col gap-0.5 border-r bg-card/60 p-3 pt-6">
+      <div className="flex h-dvh flex-col pr-[env(safe-area-inset-right)] pl-[env(safe-area-inset-left)] md:flex-row">
+        <nav className="order-last flex shrink-0 border-t bg-card/80 pb-[env(safe-area-inset-bottom)] backdrop-blur md:order-none md:w-52 md:flex-col md:gap-0.5 md:border-t-0 md:border-r md:bg-card/60 md:p-3 md:pt-6 md:backdrop-blur-none">
           <Link to="/records" className={item}>
-            <Disc3 className="size-4" /> Records
+            <Disc3 className={icon} /> Records
           </Link>
           <Link to="/recording" className={item}>
-            <Mic className="size-4" /> Recording
+            <Mic className={icon} /> Recording
           </Link>
-          <p className="mt-4 mb-1 px-2 text-xs font-semibold text-muted-foreground">Library</p>
+          <p className="mt-4 mb-1 hidden px-2 text-xs font-semibold text-muted-foreground md:block">Library</p>
           <Link to="/albums" className={item}>
-            <Library className="size-4" /> Albums
+            <Library className={icon} /> Albums
           </Link>
           <Link to="/songs" className={item}>
-            <Music className="size-4" /> Songs
+            <Music className={icon} /> Songs
           </Link>
-          <Link to="/settings" className={`${item} mt-auto`} title="Settings (⌘,)">
-            <Settings className="size-4" /> Settings
+          <Link to="/settings" className={`${item} md:mt-auto`} title="Settings (⌘,)">
+            <Settings className={icon} /> Settings
           </Link>
         </nav>
-        <main className="min-w-0 flex-1 overflow-y-auto">
-          <Toolbar />
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto pt-[env(safe-area-inset-top)] md:pt-0">
+          <Toolbar className="sticky top-3 mx-auto mt-3 hidden w-[min(36rem,calc(100%-2rem))] md:flex" />
           <Outlet />
         </main>
+        <Toolbar className="mx-3 mb-2 md:hidden" />
       </div>
     </PlayerProvider>
   )

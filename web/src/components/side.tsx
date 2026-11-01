@@ -33,9 +33,9 @@ export function SideCard({
 
   return (
     <Card>
-      <div className="mb-3 flex items-center gap-2">
+      <div className="mb-3 flex flex-wrap items-center gap-x-2">
         <h2 className="text-lg font-semibold">Side {sideName(index)}</h2>
-        <span className="text-sm text-muted-foreground">
+        <span className="order-last w-full text-sm text-muted-foreground md:order-none md:w-auto">
           {duration(side.frames, side.rate)} · {side.tracks.length} track{side.tracks.length === 1 ? '' : 's'} ·{' '}
           {side.rate / 1000} kHz
         </span>
@@ -65,7 +65,7 @@ export function SideCard({
         {side.tracks.map((track, t) => (
           <li key={`${track.start}-${track.end}-${track.title}`} className="flex items-center gap-3 py-2">
             <button
-              className="group flex w-6 justify-end text-sm text-muted-foreground"
+              className="group -my-2 flex h-11 w-8 shrink-0 items-center justify-end text-sm text-muted-foreground md:my-0 md:h-auto md:w-6"
               aria-label={playing === t && !player.paused ? `Pause track ${t + 1}` : `Play track ${t + 1}`}
               onClick={() => (playing === t ? player.toggle() : player.play(album, index, t))}
             >
@@ -79,7 +79,7 @@ export function SideCard({
               )}
             </button>
             <input
-              className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-[15px] outline-none focus:bg-secondary"
+              className="min-w-0 flex-1 rounded bg-transparent px-1 py-0.5 text-base outline-none focus:bg-secondary md:text-[15px]"
               defaultValue={track.title}
               placeholder={`Track ${t + 1}`}
               aria-label={`Title of track ${t + 1}`}

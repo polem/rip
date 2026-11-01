@@ -1,7 +1,7 @@
 import { Label } from '@/components/ui/label'
 import { setSettings, useSettings } from '@/lib/settings'
 
-export const select = 'h-9 rounded-md border bg-card px-2 text-sm'
+export const select = 'h-11 min-w-0 rounded-md border bg-card px-2 text-base md:h-9 md:text-sm'
 
 /** The input and, once its channels are known, the pair recorded from: the settings' default, as last chosen. */
 export function InputFields({

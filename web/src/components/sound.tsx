@@ -35,7 +35,7 @@ export function SoundControls({ sound, set }: { sound: Sound; set: (changed: Par
 
   return (
     <Card className="flex flex-col gap-5">
-      <div className="grid grid-cols-3 gap-2.5 lg:grid-cols-6">
+      <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3 lg:grid-cols-6">
         {COLOURS.map(([colour, summary]) => (
           <button
             key={colour}
@@ -71,7 +71,7 @@ export function SoundControls({ sound, set }: { sound: Sound; set: (changed: Par
         <ChevronRight className={cn('size-4 transition-transform', open && 'rotate-90')} /> Fine-tune
       </button>
       {open && (
-        <div className="grid max-w-2xl grid-cols-2 gap-x-10 gap-y-4">
+        <div className="grid max-w-2xl gap-x-10 gap-y-4 md:grid-cols-2">
           {FINE_TUNE.map(([toggle, label, amount]) => (
             <div key={toggle} className="flex flex-col gap-2">
               <div className="flex items-center gap-2">

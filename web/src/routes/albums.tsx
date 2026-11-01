@@ -10,10 +10,10 @@ export const Route = createFileRoute('/albums')({
 function Albums() {
   const albums = Route.useLoaderData()
   return (
-    <div className="p-8">
+    <div className="p-4 md:p-8">
       <h1 className="mb-4 text-2xl font-bold">Albums</h1>
       {albums.length === 0 && <p className="text-muted-foreground">Albums show here once a record has tracks.</p>}
-      <ul className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-5">
+      <ul className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-4 md:gap-5">
         {albums.map((album) => (
           <li key={album.id}>
             <Link to="/records/$id" params={{ id: album.id }}>

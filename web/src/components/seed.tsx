@@ -21,7 +21,7 @@ export function Seed({ files }: { files: SeedFile[] }) {
     }
   }
   return (
-    <div className="flex items-center gap-3">
+    <div className="flex flex-wrap items-center gap-3">
       <Button variant="outline" onClick={load} disabled={!!copied}>
         Load sample library
       </Button>

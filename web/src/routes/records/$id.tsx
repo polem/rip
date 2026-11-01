@@ -71,61 +71,57 @@ function Record() {
   }
 
   return (
-    <div className="mx-auto max-w-4xl p-8">
-      <header className="mb-6 flex gap-5">
-        <Art id={album.id} cover={cover} className="size-28 rounded-[14px]" />
-        <div className="min-w-0 flex-1">
-          <h1 className="truncate text-2xl font-bold">{albumName(album)}</h1>
-          <p className="truncate text-muted-foreground">
+    <div className="mx-auto max-w-4xl p-4 md:p-8">
+      <header className="mb-6 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 md:grid-rows-[auto_1fr] md:gap-x-5">
+        <Art id={album.id} cover={cover} className="size-24 rounded-[14px] md:row-span-2 md:size-28" />
+        <div className="self-center md:self-start">
+          <h1 className="line-clamp-2 text-xl font-bold md:truncate md:text-2xl">{albumName(album)}</h1>
+          <p className="line-clamp-2 text-muted-foreground md:truncate">
             {[album.artist, album.year, album.label].filter(Boolean).join(' · ') ||
               'Import or record its sides, then name it.'}
           </p>
-          <div className="mt-3 flex flex-wrap items-center gap-2">
-            <Button variant="secondary" onClick={() => file.current!.click()} disabled={!!busy}>
-              <FileAudio /> Import side…
+        </div>
+        <div className="col-span-2 flex flex-wrap items-center gap-2 md:col-span-1 md:col-start-2 md:self-start">
+          <Button variant="secondary" onClick={() => file.current!.click()} disabled={!!busy}>
+            <FileAudio /> Import side…
+          </Button>
+          <input
+            ref={file}
+            type="file"
+            accept="audio/*,.flac,.aiff,.aif,.wav,.m4a"
+            hidden
+            data-testid="import"
+            onChange={(e) => {
+              const picked = e.target.files?.[0]
+              e.target.value = ''
+              if (picked) void importSide(picked)
+            }}
+          />
+          <Segmented
+            value={album.format}
+            options={FORMATS}
+            onChange={(format) => change('Saving…', () => rip().set_format(album.id, format))}
+          />
+          <Button onClick={() => exportTracks('zip')} disabled={!!busy || !album.sides.length}>
+            <Download /> {canSaveFile() ? 'Save as zip…' : 'Export'}
+          </Button>
+          {canPickFolder() && (
+            <Button variant="secondary" onClick={() => exportTracks('folder')} disabled={!!busy || !album.sides.length}>
+              <FolderDown /> Export to folder…
             </Button>
-            <input
-              ref={file}
-              type="file"
-              accept="audio/*,.flac,.aiff,.aif,.wav,.m4a"
-              hidden
-              data-testid="import"
-              onChange={(e) => {
-                const picked = e.target.files?.[0]
-                e.target.value = ''
-                if (picked) void importSide(picked)
-              }}
-            />
-            <Segmented
-              value={album.format}
-              options={FORMATS}
-              onChange={(format) => change('Saving…', () => rip().set_format(album.id, format))}
-            />
-            <Button onClick={() => exportTracks('zip')} disabled={!!busy || !album.sides.length}>
-              <Download /> {canSaveFile() ? 'Save as zip…' : 'Export'}
-            </Button>
-            {canPickFolder() && (
-              <Button
-                variant="secondary"
-                onClick={() => exportTracks('folder')}
-                disabled={!!busy || !album.sides.length}
-              >
-                <FolderDown /> Export to folder…
-              </Button>
-            )}
-            <Button
-              variant="ghost"
-              size="icon"
-              aria-label="Delete record"
-              onClick={async () => {
-                if (!confirm(`Delete ${albumName(album)} and its sides?`)) return
-                await rip().delete_album(album.id)
-                await navigate({ to: '/records' })
-              }}
-            >
-              <Trash2 />
-            </Button>
-          </div>
+          )}
+          <Button
+            variant="ghost"
+            size="icon"
+            aria-label="Delete record"
+            onClick={async () => {
+              if (!confirm(`Delete ${albumName(album)} and its sides?`)) return
+              await rip().delete_album(album.id)
+              await navigate({ to: '/records' })
+            }}
+          >
+            <Trash2 />
+          </Button>
         </div>
       </header>
       {exporting ? (
@@ -140,7 +136,7 @@ function Record() {
       {exported && <p className="mb-4 text-sm text-muted-foreground">Exported.</p>}
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       <Tabs defaultValue="sides">
-        <TabsList>
+        <TabsList className="w-full md:w-fit">
           <TabsTrigger value="sides">Sides</TabsTrigger>
           <TabsTrigger value="details">Details</TabsTrigger>
           <TabsTrigger value="sound">Sound</TabsTrigger>
@@ -186,7 +182,7 @@ function ExportStatus({ progress, cancel }: { progress?: Progress; cancel: () =>
       : 'Exporting…'
   return (
     <div role="status" className="mb-4 flex flex-col gap-2 text-sm text-muted-foreground">
-      <div className="flex items-center gap-2">
+      <div className="flex flex-wrap items-center gap-2">
         <Loader2 className="size-4 animate-spin" /> {doing} · {Math.floor(share * 100)}%
         <Button variant="ghost" size="sm" onClick={cancel}>
           Cancel

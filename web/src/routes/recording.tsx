@@ -82,7 +82,7 @@ function Recording() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl p-8">
+    <div className="mx-auto max-w-2xl p-4 md:p-8">
       <h1 className="mb-4 text-2xl font-bold">Recording</h1>
       {!devices ? (
         <Card className="flex flex-col items-start gap-3">
@@ -99,7 +99,7 @@ function Recording() {
         </Card>
       ) : (
         <Card className="flex flex-col gap-4">
-          <div className="grid grid-cols-[8rem_1fr] items-center gap-3">
+          <div className="grid grid-cols-[6rem_minmax(0,1fr)] items-center gap-3 md:grid-cols-[8rem_minmax(0,1fr)]">
             <Label htmlFor="album">Record</Label>
             <select
               id="album"
@@ -122,7 +122,7 @@ function Recording() {
             browser's echo cancellation, noise suppression and gain control are off.
           </p>
           <Meters levels={levels} />
-          <div className="flex items-center gap-3">
+          <div className="flex flex-wrap items-center gap-3">
             {recording ? (
               <Button onClick={stop}>
                 <Square /> Stop

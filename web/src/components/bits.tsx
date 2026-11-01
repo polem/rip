@@ -32,7 +32,7 @@ const CAMELOT: Record<string, string> = {
 export function Tempo({ bpm, keyName }: { bpm?: number; keyName?: string }) {
   return (
     <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-      {!!bpm && <span>{Math.round(bpm)} BPM</span>}
+      {!!bpm && <span className="hidden sm:inline">{Math.round(bpm)} BPM</span>}
       {keyName && (
         <span
           className="rounded-md px-1.5 py-0.5 font-bold text-[#1C1C1E]"
@@ -110,7 +110,7 @@ export function Segmented<T extends string | number>({
         <button
           key={option}
           aria-pressed={value === option}
-          className={`rounded px-2 py-1 ${value === option ? 'bg-card font-semibold shadow-sm' : 'text-muted-foreground'}`}
+          className={`min-h-10 rounded px-3 md:min-h-0 md:px-2 md:py-1 ${value === option ? 'bg-card font-semibold shadow-sm' : 'text-muted-foreground'}`}
           onClick={() => onChange(option)}
         >
           {label}

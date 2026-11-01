@@ -45,7 +45,9 @@ function Section({ title, footer, children }: { title: string; footer?: ReactNod
   return (
     <section className="mb-6">
       <h2 className="mb-2 px-1 text-sm font-semibold text-muted-foreground">{title}</h2>
-      <Card className="grid grid-cols-[10rem_1fr] items-center gap-x-4 gap-y-3">{children}</Card>
+      <Card className="grid grid-cols-[7rem_minmax(0,1fr)] items-center gap-x-4 gap-y-3 md:grid-cols-[10rem_minmax(0,1fr)]">
+        {children}
+      </Card>
       {footer && <p className="mt-2 px-1 text-xs text-muted-foreground">{footer}</p>}
     </section>
   )
@@ -81,7 +83,7 @@ function SettingsPage() {
   }
 
   return (
-    <div className="mx-auto max-w-2xl p-8">
+    <div className="mx-auto max-w-2xl p-4 md:p-8">
       <h1 className="mb-6 text-2xl font-bold">Settings</h1>
 
       <Section
@@ -140,7 +142,7 @@ function SettingsPage() {
 
       <section className="mb-6">
         <h2 className="mb-2 px-1 text-sm font-semibold text-muted-foreground">New records</h2>
-        <div className="mb-3 flex items-center gap-4 px-1">
+        <div className="mb-3 flex flex-wrap items-center gap-4 px-1">
           <Label>Export format</Label>
           <Segmented value={settings.format} options={FORMATS} onChange={(format) => setSettings({ format })} />
           <span className="flex-1" />
@@ -297,7 +299,7 @@ function SettingsPage() {
           <Trash2 /> Delete all records
         </Button>
         {(busy || error) && (
-          <p className={`col-span-2 text-sm ${error ? 'text-destructive' : 'text-muted-foreground'}`} role="status">
+          <p className={`col-span-full text-sm ${error ? 'text-destructive' : 'text-muted-foreground'}`} role="status">
             {error ?? busy}
           </p>
         )}

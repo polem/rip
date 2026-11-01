@@ -5,6 +5,7 @@ import type { Track } from '@/lib/rip'
 export type Handle = { track: number; edge: 'start' | 'end' }
 
 const GRAB_PX = 6
+const TOUCH_GRAB_PX = 20
 const HEIGHT = 96
 
 /**
@@ -78,11 +79,12 @@ export function Waveform({
     <canvas
       ref={canvas}
       data-testid="waveform"
-      className="block w-full touch-none select-none"
+      className="block w-full touch-pan-y select-none"
       style={{ height: HEIGHT, cursor: drag ? 'ew-resize' : undefined }}
       onPointerDown={(event) => {
         const at = pointerX(event)
-        const near = handles.find(({ frame }) => Math.abs(x(frame) - at) <= GRAB_PX)
+        const grab = event.pointerType === 'touch' ? TOUCH_GRAB_PX : GRAB_PX
+        const near = handles.find(({ frame }) => Math.abs(x(frame) - at) <= grab)
         if (!near || !onMove) return
         event.currentTarget.setPointerCapture(event.pointerId)
         setDrag({ handle: near.handle, x: at })
@@ -96,6 +98,7 @@ export function Waveform({
             ? 'ew-resize'
             : ''
       }}
+      onPointerCancel={() => setDrag(undefined)}
       onPointerUp={() => {
         if (!drag) return
         onMove?.(drag.handle, Math.round((drag.x / width) * frames))
