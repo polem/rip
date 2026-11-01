@@ -1,4 +1,5 @@
 import { createRouter, type ErrorComponentProps } from '@tanstack/react-router'
+import { onReindexed } from './lib/rip'
 import { routeTree } from './routeTree.gen'
 
 function Failed({ error }: ErrorComponentProps) {
@@ -6,5 +7,7 @@ function Failed({ error }: ErrorComponentProps) {
 }
 
 export function getRouter() {
-  return createRouter({ routeTree, scrollRestoration: true, defaultErrorComponent: Failed })
+  const router = createRouter({ routeTree, scrollRestoration: true, defaultErrorComponent: Failed })
+  onReindexed(() => void router.invalidate())
+  return router
 }

@@ -75,17 +75,6 @@ impl Rip {
         album(self.store.album(id))
     }
 
-    /// The album's cover, a JPEG, when it has one.
-    pub fn cover(&self, id: &str) -> JsResult<Option<Vec<u8>>> {
-        let album = self.store.album(id).map_err(fail)?;
-        (album
-            .cover
-            .map(|cover| self.store.file(&format!("{id}/{cover}"))))
-        .transpose()
-        .map(|jpeg| jpeg.map(|j| j.to_vec()))
-        .map_err(fail)
-    }
-
     pub fn create_album(&self) -> JsResult<JsValue> {
         album(self.ripper.create_album())
     }
@@ -295,7 +284,8 @@ impl Rip {
 
 #[wasm_bindgen]
 extern "C" {
-    /// The worker's storage, read and written synchronously through its OPFS sync access handles.
+    /// The worker's storage, read synchronously from snapshots of the library's files and written synchronously
+    /// through OPFS sync access handles for an export's.
     pub type Storage;
 
     #[wasm_bindgen(method, catch)]

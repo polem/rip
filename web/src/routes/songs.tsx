@@ -1,22 +1,37 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
+import { useState } from 'react'
 import { Art, duration, Row, Tempo } from '@/components/bits'
-import { type Album, albumName, rip } from '@/lib/rip'
+import { Input } from '@/components/ui/input'
+import { albumName, albums, matches } from '@/lib/rip'
 
 export const Route = createFileRoute('/songs')({
-  loader: async () => (await rip().albums()) as Album[],
+  loader: albums,
   component: Songs,
 })
 
 function Songs() {
-  const songs = Route.useLoaderData().flatMap((album) =>
+  const [query, setQuery] = useState('')
+  const all = Route.useLoaderData().flatMap((album) =>
     album.sides.flatMap((side, s) =>
       side.tracks.map((track, t) => ({ album, side, track, key: `${album.id}-${s}-${t}`, number: t + 1 })),
     ),
   )
+  const songs = all.filter(({ album, track }) => matches(query, track.title, track.artist || album.artist, album.title))
   return (
     <div className="mx-auto max-w-3xl p-8">
-      <h1 className="mb-4 text-2xl font-bold">Songs</h1>
-      {songs.length === 0 && <p className="text-muted-foreground">Songs show here once a record has tracks.</p>}
+      <header className="mb-4 flex items-center justify-between gap-4">
+        <h1 className="text-2xl font-bold">Songs</h1>
+        {all.length > 0 && (
+          <Input
+            type="search"
+            placeholder="Search"
+            className="max-w-60"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        )}
+      </header>
+      {all.length === 0 && <p className="text-muted-foreground">Songs show here once a record has tracks.</p>}
       <ul className="divide-y rounded-xl bg-card px-4 shadow-[var(--shadow)]">
         {songs.map(({ album, side, track, key, number }) => (
           <li key={key}>

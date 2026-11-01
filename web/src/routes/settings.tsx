@@ -1,6 +1,6 @@
 import { createFileRoute, useRouter } from '@tanstack/react-router'
 import { createServerFn } from '@tanstack/react-start'
-import { Archive, ArchiveRestore, Mic, Trash2 } from 'lucide-react'
+import { Archive, ArchiveRestore, FolderOpen, HardDrive, Mic, RefreshCw, Trash2 } from 'lucide-react'
 import { type ReactNode, useRef, useState } from 'react'
 import { Card, Segmented } from '@/components/bits'
 import { InputFields, select } from '@/components/inputs'
@@ -11,9 +11,11 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
+import { canPickFolder } from '@/lib/export'
+import { forgetFolder, pickedFolder, pickFolder } from '@/lib/folder'
 import { backUp, restore } from '@/lib/library'
 import { inputs } from '@/lib/recorder'
-import { type Album, rip, type Sound } from '@/lib/rip'
+import { albums, rip, type Sound } from '@/lib/rip'
 import { seedFiles } from '@/lib/seed'
 import { FORMATS, setSettings, type Settings, sources, useSettings } from '@/lib/settings'
 import { hasDiscogsKeys } from '@/server/catalog'
@@ -26,7 +28,8 @@ export const Route = createFileRoute('/settings')({
     discogs: await discogsKeys(),
     seedFiles: await seedFiles(),
     used: (await navigator.storage.estimate()).usage ?? 0,
-    records: ((await rip().albums()) as Album[]).length,
+    records: (await albums()).length,
+    folder: (await pickedFolder())?.folder.name,
   }),
   component: SettingsPage,
 })
@@ -49,7 +52,7 @@ function Section({ title, footer, children }: { title: string; footer?: ReactNod
 }
 
 function SettingsPage() {
-  const { defaultSound, discogs, seedFiles, used, records } = Route.useLoaderData()
+  const { defaultSound, discogs, seedFiles, used, records, folder } = Route.useLoaderData()
   const router = useRouter()
   const settings = useSettings()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>()
@@ -66,7 +69,8 @@ function SettingsPage() {
       await call()
       await router.invalidate()
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      // A picker dismissed.
+      if (!(e instanceof DOMException && e.name === 'AbortError')) setError(e instanceof Error ? e.message : String(e))
     } finally {
       setBusy(undefined)
     }
@@ -194,11 +198,61 @@ function SettingsPage() {
         </form>
       </Section>
 
-      <Section title="Storage" footer="Records are kept in this browser's storage, for this site only.">
-        <Label>Used</Label>
-        <span className="text-sm">
-          {megabytes(used)} MB · {records} record{records === 1 ? '' : 's'}
-        </span>
+      <Section
+        title="Library"
+        footer={
+          canPickFolder()
+            ? 'Records, their sides and photos are kept in the folder chosen, laid out as the Mac app keeps them: choose Music › Rip, or its Takes, to share the Mac app’s library. Without one, they are kept in this browser’s storage, for this site only.'
+            : 'Records are kept in this browser’s storage, for this site only: keeping them in a folder of your own needs Chrome or Edge.'
+        }
+      >
+        <Label>Folder</Label>
+        <div className="flex flex-wrap items-center gap-2">
+          <span className="text-sm">{folder ? `“${folder}”` : 'This browser’s storage'}</span>
+          {canPickFolder() && (
+            <Button
+              variant="secondary"
+              disabled={!!busy}
+              onClick={() =>
+                run('Opening the folder…', async () => {
+                  await pickFolder()
+                  await rip().reopen()
+                })
+              }
+            >
+              <FolderOpen /> Choose folder…
+            </Button>
+          )}
+          {folder && (
+            <Button
+              variant="ghost"
+              disabled={!!busy}
+              onClick={() =>
+                run('Opening…', async () => {
+                  await forgetFolder()
+                  await rip().reopen()
+                })
+              }
+            >
+              <HardDrive /> Use browser storage
+            </Button>
+          )}
+        </div>
+        <Label>Records</Label>
+        <div className="flex items-center gap-2">
+          <span className="text-sm">
+            {!folder && `${megabytes(used)} MB · `}
+            {records} record{records === 1 ? '' : 's'}
+          </span>
+          <Button
+            variant="ghost"
+            size="sm"
+            disabled={!!busy}
+            onClick={() => run('Reading every record…', () => rip().reopen(true))}
+          >
+            <RefreshCw /> Read again
+          </Button>
+        </div>
         <Label>Backup</Label>
         <div className="flex flex-wrap gap-2">
           <Button variant="secondary" disabled={!!busy} onClick={() => run('Backing up…', backUp)}>
@@ -226,15 +280,17 @@ function SettingsPage() {
             <Seed files={seedFiles} />
           </>
         )}
-        <Label>Records</Label>
+        <Label>Delete</Label>
         <Button
           variant="destructive"
           className="justify-self-start"
           disabled={!!busy || !records}
           onClick={() =>
-            confirm(`Delete all ${records} records and their sides? This cannot be undone.`) &&
+            confirm(
+              `Delete all ${records} records and their sides${folder ? ` from “${folder}”, which the native apps may share` : ''}? This cannot be undone.`,
+            ) &&
             run('Deleting…', async () => {
-              for (const album of (await rip().albums()) as Album[]) await rip().delete_album(album.id)
+              for (const album of await albums()) await rip().delete_album(album.id)
             })
           }
         >

@@ -25,12 +25,18 @@ Tests: `pnpm test` (unit), `pnpm e2e` (Playwright, headless, with the installed 
 
 - The ripper runs in a Web Worker, its heavy work (decoding, declicking, analysis, encoding) off the page.
   wasm in a browser has no threads: the core runs what it would spread over threads one after another there.
-- Its store keeps the library in memory over the Origin Private File System. OPFS reads synchronously, as the
-  store's port asks, only through sync access handles, which open asynchronously: the worker opens every file's at
-  start and writes the files a call changed once it returns. IndexedDB has no synchronous reads at all.
+- The library lives in a folder the user picks in Settings (Chrome, Edge: the File System Access API), laid out
+  as the native apps lay it: picking the Mac app's Music › Rip, or its Takes, shares its library. Elsewhere
+  (Safari, Firefox), or until one is picked, it lives in the Origin Private File System. The browser asks again for
+  the folder on a later visit, unless the user let it keep access.
+- The core's store reads synchronously; a picked folder's files never do. The worker snapshots each file with
+  `getFile()` when it opens the library and reads ranges of it with `FileReaderSync`, never a whole take; the files
+  a call changed are written after it returns. An export's files, written as the core encodes, are OPFS sync
+  access handles. The worker opens the library again when the page regains focus, as the Mac app may have changed it.
+- IndexedDB keeps the settings, the Discogs collection's cache and an index of the albums, which the pages list and
+  search without the worker; the worker brings it up to the `album.json` files it finds changed.
 - Catalogues are asked through the app's server (`/api/discogs/…`, `/api/musicbrainz/…`, `/api/image`), which
   holds the keys; the worker waits on those requests, which a Web Worker may.
 - A side is kept as 24-bit FLAC; a whole album's processed tracks are held in memory while it exports, as is a
   recording until it stops. wasm addresses 4 GB: enough for a 44.1 or 48 kHz album, not for a long 96 kHz one.
 - Recording buffers the input in the page and splits the side once stopped, not as it goes.
-- One tab at a time: OPFS sync access handles are exclusive, so a second tab cannot open the library.

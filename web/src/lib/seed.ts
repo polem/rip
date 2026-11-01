@@ -1,5 +1,6 @@
 import type { SeedFile } from '@/server/seed'
-import { stopRip } from './rip'
+import { libraryRoot, parent } from './folder'
+import { rip } from './rip'
 
 /** The server's seed library, when it has one. */
 export async function seedFiles(): Promise<SeedFile[] | undefined> {
@@ -7,17 +8,13 @@ export async function seedFiles(): Promise<SeedFile[] | undefined> {
   return response.ok ? response.json() : undefined
 }
 
-/** Copies the seed library's files the browser's library lacks, telling the bytes copied so far. */
+/** Copies the seed library's files the library lacks, telling the bytes copied so far. */
 export async function seed(files: SeedFile[], progress: (copied: number, total: number) => void) {
-  stopRip()
-  const root = await navigator.storage.getDirectory()
+  const root = await libraryRoot()
   const total = files.reduce((sum, file) => sum + file.size, 0)
   let copied = 0
   for (const file of files) {
-    const parts = file.path.split('/')
-    const name = parts.pop()!
-    let folder = root
-    for (const part of parts) folder = await folder.getDirectoryHandle(part, { create: true })
+    const [folder, name] = await parent(root, file.path, true)
     if (await folder.getFileHandle(name).catch(() => undefined)) {
       copied += file.size
       progress(copied, total)
@@ -41,4 +38,5 @@ export async function seed(files: SeedFile[], progress: (copied: number, total: 
       throw e
     }
   }
+  await rip().reopen()
 }

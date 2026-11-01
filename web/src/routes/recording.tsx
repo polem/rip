@@ -6,13 +6,13 @@ import { InputFields, select } from '@/components/inputs'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
 import { db, inputs, Recorder, SILENCE_DB } from '@/lib/recorder'
-import { type Album, albumName, newAlbum, rip } from '@/lib/rip'
+import { type Album, albumName, albums, newAlbum, rip } from '@/lib/rip'
 import { useSettings } from '@/lib/settings'
 
 const FLOOR_DB = -60
 
 export const Route = createFileRoute('/recording')({
-  loader: async () => (await rip().albums()) as Album[],
+  loader: albums,
   component: Recording,
 })
 

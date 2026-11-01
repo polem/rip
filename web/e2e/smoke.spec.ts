@@ -150,3 +150,69 @@ test('a side recorded from an input lands in a new record', async ({ page }) => 
 
   await expect(page.getByRole('heading', { name: 'Side A' })).toBeVisible({ timeout: 60_000 })
 })
+
+test('records live in the folder picked, laid out as the Mac app keeps them, and settings move to IndexedDB', async ({
+  page,
+}) => {
+  // The picker hands Music › Rip, its Takes being the Mac app's library, from the origin's storage.
+  await page.addInitScript(() => {
+    if (!sessionStorage.getItem('started')) localStorage.setItem('rip.settings', JSON.stringify({ format: 'Alac' }))
+    sessionStorage.setItem('started', 'yes')
+    Object.assign(window, {
+      showDirectoryPicker: async () => {
+        const rip = await (await navigator.storage.getDirectory()).getDirectoryHandle('Rip', { create: true })
+        await rip.getDirectoryHandle('Takes', { create: true })
+        return rip
+      },
+    })
+  })
+  const takes = () =>
+    page.evaluate(async () => {
+      const root = await navigator.storage.getDirectory()
+      const takes = await (await root.getDirectoryHandle('Rip')).getDirectoryHandle('Takes')
+      const files: string[] = []
+      for await (const album of takes.values())
+        if (album.kind === 'directory') for await (const file of album.values()) files.push(file.name)
+      return files.sort()
+    })
+  const records = page.getByRole('main').getByRole('listitem')
+  await page.goto('/settings')
+  await expect(page.getByRole('button', { name: 'ALAC' })).toHaveAttribute('aria-pressed', 'true')
+  expect(await page.evaluate(() => localStorage.getItem('rip.settings'))).toBeNull()
+
+  await page.getByRole('button', { name: 'Choose folder…' }).click()
+  await expect(page.getByText('“Takes”')).toBeVisible()
+  await page.getByRole('link', { name: 'Records' }).click()
+  await page.getByRole('button', { name: 'New record' }).click()
+  await page.getByTestId('import').setInputFiles({ name: 'side-a.wav', mimeType: 'audio/wav', buffer: side() })
+  await expect(page.getByTestId('tracks').getByRole('listitem')).toHaveCount(2, { timeout: 120_000 })
+  expect(await takes()).toEqual(['album.json', 'side-a.flac', 'side-a.levels2', 'side-a.log.json'])
+
+  await page.goto('/records')
+  await expect(records).toHaveCount(1)
+  await page.getByPlaceholder('Search').fill('nothing like it')
+  await expect(records).toHaveCount(0)
+  await page.getByPlaceholder('Search').fill('')
+
+  // As the Mac app would rename it, while the page is in the background.
+  await page.evaluate(async () => {
+    const root = await navigator.storage.getDirectory()
+    const takes = await (await root.getDirectoryHandle('Rip')).getDirectoryHandle('Takes')
+    for await (const album of takes.values()) {
+      if (album.kind !== 'directory') continue
+      const json = await album.getFileHandle('album.json')
+      const file = await json.createWritable()
+      await file.write(JSON.stringify({ ...JSON.parse(await (await json.getFile()).text()), title: 'Renamed' }))
+      await file.close()
+    }
+    dispatchEvent(new Event('focus'))
+  })
+  await expect(records.getByText('Renamed')).toBeVisible()
+
+  await page.goto('/settings')
+  await expect(page.getByRole('button', { name: 'ALAC' })).toHaveAttribute('aria-pressed', 'true')
+  await page.getByRole('button', { name: 'Use browser storage' }).click()
+  await expect(page.getByText('This browser’s storage')).toBeVisible()
+  await page.getByRole('link', { name: 'Records' }).click()
+  await expect(page.getByText('No records yet')).toBeVisible()
+})

@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
@@ -201,4 +202,61 @@ fn a_wav_take_the_host_stored_reads() {
         read[0],
         [10_000.0 / 8_388_607.0, -4_194_304.0 / 8_388_607.0]
     );
+}
+
+/// The files under `folder`, by their path in `root`.
+fn files_in(root: &Path, folder: &Path) -> HashMap<String, Vec<u8>> {
+    (std::fs::read_dir(folder).unwrap().flatten())
+        .flat_map(|entry| match entry.path() {
+            path if path.is_dir() => files_in(root, &path),
+            path => HashMap::from([(
+                path.strip_prefix(root)
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned(),
+                std::fs::read(&path).unwrap(),
+            )]),
+        })
+        .collect()
+}
+
+#[test]
+fn a_library_written_in_a_browser_is_the_one_the_native_apps_write_and_read() {
+    let album = Album {
+        id: "1".to_string(),
+        title: "Ambient 1".to_string(),
+        ..Album::default()
+    };
+    let frames: Vec<[f32; 2]> = (0..48_000)
+        .map(|i| [(i % 100) as f32 / 1000.0, -0.25])
+        .collect();
+    let level = Level {
+        rms: 0.1,
+        peak: 0.2,
+    };
+    let memory = Memory::new([], Stored::default());
+    let native = tempfile::tempdir().unwrap();
+    let files = Files::new(native.path(), native.path().join("Music"));
+    for store in [&memory as &dyn Store, &files] {
+        store.save(&album).unwrap();
+        let mut take = store.record("1", "side-a.flac", 48_000).unwrap();
+        take.write(&frames, &[level]).unwrap();
+        take.finish().unwrap();
+        store
+            .save_image("1", "cover.jpg", b"\xFF\xD8 a cover")
+            .unwrap();
+        store.save_log("1", "side-a.flac", &[]).unwrap();
+    }
+
+    let browser = tempfile::tempdir().unwrap();
+    for (path, bytes) in memory.changed() {
+        let path = browser.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, bytes.unwrap()).unwrap();
+    }
+
+    assert!(files_in(browser.path(), browser.path()) == files_in(native.path(), native.path()));
+    let read = Files::new(browser.path(), browser.path().join("Music"));
+    assert_eq!(read.album("1").unwrap(), album);
+    assert_eq!(read.take_frames("1", "side-a.flac").unwrap(), 48_000);
 }

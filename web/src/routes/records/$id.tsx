@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { canPickFolder, canSaveFile, exportAlbum, type Progress } from '@/lib/export'
 import { type Album, albumName, type Change, coverUrl, rip } from '@/lib/rip'
+import { libraryRoot } from '@/lib/folder'
 import { FORMATS } from '@/lib/settings'
 
 const BUCKETS = 800
@@ -22,7 +23,7 @@ export const Route = createFileRoute('/records/$id')({
         Array.from(await rip().overview(album.id, i, 0n, BigInt(side.frames), BUCKETS)),
       ),
     )
-    return { album, peaks, cover: await coverUrl(album.id) }
+    return { album, peaks, cover: await coverUrl(await libraryRoot(), album) }
   },
   component: Record,
 })

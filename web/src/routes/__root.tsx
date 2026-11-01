@@ -1,8 +1,10 @@
-import { createRootRoute, HeadContent, Link, Outlet, Scripts, useNavigate } from '@tanstack/react-router'
+import { createRootRoute, HeadContent, Link, Outlet, redirect, Scripts, useNavigate } from '@tanstack/react-router'
 import { Disc3, Library, Mic, Music, Settings } from 'lucide-react'
 import { type ReactNode, useEffect } from 'react'
 import { PlayerProvider, Toolbar } from '@/components/player'
-import { SETTINGS_KEY, useSettings } from '@/lib/settings'
+import { pickedFolder } from '@/lib/folder'
+import { rip } from '@/lib/rip'
+import { loadSettings, THEME_KEY, useSettings } from '@/lib/settings'
 import css from '../styles.css?url'
 
 export const Route = createRootRoute({
@@ -14,13 +16,19 @@ export const Route = createRootRoute({
     ],
     links: [{ rel: 'stylesheet', href: css }],
   }),
+  beforeLoad: async ({ location }) => {
+    await loadSettings()
+    const picked = await pickedFolder()
+    if (!picked || picked.granted) rip()
+    else if (location.pathname !== '/library') throw redirect({ to: '/library' })
+  },
   shellComponent: Shell,
   component: Layout,
 })
 
 const SYSTEM = '(prefers-color-scheme: dark)'
 const THEME = `{
-  const theme = JSON.parse(localStorage.getItem('${SETTINGS_KEY}') ?? '{}').theme
+  const theme = localStorage.getItem('${THEME_KEY}')
   document.documentElement.dataset.theme =
     theme === 'light' || theme === 'dark' ? theme : matchMedia('${SYSTEM}').matches ? 'dark' : 'light'
 }`
@@ -47,6 +55,12 @@ const item =
 function Layout() {
   const { theme } = useSettings()
   const navigate = useNavigate()
+  useEffect(() => {
+    // Back from another app, as the Mac's, which may have changed the library's files.
+    const reopen = () => void rip().reopen()
+    addEventListener('focus', reopen)
+    return () => removeEventListener('focus', reopen)
+  }, [])
   useEffect(() => {
     const dark = matchMedia(SYSTEM)
     const apply = () =>

@@ -11,6 +11,7 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AlbumsRouteImport } from './routes/albums'
+import { Route as LibraryRouteImport } from './routes/library'
 import { Route as RecordingRouteImport } from './routes/recording'
 import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SongsRouteImport } from './routes/songs'
@@ -29,6 +30,11 @@ const IndexRoute = IndexRouteImport.update({
 const AlbumsRoute = AlbumsRouteImport.update({
   id: '/albums',
   path: '/albums',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LibraryRoute = LibraryRouteImport.update({
+  id: '/library',
+  path: '/library',
   getParentRoute: () => rootRouteImport,
 } as any)
 const RecordingRoute = RecordingRouteImport.update({
@@ -80,6 +86,7 @@ const ApiMusicbrainzSplatRoute = ApiMusicbrainzSplatRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/albums': typeof AlbumsRoute
+  '/library': typeof LibraryRoute
   '/recording': typeof RecordingRoute
   '/settings': typeof SettingsRoute
   '/songs': typeof SongsRoute
@@ -93,6 +100,7 @@ export interface FileRoutesByFullPath {
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/albums': typeof AlbumsRoute
+  '/library': typeof LibraryRoute
   '/recording': typeof RecordingRoute
   '/settings': typeof SettingsRoute
   '/songs': typeof SongsRoute
@@ -107,6 +115,7 @@ export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/albums': typeof AlbumsRoute
+  '/library': typeof LibraryRoute
   '/recording': typeof RecordingRoute
   '/settings': typeof SettingsRoute
   '/songs': typeof SongsRoute
@@ -122,6 +131,7 @@ export interface FileRouteTypes {
   fullPaths:
     | '/'
     | '/albums'
+    | '/library'
     | '/recording'
     | '/settings'
     | '/songs'
@@ -135,6 +145,7 @@ export interface FileRouteTypes {
   to:
     | '/'
     | '/albums'
+    | '/library'
     | '/recording'
     | '/settings'
     | '/songs'
@@ -148,6 +159,7 @@ export interface FileRouteTypes {
     | '__root__'
     | '/'
     | '/albums'
+    | '/library'
     | '/recording'
     | '/settings'
     | '/songs'
@@ -162,6 +174,7 @@ export interface FileRouteTypes {
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AlbumsRoute: typeof AlbumsRoute
+  LibraryRoute: typeof LibraryRoute
   RecordingRoute: typeof RecordingRoute
   SettingsRoute: typeof SettingsRoute
   SongsRoute: typeof SongsRoute
@@ -187,6 +200,13 @@ declare module '@tanstack/react-router' {
       path: '/albums'
       fullPath: '/albums'
       preLoaderRoute: typeof AlbumsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/library': {
+      id: '/library'
+      path: '/library'
+      fullPath: '/library'
+      preLoaderRoute: typeof LibraryRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/recording': {
@@ -258,6 +278,7 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AlbumsRoute: AlbumsRoute,
+  LibraryRoute: LibraryRoute,
   RecordingRoute: RecordingRoute,
   SettingsRoute: SettingsRoute,
   SongsRoute: SongsRoute,

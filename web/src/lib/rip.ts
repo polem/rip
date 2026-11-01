@@ -1,20 +1,32 @@
 import { connect, type Remote } from './bridge'
+import { all } from './db'
+import { fileAt, libraryRoot } from './folder'
 import { settings, sources } from './settings'
 import type { Rip } from '@/wasm/rip_wasm'
+import type { Indexed } from '@/worker/disk'
 import type { Target } from '@/worker/export'
 
 /** The ripper, and what its worker does around it. */
 type Ripper = Rip & {
   /** Exports the album into `target`, posting its progress meanwhile: the path of the zip to download, if any. */
   export_to(id: string, target: Target): string | undefined
+  /** Opens the library again, as its files now are, in the folder now chosen: the index rebuilt whole if asked. */
+  reopen(rebuild?: boolean): void
 }
 
 let worker: Worker | undefined
 let remote: Remote<Ripper> | undefined
+let reindexed = () => {}
+
+/** Calls `listener` whenever the worker finds the library's files changed under its index. */
+export const onReindexed = (listener: () => void) => (reindexed = listener)
 
 /** The ripper, in its Web Worker: started on first use, in the browser only. */
 export function rip(): Remote<Ripper> {
-  worker ??= new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' })
+  if (!worker) {
+    worker = new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' })
+    worker.addEventListener('message', ({ data }) => data?.reindexed && reindexed())
+  }
   if (!remote) {
     remote = connect<Ripper>(worker)
     void remote.set_sources(sources(settings()))
@@ -113,20 +125,27 @@ export async function newAlbum() {
   return (await rip().set_format(album.id, format)) as Album
 }
 
+/** Every album, newest first, from the library's index: the worker keeps it up with the files. */
+export const albums = async () =>
+  (await all<Indexed>('albums')).map(({ album }) => album).sort((a, b) => (a.id < b.id ? 1 : -1))
+
 const covers = new Map<string, string>()
 
-/** The album's cover as an object URL, the one it replaces revoked. */
-export async function coverUrl(id: string) {
-  const jpeg = await rip().cover(id)
-  URL.revokeObjectURL(covers.get(id) ?? '')
-  covers.delete(id)
-  if (!jpeg) return undefined
-  covers.set(id, URL.createObjectURL(new Blob([jpeg as BlobPart], { type: 'image/jpeg' })))
-  return covers.get(id)
+/** The album's cover in the library at `root`, as an object URL, the one it replaces revoked. */
+export async function coverUrl(root: FileSystemDirectoryHandle, album: Album) {
+  URL.revokeObjectURL(covers.get(album.id) ?? '')
+  covers.delete(album.id)
+  if (!album.cover) return undefined
+  covers.set(album.id, URL.createObjectURL(await fileAt(root, `${album.id}/${album.cover}`)))
+  return covers.get(album.id)
 }
 
 /** Every album with its cover's URL. */
-export const albumsWithCovers = async () =>
-  Promise.all(
-    ((await rip().albums()) as Album[]).map(async (album) => ({ ...album, coverUrl: await coverUrl(album.id) })),
-  )
+export async function albumsWithCovers() {
+  const root = await libraryRoot()
+  return Promise.all((await albums()).map(async (album) => ({ ...album, coverUrl: await coverUrl(root, album) })))
+}
+
+/** Whether `query` is in any of `texts`, case aside. */
+export const matches = (query: string, ...texts: string[]) =>
+  texts.join('\n').toLowerCase().includes(query.trim().toLowerCase())

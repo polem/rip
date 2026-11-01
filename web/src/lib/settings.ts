@@ -1,4 +1,5 @@
 import { useSyncExternalStore } from 'react'
+import { get, put } from './db'
 import type { Format, Sound, Source } from './rip'
 
 export type Theme = 'system' | 'light' | 'dark'
@@ -34,19 +35,36 @@ const DEFAULTS: Settings = {
   theme: 'system',
 }
 
-export const SETTINGS_KEY = 'rip.settings'
+/** Where settings were kept before IndexedDB: moved from there once. */
+const OLD_KEY = 'rip.settings'
+/** The theme, also in localStorage: the page reads it synchronously before it paints, which IndexedDB cannot do. */
+export const THEME_KEY = 'rip.theme'
 
-let current: Settings =
-  typeof localStorage === 'undefined'
-    ? DEFAULTS
-    : { ...DEFAULTS, ...JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}') }
+let current = DEFAULTS
+let loaded: Promise<void> | undefined
 const listeners = new Set<() => void>()
+
+/** Reads the settings, before the app runs. */
+export function loadSettings() {
+  return (loaded ??= (async () => {
+    let saved = await get<Partial<Settings>>('kv', 'settings')
+    const old = localStorage.getItem(OLD_KEY)
+    if (!saved && old) {
+      saved = JSON.parse(old) as Partial<Settings>
+      await put('kv', 'settings', saved)
+    }
+    localStorage.removeItem(OLD_KEY)
+    current = { ...DEFAULTS, ...saved }
+    localStorage.setItem(THEME_KEY, current.theme)
+  })())
+}
 
 export const settings = () => current
 
 export function setSettings(changed: Partial<Settings>) {
   current = { ...current, ...changed }
-  localStorage.setItem(SETTINGS_KEY, JSON.stringify(current))
+  void put('kv', 'settings', current)
+  localStorage.setItem(THEME_KEY, current.theme)
   listeners.forEach((listener) => listener())
 }
 
