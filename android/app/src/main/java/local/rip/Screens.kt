@@ -62,6 +62,11 @@ import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.withFrameMillis
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.media3.common.MediaItem
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -259,6 +264,15 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
     var menu by remember { mutableStateOf(false) }
     var tab by rememberSaveable(id) { mutableIntStateOf(if (album.sides.isEmpty() && album.discogsId == null && album.musicbrainzId == null) 1 else 0) }
     val busy = library.recorder.album == id
+    // Measured ahead, a track played from its take is normalised from its start: a take that cannot be measured fails
+    // as it plays.
+    LaunchedEffect(id, album.lastExport?.at) {
+        if (exportState(album) is ExportState.Current) {
+            if (music.albums.none { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }) music.refresh()
+        } else if (album.sides.any { library.file(album, it.file).exists() }) {
+            withContext(Dispatchers.IO) { runCatching { library.ripper.measureGain(id) } }
+        }
+    }
     Page(album.title.ifEmpty { "Untitled" }, actions = {
         Box {
             IconButton({ menu = true }) { Icon(Icons.Filled.MoreVert, "More") }
@@ -305,9 +319,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
                 // The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
                 scope.launch {
                     music.refresh()
-                    val artist = album.artist.trim().ifEmpty { "Unknown Artist" }
-                    val title = album.title.trim().ifEmpty { "Unknown Album" }
-                    music.albums.find { it.artist == artist && it.title == title }?.let { playback.play(it, 0) }
+                    music.albums.find { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }?.let { playback.play(it, 0) }
                 }
             }
             if (analysing) {
@@ -320,7 +332,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
                 }
             }
             when (tab) {
-                0 -> AlbumSides(library, album, record, openSide)
+                0 -> AlbumSides(library, music, playback, album, record, openSide)
                 1 -> AlbumDetails(library, album, identification)
                 else -> {
                     SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
@@ -455,8 +467,12 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, iden
 }
 
 @Composable
-private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumSides(library: Library, music: Music, playback: Playback, album: Album, record: () -> Unit, openSide: (Int) -> Unit) {
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
+    val cover = remember(album.cover) { library.cover(album)?.takeIf { it.exists() }?.readBytes() }
+    val items = trackItems(library, music, album, cover)
+    val queue = items.flatten().filterNotNull()
+    val play = { item: MediaItem, ms: Long -> playback.play(queue, queue.indexOf(item), ms) }
     album.sides.forEachIndexed { index, side ->
         val name = sideName(index.toUInt())
         var menu by remember { mutableStateOf(false) }
@@ -478,12 +494,22 @@ private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openS
                 }
             }
             speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            SideStrip(library, album.id, index, side)
+            SideStrip(library, playback, album.id, index, side, items[index], play)
         }
         side.tracks.forEachIndexed { number, track ->
-            Row(Modifier.padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val item = items[index][number]
+            Row(
+                Modifier.fillMaxWidth().clickable(item != null) { item?.let { play(it, 0) } }.padding(vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
                 Text("$name${number + 1}", Modifier.width(32.dp), color = secondary)
-                Text(track.title.ifEmpty { "Track ${number + 1}" }, Modifier.weight(1f), maxLines = 1)
+                Text(
+                    track.title.ifEmpty { "Track ${number + 1}" },
+                    Modifier.weight(1f),
+                    color = if (item != null && item.mediaId == playback.currentId) MaterialTheme.colorScheme.primary else Color.Unspecified,
+                    maxLines = 1,
+                )
                 Tempo(track.bpm, track.key)
                 Text(duration(track.end - track.start, side.rate), color = secondary)
             }
@@ -493,32 +519,89 @@ private fun AlbumSides(library: Library, album: Album, record: () -> Unit, openS
     Button(record, Modifier.padding(top = 16.dp)) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
 }
 
-/** The whole side's waveform, from its stored levels, its cuts marked: blank until loaded, or when they fail to be. */
+fun exportedArtist(album: Album) = album.artist.trim().ifEmpty { "Unknown Artist" }
+
+fun exportedTitle(album: Album) = album.title.trim().ifEmpty { "Unknown Album" }
+
+/**
+ * What each track plays, side by side: its exported song while the export is current, else its take through the
+ * record's sound, nothing without either.
+ */
+private fun trackItems(library: Library, music: Music, album: Album, cover: ByteArray?): List<List<MediaItem?>> {
+    val exported = if (exportState(album) is ExportState.Current) {
+        music.albums.find { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }?.songs.orEmpty()
+    } else emptyList()
+    return album.sides.mapIndexed { index, side ->
+        val take = library.file(album, side.file).exists()
+        side.tracks.mapIndexed { number, track ->
+            // As export names it: a side of one track is the side's letter alone.
+            val position = sideName(index.toUInt()) + if (side.tracks.size == 1) "" else "${number + 1}"
+            val song = exported.find { it.file.startsWith("$position - ") }
+            when {
+                song != null -> mediaItem(song.uri, song.title, song.artist, album.title, album.artist, song.duration, cover)
+                take -> mediaItem(
+                    takeUri(album.id, index, number),
+                    track.title.ifEmpty { "Track ${number + 1}" },
+                    track.artist.ifEmpty { album.artist },
+                    album.title,
+                    album.artist,
+                    ((track.end - track.start) * 1000u / side.rate).toLong(),
+                    cover,
+                )
+                else -> null
+            }
+        }
+    }
+}
+
+/**
+ * The whole side's waveform, from its stored levels, its cuts marked: blank until loaded, or when they fail to be.
+ * While one of its tracks plays, the part played is tinted up to the playhead, and a tap seeks there.
+ */
 @Composable
-private fun SideStrip(library: Library, id: String, index: Int, side: Side) {
+private fun SideStrip(library: Library, playback: Playback, id: String, index: Int, side: Side, items: List<MediaItem?>, play: (MediaItem, Long) -> Unit) {
     val peaks by produceState(emptyList<Float>(), id, index, side.frames) {
         value = withContext(Dispatchers.IO) { runCatching { library.ripper.overview(id, index.toUInt(), 0u, side.frames, 240u) }.getOrDefault(emptyList()) }
     }
+    val playing = items.indexOfFirst { it != null && it.mediaId == playback.currentId }.takeIf { it >= 0 }
+    var position by remember { mutableLongStateOf(0) }
+    if (playing != null) LaunchedEffect(playing) { while (true) withFrameMillis { position = playback.position } }
     Waveform(
         peaks,
         side.tracks.drop(1).map { it.start.toFloat() / side.frames.toFloat() },
         MaterialTheme.colorScheme.outline,
         MaterialTheme.colorScheme.primary,
         2f,
-        Modifier.fillMaxWidth().height(56.dp).padding(vertical = 4.dp),
+        Modifier.fillMaxWidth().height(56.dp).padding(vertical = 4.dp).then(
+            if (playing == null) Modifier
+            else Modifier.pointerInput(items) {
+                detectTapGestures { offset ->
+                    val frame = (offset.x / size.width * side.frames.toFloat()).toULong()
+                    val number = side.tracks.indexOfFirst { frame < it.end }.takeIf { it >= 0 } ?: return@detectTapGestures
+                    val item = items[number] ?: return@detectTapGestures
+                    val ms = ((maxOf(frame, side.tracks[number].start) - side.tracks[number].start) * 1000u / side.rate).toLong()
+                    if (item.mediaId == playback.currentId) playback.seek(ms) else play(item, ms)
+                }
+            },
+        ),
+        playing?.let { (side.tracks[it].start.toFloat() + position * side.rate.toFloat() / 1000f) / side.frames.toFloat() },
     )
 }
 
-/** [peaks] as bars, with a line at each of [cuts], fractions of the width. */
+/** [peaks] as bars, with a line at each of [cuts], fractions of the width, and the part before [progress] tinted. */
 @Composable
-private fun Waveform(peaks: List<Float>, cuts: List<Float>, bar: Color, cut: Color, cutWidth: Float, modifier: Modifier) {
+private fun Waveform(peaks: List<Float>, cuts: List<Float>, bar: Color, cut: Color, cutWidth: Float, modifier: Modifier, progress: Float? = null) {
+    val playhead = MaterialTheme.colorScheme.onSurface
     Canvas(modifier) {
         val step = size.width / peaks.size
+        val played = progress?.let { size.width * it.coerceIn(0f, 1f) }
         peaks.forEachIndexed { i, peak ->
             val height = maxOf(peak * size.height, 1f)
-            drawRect(bar, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
+            val color = if (played != null && i * step < played) cut.copy(alpha = 0.75f) else bar
+            drawRect(color, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
         }
         cuts.forEach { drawRect(cut, Offset(size.width * it - cutWidth / 2, 0f), Size(cutWidth, size.height)) }
+        played?.let { drawRect(playhead, Offset(it - 1f, 0f), Size(2f, size.height)) }
     }
 }
 

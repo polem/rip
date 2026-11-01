@@ -4,6 +4,7 @@ import android.app.PendingIntent
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.net.Uri
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -14,12 +15,18 @@ import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.DataSpec
+import androidx.media3.datasource.DefaultDataSource
 import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.source.ShuffleOrder
 import androidx.media3.session.MediaController
 import androidx.media3.session.MediaSession
 import androidx.media3.session.MediaSessionService
 import androidx.media3.session.SessionToken
+import uniffi.rip_ffi.Ripper
+import uniffi.rip_ffi.TrackWav
 
 /** Plays the music library on, with its notification, the lock screen's and the headset's controls. */
 class PlaybackService : MediaSessionService() {
@@ -29,7 +36,8 @@ class PlaybackService : MediaSessionService() {
         super.onCreate()
         val music = AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build()
         // Audio focus leaves recording alone: neither the input nor the monitor holds any.
-        val player = ExoPlayer.Builder(this).setAudioAttributes(music, true).setHandleAudioBecomingNoisy(true).build()
+        val takes = DefaultMediaSourceFactory(TakeSource.Factory((application as RipApp).library.ripper, DefaultDataSource.Factory(this)))
+        val player = ExoPlayer.Builder(this).setMediaSourceFactory(takes).setAudioAttributes(music, true).setHandleAudioBecomingNoisy(true).build()
             .apply { setShuffleOrder(Following(IntArray(0))) }
         session = MediaSession.Builder(this, player)
             .setSessionActivity(PendingIntent.getActivity(this, 0, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE))
@@ -46,6 +54,58 @@ class PlaybackService : MediaSessionService() {
         super.onDestroy()
     }
 }
+
+/** A record's track from its take through the record's sound, as the WAV file the ripper streams; any other file from [files]. */
+private class TakeSource(private val ripper: Ripper, private val files: DataSource) : DataSource by files {
+    class Factory(private val ripper: Ripper, private val files: DataSource.Factory) : DataSource.Factory {
+        override fun createDataSource() = TakeSource(ripper, files.createDataSource())
+    }
+
+    private var wav: TrackWav? = null
+    private var uri: Uri? = null
+    private var bytes = ByteArray(0)
+    private var at = 0
+    private var left = 0L
+
+    override fun open(dataSpec: DataSpec): Long {
+        if (dataSpec.uri.scheme != TAKE_SCHEME) return files.open(dataSpec)
+        val (album, side, track) = dataSpec.uri.pathSegments
+        val wav = ripper.trackWav(album, side.toUInt(), track.toUInt(), dataSpec.position.toULong()).also { this.wav = it }
+        uri = dataSpec.uri
+        left = if (dataSpec.length != C.LENGTH_UNSET.toLong()) dataSpec.length else wav.length().toLong() - dataSpec.position
+        return left
+    }
+
+    override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+        val wav = wav ?: return files.read(buffer, offset, length)
+        if (left == 0L) return C.RESULT_END_OF_INPUT
+        if (at == bytes.size) {
+            bytes = wav.read()
+            at = 0
+            if (bytes.isEmpty()) return C.RESULT_END_OF_INPUT
+        }
+        val count = minOf(length.toLong(), (bytes.size - at).toLong(), left).toInt()
+        bytes.copyInto(buffer, offset, at, at + count)
+        at += count
+        left -= count
+        return count
+    }
+
+    override fun getUri() = uri ?: files.uri
+
+    override fun close() {
+        val wav = wav ?: return files.close()
+        wav.close()
+        this.wav = null
+        uri = null
+        bytes = ByteArray(0)
+        at = 0
+    }
+}
+
+const val TAKE_SCHEME = "rip-take"
+
+fun takeUri(album: String, side: Int, track: Int): Uri = Uri.parse("$TAKE_SCHEME://track/$album/$side/$track")
 
 /**
  * ExoPlayer's shuffle, but songs inserted follow the one before them and those appended come last: played next or
@@ -76,6 +136,9 @@ class Playback(context: Context) {
     private var controller: MediaController? = null
     var current by mutableStateOf<MediaMetadata?>(null)
         private set
+    /** The current item's id: its URI. */
+    var currentId by mutableStateOf<String?>(null)
+        private set
     var playing by mutableStateOf(false)
         private set
     var shuffle by mutableStateOf(false)
@@ -102,6 +165,7 @@ class Playback(context: Context) {
 
     private fun sync(player: Player) {
         current = player.currentMediaItem?.mediaMetadata
+        currentId = player.currentMediaItem?.mediaId
         playing = player.isPlaying
         shuffle = player.shuffleModeEnabled
         repeat = player.repeatMode
@@ -137,17 +201,17 @@ class Playback(context: Context) {
         }
     }
 
-    private fun MusicAlbum.items(songs: List<Song>) = songs.map { song ->
-        val metadata = MediaMetadata.Builder()
-            .setTitle(song.title)
-            .setArtist(song.artist)
-            .setAlbumTitle(title)
-            .setAlbumArtist(artist)
-            .setDurationMs(song.duration)
-            .apply { cover?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
-            .build()
-        MediaItem.Builder().setUri(song.uri).setMediaId(song.uri.toString()).setMediaMetadata(metadata).build()
+    /** Plays `items` from item `from`, `ms` into it, in order. */
+    fun play(items: List<MediaItem>, from: Int, ms: Long = 0) {
+        controller?.run {
+            shuffleModeEnabled = false
+            setMediaItems(items, from, ms)
+            prepare()
+            play()
+        }
     }
+
+    private fun MusicAlbum.items(songs: List<Song>) = songs.map { mediaItem(it.uri, it.title, it.artist, title, artist, it.duration, cover) }
 
     fun toggle() {
         controller?.run { if (isPlaying) pause() else play() }
@@ -173,4 +237,16 @@ class Playback(context: Context) {
     fun move(from: Int, to: Int) = controller?.moveMediaItem(from, to)
 
     fun remove(index: Int) = controller?.removeMediaItem(index)
+}
+
+fun mediaItem(uri: Uri, title: String, artist: String, album: String, albumArtist: String, durationMs: Long, cover: ByteArray?): MediaItem {
+    val metadata = MediaMetadata.Builder()
+        .setTitle(title)
+        .setArtist(artist)
+        .setAlbumTitle(album)
+        .setAlbumArtist(albumArtist)
+        .setDurationMs(durationMs)
+        .apply { cover?.let { setArtworkData(it, MediaMetadata.PICTURE_TYPE_FRONT_COVER) } }
+        .build()
+    return MediaItem.Builder().setUri(uri).setMediaId(uri.toString()).setMediaMetadata(metadata).build()
 }
