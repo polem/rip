@@ -5,7 +5,7 @@ struct RipApp: App {
     @State private var library: Library
     @State private var recorder: Recorder
     @State private var music = Music()
-    @State private var player = Player()
+    @State private var player: Player
     #if os(macOS)
     @State private var shell: MacShell
     #endif
@@ -15,6 +15,7 @@ struct RipApp: App {
         let recorder = Recorder(library: library)
         _library = State(initialValue: library)
         _recorder = State(initialValue: recorder)
+        _player = State(initialValue: Player(library: library))
         #if os(macOS)
         _shell = State(initialValue: MacShell(library: library, recorder: recorder))
         #endif

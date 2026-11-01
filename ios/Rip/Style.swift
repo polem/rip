@@ -80,22 +80,30 @@ struct SongRow<Art: View, Trailing: View>: View {
     }
 }
 
-/// Levels as bars across the width, with a pink mark at each cut, a fraction of the width.
+/// Levels as bars across the width, with a pink mark at each cut, a fraction of the width, and while it plays the
+/// part played tinted up to the playhead.
 struct Waveform: View {
     let peaks: [Float]
     let cuts: [Double]
+    var progress: Double?
 
     var body: some View {
         Canvas { context, size in
             let (mid, step) = (size.height / 2, size.width / CGFloat(max(peaks.count, 1)))
-            var heard = Path()
+            let playhead = progress.map { size.width * min(max($0, 0), 1) }
+            var (heard, played) = (Path(), Path())
             for (i, peak) in peaks.enumerated() {
                 let height = max(CGFloat(peak) * size.height, 1)
-                heard.addRect(CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height))
+                let bar = CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height)
+                if let playhead, bar.minX < playhead { played.addRect(bar) } else { heard.addRect(bar) }
             }
             context.fill(heard, with: .color(.primary.opacity(0.7)))
+            context.fill(played, with: .color(.accentColor.opacity(0.75)))
             for cut in cuts {
                 context.fill(Path(CGRect(x: size.width * cut - 1, y: 0, width: 2, height: size.height)), with: .color(.accentColor))
+            }
+            if let playhead {
+                context.fill(Path(CGRect(x: playhead - 1, y: 0, width: 2, height: size.height)), with: .color(.primary))
             }
         }
     }

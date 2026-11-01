@@ -3,6 +3,7 @@ import AVFoundation
 import AppKit
 #endif
 import MediaPlayer
+import UniformTypeIdentifiers
 import Observation
 
 /// The music player: a queue of songs on an `AVQueuePlayer` holding the current one and the next, gapless as the
@@ -29,11 +30,15 @@ import Observation
     private let player = AVQueuePlayer()
     /// Seeks not yet done: the time observed meanwhile is the one left behind.
     private var seeks = 0
+    private let takes: TakeLoader
 
     var current: Song? { index.map { queue[$0] } }
     var upcoming: ArraySlice<Song> { index.map { queue[($0 + 1)...] } ?? [] }
+    /// The current song's time as it plays, unobserved: for views redrawn every frame.
+    var time: Double { seeks == 0 ? player.currentTime().seconds : elapsed }
 
-    init() {
+    init(library: Library) {
+        takes = TakeLoader(library: library)
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { if self?.seeks == 0 { self?.elapsed = time.seconds } }
         }
@@ -65,12 +70,13 @@ import Observation
         }
     }
 
-    func play(_ songs: [Song], from start: Int = 0, shuffled: Bool = false) {
+    func play(_ songs: [Song], from start: Int = 0, at seconds: Double = 0, shuffled: Bool = false) {
         chosen = songs
         queue = songs
         index = start
         shuffle = shuffled
         load(play: true)
+        if seconds > 0 { seek(to: seconds) }
     }
 
     /// Plays `songs` after the current one, or after the queue: those already in it move there. With nothing to
@@ -174,17 +180,23 @@ import Observation
     private func load(play: Bool) {
         guard let current else { return }
         player.removeAllItems()
-        player.insert(AVPlayerItem(url: current.url), after: nil)
+        player.insert(item(current), after: nil)
         elapsed = 0
         enqueueNext()
         play ? resume() : inform()
+    }
+
+    private func item(_ song: Song) -> AVPlayerItem {
+        let asset = AVURLAsset(url: song.url)
+        if song.url.scheme == TakeLoader.scheme { asset.resourceLoader.setDelegate(takes, queue: .main) }
+        return AVPlayerItem(asset: asset)
     }
 
     /// The song after the current one waits behind it, for the player to go on without a gap.
     private func enqueueNext() {
         player.items().dropFirst().forEach(player.remove)
         guard let index, let next = following(index) else { return }
-        player.insert(AVPlayerItem(url: queue[next].url), after: nil)
+        player.insert(item(queue[next]), after: nil)
     }
 
     private func following(_ index: Int) -> Int? {
@@ -241,5 +253,59 @@ import Observation
         guard let image = NSImage(data: data) else { return nil }
         #endif
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
+    }
+}
+
+/// Hands the player a record's track from its take, through the record's sound, as the WAV file the ripper streams:
+/// it plays as an exported file does, queued, gapless and on the lock screen.
+final class TakeLoader: NSObject, AVAssetResourceLoaderDelegate, Sendable {
+    static let scheme = "rip-take"
+    let library: Library
+
+    init(library: Library) {
+        self.library = library
+    }
+
+    static func url(album: String, side: Int, track: Int) -> URL {
+        URL(string: "\(scheme)://track/\(album)/\(side)/\(track)")!
+    }
+
+    func resourceLoader(_ resourceLoader: AVAssetResourceLoader,
+                        shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
+        guard let url = loadingRequest.request.url, case let parts = url.pathComponents.dropFirst(), parts.count == 3,
+              let side = UInt32(parts[2]), let track = UInt32(parts[3]) else { return false }
+        let album = parts[1]
+        let ripper = MainActor.assumeIsolated { library.ripper }
+        nonisolated(unsafe) let request = loadingRequest
+        DispatchQueue.global(qos: .userInitiated).async {
+            Self.serve(request, ripper, album, side, track)
+        }
+        return true
+    }
+
+    /// Answers until the range asked is handed or the player lets it go.
+    private static func serve(_ request: AVAssetResourceLoadingRequest, _ ripper: Ripper,
+                              _ album: String, _ side: UInt32, _ track: UInt32) {
+        let data = request.dataRequest
+        do {
+            let wav = try ripper.trackWav(album: album, side: side, track: track, offset: UInt64(data?.requestedOffset ?? 0))
+            if let info = request.contentInformationRequest {
+                info.contentType = UTType.wav.identifier
+                info.contentLength = Int64(wav.length())
+                info.isByteRangeAccessSupported = true
+            }
+            if let data {
+                var left = data.requestsAllDataToEndOfResource ? Int.max : data.requestedLength
+                while left > 0, !request.isCancelled {
+                    let bytes = try wav.read()
+                    if bytes.isEmpty { break }
+                    data.respond(with: bytes.prefix(left))
+                    left -= min(bytes.count, left)
+                }
+            }
+            request.finishLoading()
+        } catch {
+            request.finishLoading(with: error)
+        }
     }
 }

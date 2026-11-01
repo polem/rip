@@ -19,6 +19,8 @@ struct AlbumView: View {
     @State private var searching = false
     @State private var candidates: [Candidate]?
     @State private var undoable = false
+    /// The cover, for the tracks played from their takes.
+    @State private var artwork: Data?
     @Environment(\.webAuthenticationSession) private var session
     #if os(macOS)
     @State private var editing: Int?
@@ -59,6 +61,17 @@ struct AlbumView: View {
         }
         #endif
         .sensoryFeedback(.success, trigger: album.lastExport?.at)
+        .task(id: album.cover) { artwork = library.cover(album).flatMap { try? Data(contentsOf: $0) } }
+        // Measured ahead, a track played from its take is normalised from its start: a take that cannot be measured
+        // fails as it plays.
+        .task(id: album.lastExport?.at) {
+            if case .current = exportState(album: album) {
+                if exported(album) == nil { await music.load(library.musicFolders) }
+            } else if album.sides.contains(where: { hasTake(album, $0) }) {
+                let (ripper, id) = (library.ripper, id)
+                await Task.detached { _ = try? ripper.measureGain(album: id) }.value
+            }
+        }
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {
@@ -228,15 +241,43 @@ struct AlbumView: View {
 
     /// The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
     private func play(_ album: Album) {
-        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
         Task {
             await music.load(library.musicFolders)
-            if let exported = music.albums.first(where: {
-                $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title)
-            }) {
-                player.play(exported.songs)
+            if let exported = exported(album) { player.play(exported.songs) }
+        }
+    }
+
+    private func exported(_ album: Album) -> MusicAlbum? {
+        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
+        return music.albums.first { $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title) }
+    }
+
+    /// What each track plays, side by side: its exported song while the export is current, else its take through the
+    /// record's sound, nothing without either.
+    private func songs(_ album: Album) -> [[Song?]] {
+        var exported: [Song] = []
+        if case .current = exportState(album: album) { exported = self.exported(album)?.songs ?? [] }
+        var number = 0
+        return album.sides.enumerated().map { index, side in
+            let take = hasTake(album, side)
+            return side.tracks.enumerated().map { n, track in
+                number += 1
+                // As export names it: a side of one track is the side's letter alone.
+                let position = sideName(index: UInt32(index)) + (side.tracks.count == 1 ? "" : "\(n + 1)")
+                if let song = exported.first(where: { $0.position == position }) { return song }
+                guard take else { return nil }
+                return Song(url: TakeLoader.url(album: id, side: index, track: n), title: track.title.isEmpty ? "Track \(n + 1)" : track.title,
+                            artist: track.artist.isEmpty ? album.artist : track.artist, album: album.title, disc: 0, number: number,
+                            duration: Double(track.end - track.start) / Double(side.rate), artwork: artwork, bpm: track.bpm,
+                            key: track.key ?? "", position: position)
             }
         }
+    }
+
+    /// Plays on through the record's other tracks.
+    private func play(_ song: Song, at seconds: Double = 0, in songs: [[Song?]]) {
+        let queue = songs.joined().compactMap { $0 }
+        player.play(queue, from: queue.firstIndex(of: song)!, at: seconds)
     }
 
     /// One side at a time: another record's recording is reached from here too.
@@ -251,6 +292,7 @@ struct AlbumView: View {
     }
 
     @ViewBuilder private func sides(_ album: Album) -> some View {
+        let songs = songs(album)
         ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in
             let name = sideName(index: UInt32(index))
             Section {
@@ -266,7 +308,7 @@ struct AlbumView: View {
                                 .foregroundStyle(.secondary)
                                 .monospacedDigit()
                         }
-                        SideStrip(id: id, index: index, side: side)
+                        SideStrip(id: id, index: index, side: side, songs: songs[index]) { play($0, at: $1, in: songs) }
                         if let warning = speedWarning(side, index: index) {
                             Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
                         }
@@ -282,14 +324,18 @@ struct AlbumView: View {
                     }
                 }
                 ForEach(Array(side.tracks.enumerated()), id: \.offset) { number, track in
+                    let song = songs[index][number]
                     HStack(spacing: 12) {
                         Text("\(name)\(number + 1)").monospacedDigit().foregroundStyle(.secondary).frame(minWidth: 28, alignment: .leading)
                         Text(track.title.isEmpty ? "Track \(number + 1)" : track.title).lineLimit(1)
+                            .foregroundStyle(song != nil && player.current == song ? Color.accentColor : .primary)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         Tempo(bpm: track.bpm, key: track.key)
                         Text(duration(frames: track.end - track.start, rate: side.rate)).monospacedDigit().foregroundStyle(.secondary)
                     }
                     .font(.callout)
+                    .contentShape(Rectangle())
+                    .onTapGesture { if let song { play(song, in: songs) } }
                 }
             }
         }
@@ -519,16 +565,27 @@ private extension Field {
 /// A side's whole take as a strip, its tracks' cuts marked.
 private struct SideStrip: View {
     @Environment(Library.self) private var library
+    @Environment(Player.self) private var player
     let id: String
     let index: Int
     let side: Side
+    /// What each of its tracks plays.
+    let songs: [Song?]
     var height: CGFloat = 44
+    /// Plays a song from a time in it.
+    let play: (Song, Double) -> Void
     @State private var peaks: [Float] = []
     @State private var hovered: Double?
+    @State private var width: CGFloat = 1
 
     var body: some View {
-        Waveform(peaks: peaks, cuts: side.tracks.dropFirst().map { Double($0.start) / Double(max(side.frames, 1)) })
+        let playing = player.current.flatMap { songs.firstIndex(of: $0) }
+        TimelineView(.animation(paused: playing == nil || !player.playing)) { _ in
+            Waveform(peaks: peaks, cuts: side.tracks.dropFirst().map { Double($0.start) / Double(max(side.frames, 1)) },
+                     progress: playing.map { (Double(side.tracks[$0].start) + player.time * Double(side.rate)) / Double(max(side.frames, 1)) })
+        }
             .frame(height: height)
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }
             #if os(macOS)
             .overlay {
                 GeometryReader { geometry in
@@ -550,10 +607,21 @@ private struct SideStrip: View {
                 }
             }
             #endif
+            // Over the side's link on iOS: a tap seeks rather than opens the side, while the side plays.
+            .highPriorityGesture(SpatialTapGesture().onEnded { seek(to: $0.location.x / width) }, including: playing != nil ? .all : .subviews)
             .task(id: side.file) {
                 let (id, index, frames) = (id, UInt32(index), side.frames)
                 peaks = await library.detached { try $0.overview(album: id, side: index, from: 0, to: frames, buckets: 160) } ?? []
             }
+    }
+
+    /// To the track at `fraction` of the side, or the one after the gap it falls in.
+    private func seek(to fraction: Double) {
+        let frame = UInt64(max(fraction, 0) * Double(side.frames))
+        guard let number = side.tracks.firstIndex(where: { frame < $0.end }), let song = songs[number] else { return }
+        let start = side.tracks[number].start
+        let seconds = Double(max(frame, start) - start) / Double(side.rate)
+        player.current == song ? player.seek(to: seconds) : play(song, seconds)
     }
 }
 
@@ -637,14 +705,8 @@ extension AlbumView {
         Binding(get: { album.format }, set: { format in library.change { try $0.setFormat(album: id, format: format) } })
     }
 
-    /// As `play` finds it.
-    private func exported(_ album: Album) -> MusicAlbum? {
-        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
-        return music.albums.first { $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title) }
-    }
-
     private func macSides(_ album: Album) -> some View {
-        let exported = exported(album)
+        let songs = songs(album)
         let featured = album.sides.contains { $0.tracks.contains { !$0.artist.isEmpty && $0.artist != album.artist } }
         return VStack(alignment: .leading, spacing: 36) {
             ForEach(Array(album.sides.enumerated()), id: \.element.file) { index, side in
@@ -663,7 +725,7 @@ extension AlbumView {
                     }
                     .buttonStyle(.plain)
                     .disabled(!take)
-                    SideStrip(id: id, index: index, side: side, height: 64)
+                    SideStrip(id: id, index: index, side: side, songs: songs[index], height: 64) { play($0, at: $1, in: songs) }
                     if !take {
                         Label("This side's recording isn't on this Mac: it can't be edited or exported here.", systemImage: "info.circle")
                             .font(.footnote)
@@ -677,7 +739,7 @@ extension AlbumView {
                             MacTrackRow(position: "\(name)\(number + 1)", title: track.title.isEmpty ? "Track \(number + 1)" : track.title,
                                         artist: featured ? track.artist : nil, bpm: track.bpm, key: track.key,
                                         time: duration(frames: track.end - track.start, rate: side.rate),
-                                        song: exported?.songs.first { $0.position == "\(name)\(number + 1)" }, songs: exported?.songs ?? [],
+                                        song: songs[index][number], play: { play($0, in: songs) },
                                         edit: take ? { editing = index } : nil)
                         }
                     }
@@ -780,7 +842,7 @@ extension AlbumView {
     }
 }
 
-/// A track on a side, like a row of Music's album page: double-clicked, its exported song plays.
+/// A track on a side, like a row of Music's album page: double-clicked, or its play button hovered, it plays.
 private struct MacTrackRow: View {
     @Environment(Player.self) private var player
     let position: String
@@ -790,14 +852,21 @@ private struct MacTrackRow: View {
     let key: String?
     let time: String
     let song: Song?
-    let songs: [Song]
+    let play: (Song) -> Void
     /// Without the side's take, nothing to edit.
     let edit: (() -> Void)?
     @State private var hovered = false
 
     var body: some View {
         HStack(spacing: 12) {
-            Text(position).foregroundStyle(.secondary).frame(width: 32, alignment: .leading)
+            Group {
+                if hovered, let song {
+                    Button("Play", systemImage: "play.fill") { play(song) }.labelStyle(.iconOnly).buttonStyle(.plain)
+                } else {
+                    Text(position).foregroundStyle(.secondary)
+                }
+            }
+            .frame(width: 32, alignment: .leading)
             Text(title).foregroundStyle(song != nil && player.current == song ? Color.accentColor : .primary).frame(maxWidth: .infinity, alignment: .leading)
             if let artist { Text(artist).foregroundStyle(.secondary).frame(maxWidth: 220, alignment: .leading) }
             Text(bpm.map { "\(Int($0.rounded()))" } ?? "").foregroundStyle(.secondary).frame(width: 36, alignment: .trailing)
@@ -812,9 +881,9 @@ private struct MacTrackRow: View {
         .overlay(alignment: .bottom) { if !hovered { Divider().padding(.leading, 54) } }
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
-        .onTapGesture(count: 2) { play() }
+        .onTapGesture(count: 2) { song.map(play) }
         .contextMenu {
-            Button("Play", systemImage: "play") { play() }.disabled(song == nil)
+            Button("Play", systemImage: "play") { song.map(play) }.disabled(song == nil)
             Button("Play Next", systemImage: "text.line.first.and.arrowtriangle.forward") { song.map { player.enqueue([$0], next: true) } }
                 .disabled(song == nil)
             Button("Add to Queue", systemImage: "text.line.last.and.arrowtriangle.forward") { song.map { player.enqueue([$0], next: false) } }
@@ -822,11 +891,6 @@ private struct MacTrackRow: View {
             Divider()
             Button("Open Side Editor", systemImage: "waveform") { edit?() }.disabled(edit == nil)
         }
-        .help(song == nil ? "Export the record to play this track" : "")
-    }
-
-    private func play() {
-        if let song, let index = songs.firstIndex(of: song) { player.play(songs, from: index) }
     }
 }
 #endif
