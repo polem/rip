@@ -79,3 +79,21 @@ export const albumName = (album: Album) => album.title || 'New record'
 
 /** Runs a call on the ripper, telling what it does meanwhile, then shows the album as it left it: whether it did. */
 export type Change = (doing: string, call: () => Promise<unknown>) => Promise<boolean>
+
+const covers = new Map<string, string>()
+
+/** The album's cover as an object URL, the one it replaces revoked. */
+export async function coverUrl(id: string) {
+  const jpeg = await rip().cover(id)
+  URL.revokeObjectURL(covers.get(id) ?? '')
+  covers.delete(id)
+  if (!jpeg) return undefined
+  covers.set(id, URL.createObjectURL(new Blob([jpeg as BlobPart], { type: 'image/jpeg' })))
+  return covers.get(id)
+}
+
+/** Every album with its cover's URL. */
+export const albumsWithCovers = async () =>
+  Promise.all(
+    ((await rip().albums()) as Album[]).map(async (album) => ({ ...album, coverUrl: await coverUrl(album.id) })),
+  )

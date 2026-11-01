@@ -77,6 +77,17 @@ impl Rip {
         album(self.store.album(id))
     }
 
+    /// The album's cover, a JPEG, when it has one.
+    pub fn cover(&self, id: &str) -> JsResult<Option<Vec<u8>>> {
+        let album = self.store.album(id).map_err(fail)?;
+        (album
+            .cover
+            .map(|cover| self.store.file(&format!("{id}/{cover}"))))
+        .transpose()
+        .map(|jpeg| jpeg.map(|j| j.to_vec()))
+        .map_err(fail)
+    }
+
     pub fn create_album(&self) -> JsResult<JsValue> {
         album(self.ripper.create_album())
     }

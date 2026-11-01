@@ -76,7 +76,8 @@ impl Memory {
         std::mem::take(&mut self.library.lock().unwrap().exported)
     }
 
-    fn get(&self, path: &str) -> Result<Arc<[u8]>> {
+    /// The file at `path` in the library.
+    pub fn file(&self, path: &str) -> Result<Arc<[u8]>> {
         let mut library = self.library.lock().unwrap();
         let file = library
             .files
@@ -95,7 +96,7 @@ impl Memory {
     }
 
     fn album_at(&self, path: &str) -> Result<Album> {
-        serde_json::from_slice(&self.get(path)?).with_context(|| path.to_string())
+        serde_json::from_slice(&self.file(path)?).with_context(|| path.to_string())
     }
 }
 
@@ -150,11 +151,11 @@ impl Store for Memory {
     }
 
     fn levels(&self, album: &str, file: &str) -> Result<Vec<Level>> {
-        Ok(levels::parse(&self.get(&beside(album, file, "levels2"))?))
+        Ok(levels::parse(&self.file(&beside(album, file, "levels2"))?))
     }
 
     fn take_frames(&self, album: &str, file: &str) -> Result<u64> {
-        Ok(flac::spec(&mut &self.get(&format!("{album}/{file}"))?[..])?.1)
+        Ok(flac::spec(&mut &self.file(&format!("{album}/{file}"))?[..])?.1)
     }
 
     fn read(
@@ -165,7 +166,7 @@ impl Store for Memory {
         frames: u64,
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
-        let take = Cursor::new(self.get(&format!("{album}/{file}"))?);
+        let take = Cursor::new(self.file(&format!("{album}/{file}"))?);
         flac::read(Box::new(take), start, frames, CHUNK_FRAMES, &mut |frames| {
             chunk(frames);
             Ok(())
@@ -186,7 +187,7 @@ impl Store for Memory {
         export: &Export,
         measure: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<Box<dyn Processed + 'a>> {
-        let take = self.get(&format!("{album}/{}", export.file))?;
+        let take = self.file(&format!("{album}/{}", export.file))?;
         let (rate, _) = flac::spec(&mut &take[..])?;
         let mut processor = Processor::new(rate, &export.sound);
         let (mut kept, mut out) = (Vec::new(), Vec::new());
@@ -237,7 +238,7 @@ impl Store for Memory {
         if !self.library.lock().unwrap().files.contains_key(COLLECTION) {
             return Ok(Vec::new());
         }
-        Ok(serde_json::from_slice(&self.get(COLLECTION)?)?)
+        Ok(serde_json::from_slice(&self.file(COLLECTION)?)?)
     }
 
     fn save_collection(&self, collection: &[Candidate]) -> Result<()> {
@@ -293,7 +294,7 @@ impl Processed for Kept<'_> {
         };
         let encoded = (self.memory.encoder).encode(export.format, self.rate, &mut source)?;
         let cover = (export.cover.as_ref())
-            .map(|cover| self.memory.get(&format!("{}/{cover}", self.album)))
+            .map(|cover| self.memory.file(&format!("{}/{cover}", self.album)))
             .transpose()?;
         let tagged = tag(
             export.format,

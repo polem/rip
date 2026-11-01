@@ -9,7 +9,7 @@ import { SoundControls } from '@/components/sound'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { canPickFolder, downloadZip, type Exported, writeToFolder } from '@/lib/export'
-import { type Album, albumName, type Change, type Format, rip } from '@/lib/rip'
+import { type Album, albumName, type Change, coverUrl, type Format, rip } from '@/lib/rip'
 
 const BUCKETS = 800
 
@@ -21,13 +21,13 @@ export const Route = createFileRoute('/records/$id')({
         Array.from(await rip().overview(album.id, i, 0n, BigInt(side.frames), BUCKETS)),
       ),
     )
-    return { album, peaks }
+    return { album, peaks, cover: await coverUrl(album.id) }
   },
   component: Record,
 })
 
 function Record() {
-  const { album, peaks } = Route.useLoaderData()
+  const { album, peaks, cover } = Route.useLoaderData()
   const router = useRouter()
   const navigate = useNavigate()
   const file = useRef<HTMLInputElement>(null)
@@ -60,7 +60,7 @@ function Record() {
   return (
     <div className="mx-auto max-w-4xl p-8">
       <header className="mb-6 flex gap-5">
-        <Art id={album.id} className="size-28 rounded-[14px]" />
+        <Art id={album.id} cover={cover} className="size-28 rounded-[14px]" />
         <div className="min-w-0 flex-1">
           <h1 className="truncate text-2xl font-bold">{albumName(album)}</h1>
           <p className="truncate text-muted-foreground">

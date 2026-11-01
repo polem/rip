@@ -2,10 +2,10 @@ import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
 import { Art, Row } from '@/components/bits'
 import { Button } from '@/components/ui/button'
-import { type Album, albumName, rip } from '@/lib/rip'
+import { type Album, albumName, albumsWithCovers, rip } from '@/lib/rip'
 
 export const Route = createFileRoute('/records/')({
-  loader: async () => (await rip().albums()) as Album[],
+  loader: albumsWithCovers,
   component: Records,
 })
 
@@ -32,7 +32,7 @@ function Records() {
           <li key={album.id}>
             <Link to="/records/$id" params={{ id: album.id }}>
               <Row
-                art={<Art id={album.id} />}
+                art={<Art id={album.id} cover={album.coverUrl} />}
                 title={albumName(album)}
                 subtitle={[album.artist, `${album.sides.length} side${album.sides.length === 1 ? '' : 's'}`]
                   .filter(Boolean)

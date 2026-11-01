@@ -1,9 +1,9 @@
 import { createFileRoute, Link } from '@tanstack/react-router'
 import { Art } from '@/components/bits'
-import { type Album, albumName, rip } from '@/lib/rip'
+import { albumName, albumsWithCovers } from '@/lib/rip'
 
 export const Route = createFileRoute('/albums')({
-  loader: async () => ((await rip().albums()) as Album[]).filter((a) => a.sides.some((s) => s.tracks.length)),
+  loader: async () => (await albumsWithCovers()).filter((a) => a.sides.some((s) => s.tracks.length)),
   component: Albums,
 })
 
@@ -17,7 +17,7 @@ function Albums() {
         {albums.map((album) => (
           <li key={album.id}>
             <Link to="/records/$id" params={{ id: album.id }}>
-              <Art id={album.id} className="aspect-square size-auto w-full rounded-[14px]" />
+              <Art id={album.id} cover={album.coverUrl} className="aspect-square size-auto w-full rounded-[14px]" />
               <p className="mt-2 truncate text-sm font-semibold">{albumName(album)}</p>
               <p className="truncate text-sm text-muted-foreground">{album.artist || 'Unknown artist'}</p>
             </Link>
