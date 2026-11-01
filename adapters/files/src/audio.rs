@@ -1,8 +1,6 @@
 //! Audio files decoded to stereo, to import as a side: WAV, AIFF, FLAC, ALAC, MP3 and AAC.
 
-use std::fs::File;
 use std::io::ErrorKind;
-use std::path::Path;
 
 use anyhow::{Context, Result};
 use rip_core::inputs::stereo;
@@ -11,17 +9,24 @@ use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{CODEC_TYPE_AAC, CODEC_TYPE_MP3, CODEC_TYPE_NULL, DecoderOptions};
 use symphonia::core::errors::Error;
 use symphonia::core::formats::FormatOptions;
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::core::meta::MetadataOptions;
 use symphonia::core::probe::Hint;
 
-/// The file at `path`, its first audio track's first two channels, a mono one twice.
-pub fn open_audio(path: &Path) -> Result<Audio> {
+/// The file at `path`, as `decode_audio` decodes it.
+#[cfg(feature = "disk")]
+pub fn open_audio(path: &std::path::Path) -> Result<Audio> {
+    let extension = path.extension().and_then(|e| e.to_str());
+    decode_audio(Box::new(std::fs::File::open(path)?), extension)
+}
+
+/// The audio file `file`, named with `extension`: its first audio track's first two channels, a mono one twice.
+pub fn decode_audio(file: Box<dyn MediaSource>, extension: Option<&str>) -> Result<Audio> {
     let mut hint = Hint::new();
-    if let Some(extension) = path.extension().and_then(|e| e.to_str()) {
+    if let Some(extension) = extension {
         hint.with_extension(extension);
     }
-    let stream = MediaSourceStream::new(Box::new(File::open(path)?), Default::default());
+    let stream = MediaSourceStream::new(file, Default::default());
     let mut format = (symphonia::default::get_probe())
         .format(
             &hint,

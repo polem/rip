@@ -6,13 +6,13 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, ensure};
 use rip_analysis::Analyser;
 use rtrb::{Consumer, Producer, RingBuffer};
 use serde::Serialize;
+use web_time::{Instant, SystemTime, UNIX_EPOCH};
 
 use crate::album::{
     Album, BeatGrid, Export, Exported, Field, Format, LastExport, Side, SnapMode, Track,
@@ -32,6 +32,7 @@ use crate::ports::{
 };
 use crate::release::{Candidate, Criteria, Release, ReleaseTrack, Source};
 use crate::sound::{Sound, normalising_gain};
+use crate::threads::{self, JoinHandle};
 use crate::{contributions, names, pressing, speed, split};
 
 /// Frames buffered between the audio callback and the take's writer: four seconds at 96 kHz.
@@ -605,7 +606,7 @@ impl Ripper {
         else {
             return candidates;
         };
-        std::thread::scope(|scope| {
+        threads::scope(|scope| {
             let best = candidates
                 .iter_mut()
                 .filter(|c| c.source == Source::Discogs);
@@ -803,7 +804,7 @@ impl Ripper {
             album: album.to_string(),
             rate: opened.rate,
             shared,
-            writer: std::thread::spawn(move || writer.run()),
+            writer: threads::spawn(move || writer.run()),
             held: [FLOOR_DB; 2],
             polled: Instant::now(),
         });
@@ -1266,7 +1267,7 @@ impl Ripper {
             }
             Ok(Vec::new())
         };
-        let results: Vec<_> = std::thread::scope(|scope| {
+        let results: Vec<_> = threads::scope(|scope| {
             let searches: Vec<_> = (self.catalogs.iter())
                 .filter(|c| sources.contains(&c.source()))
                 .map(|c| scope.spawn(move || first_found(c)))
@@ -1793,7 +1794,7 @@ fn name(tracks: &mut [Track], named: &[&ReleaseTrack]) {
 fn analyse_sides(store: &dyn Store, album: &str, file: Option<&str>) -> Result<Album> {
     let analysed = store.album(album)?;
     let chosen = |side: &Side| file.is_none_or(|f| side.file == f);
-    let analyses: HashMap<_, _> = std::thread::scope(|scope| {
+    let analyses: HashMap<_, _> = threads::scope(|scope| {
         let analysers: Vec<_> = (analysed.sides.iter().filter(|s| chosen(s)))
             .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
             .map(|(side, track)| {
@@ -2021,7 +2022,7 @@ impl Writer {
                     flushed = Instant::now();
                 }
                 if available == 0 {
-                    std::thread::sleep(Duration::from_millis(10));
+                    threads::sleep(Duration::from_millis(10));
                 }
             }
         })();
@@ -2114,7 +2115,7 @@ fn in_parallel<T: Send>(
     let cores = std::thread::available_parallelism().map_or(1, usize::from);
     let next = AtomicUsize::new(0);
     let results: Vec<_> = (0..exports.len()).map(|_| Mutex::new(None)).collect();
-    std::thread::scope(|scope| {
+    threads::scope(|scope| {
         for _ in 0..(cores / 2).clamp(1, exports.len().max(1)) {
             scope.spawn(|| {
                 loop {
@@ -2451,9 +2452,16 @@ impl Recorded {
             head,
             sent: 0,
             live,
-            analyses: std::thread::spawn(move || {
-                live_tracks(store.as_ref(), &album, &file, rate, &shared, snapshots)
-            }),
+            // In a browser it would run at once, waiting for snapshots: only files are taken there, and their end
+            // analyses their tracks whole.
+            analyses: if cfg!(target_family = "wasm") {
+                drop(snapshots);
+                threads::spawn(|| Ok(Analyses::new()))
+            } else {
+                threads::spawn(move || {
+                    live_tracks(store.as_ref(), &album, &file, rate, &shared, snapshots)
+                })
+            },
         })
     }
 

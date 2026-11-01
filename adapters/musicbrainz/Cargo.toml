@@ -4,9 +4,14 @@ version = "0.1.0"
 edition = "2024"
 description = "The `Catalog` port over the MusicBrainz web service"
 
+[features]
+default = ["http"]
+# The catalogue's own requests: a browser makes them through its server instead.
+http = ["dep:ureq"]
+
 [dependencies]
 anyhow = "1.0.104"
 rip-core = { path = "../../core" }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"
-ureq = "3.5.0"
+ureq = { version = "3.5.0", optional = true }

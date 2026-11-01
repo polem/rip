@@ -1,0 +1,371 @@
+//! The ripper for a browser's Web Worker: its library in memory over the worker's storage, its catalogues through
+//! the web app's server, its sides from audio files or the frames the page recorded.
+
+use std::io::Cursor;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+
+use anyhow::{Result, anyhow, bail, ensure};
+use js_sys::{Array, Function, JSON, Uint8Array};
+use rip_core::ports::{Audio, Capture, Catalog, Glitches, Input, Opened, Store};
+use rip_core::{Album, Candidate, Criteria, Field, Format, Release, Sound, Source};
+use rtrb::Producer;
+use serde::Serialize;
+use store_files::{Memory, decode_audio};
+use wasm_bindgen::prelude::*;
+use web_sys::{UrlSearchParams, XmlHttpRequest, XmlHttpRequestResponseType};
+
+type JsResult<T> = Result<T, JsError>;
+
+fn fail(e: anyhow::Error) -> JsError {
+    JsError::new(&format!("{e:#}"))
+}
+
+/// Through JSON: an export's fingerprint, a `u64`, is no JavaScript number, which the page never reads anyway.
+fn to_js<T: Serialize>(value: &T) -> JsResult<JsValue> {
+    JSON::parse(&serde_json::to_string(value)?).map_err(|e| fail(from_js(e)))
+}
+
+fn album(album: Result<Album>) -> JsResult<JsValue> {
+    to_js(&album.map_err(fail)?)
+}
+
+fn from_js(e: JsValue) -> anyhow::Error {
+    anyhow!("{}", e.as_string().unwrap_or_else(|| format!("{e:?}")))
+}
+
+#[wasm_bindgen]
+pub struct Rip {
+    ripper: rip_core::Ripper,
+    store: Arc<Memory>,
+}
+
+#[wasm_bindgen]
+impl Rip {
+    /// Over the worker's storage holding `stored`, each file read by `load(path)` into a `Uint8Array` when first
+    /// asked.
+    #[wasm_bindgen(constructor)]
+    pub fn new(stored: Vec<String>, load: Function) -> JsResult<Rip> {
+        console_error_panic_hook::set_once();
+        let storage = Storage(load);
+        let store = Arc::new(Memory::new(stored, move |path| storage.read(path)));
+        let catalogs: Vec<Arc<dyn Catalog>> = vec![
+            Arc::new(Server(Source::Discogs)),
+            Arc::new(Server(Source::MusicBrainz)),
+        ];
+        let ripper = rip_core::Ripper::new(Arc::new(NoInput), store.clone(), catalogs, None)
+            .map_err(fail)?;
+        Ok(Rip { ripper, store })
+    }
+
+    /// The files changed since last asked, as `[path, bytes]`, `bytes` null for those removed: the worker stores
+    /// them.
+    pub fn changed(&self) -> Array {
+        (self.store.changed().into_iter())
+            .map(|(path, bytes)| {
+                let bytes = bytes.map_or(JsValue::NULL, |b| Uint8Array::from(&b[..]).into());
+                Array::of2(&path.into(), &bytes)
+            })
+            .collect()
+    }
+
+    pub fn albums(&self) -> JsResult<JsValue> {
+        to_js(&self.ripper.albums().map_err(fail)?)
+    }
+
+    pub fn album(&self, id: &str) -> JsResult<JsValue> {
+        album(self.store.album(id))
+    }
+
+    pub fn create_album(&self) -> JsResult<JsValue> {
+        album(self.ripper.create_album())
+    }
+
+    pub fn delete_album(&self, id: &str) -> JsResult<()> {
+        self.ripper.delete_album(id).map_err(fail)
+    }
+
+    /// `field` as the album's JSON names it: `Artist`, `CatalogueNumber`.
+    pub fn set_field(&self, id: &str, field: JsValue, value: String) -> JsResult<JsValue> {
+        let field: Field = serde_wasm_bindgen::from_value(field)?;
+        album(self.ripper.set_field(id, field, value))
+    }
+
+    pub fn set_format(&self, id: &str, format: JsValue) -> JsResult<JsValue> {
+        let format: Format = serde_wasm_bindgen::from_value(format)?;
+        album(self.ripper.set_format(id, format))
+    }
+
+    /// Decodes `file`, named with `extension`, into a new side of `album`, split into tracks.
+    pub fn import_side(
+        &self,
+        id: &str,
+        file: Vec<u8>,
+        extension: Option<String>,
+    ) -> JsResult<JsValue> {
+        let audio = decode_audio(Box::new(Cursor::new(file)), extension.as_deref());
+        self.take(id, audio)
+    }
+
+    /// Makes `frames`, interleaved stereo at `rate`, a new side of `album`, split into tracks.
+    pub fn record_side(&self, id: &str, rate: u32, frames: Vec<f32>) -> JsResult<JsValue> {
+        let frames: Vec<[f32; 2]> = frames.as_chunks::<2>().0.to_vec();
+        let audio = Audio {
+            rate,
+            frames: Some(frames.len() as u64),
+            lossy: false,
+            pcm: Box::new(
+                (frames.chunks(4096).map(|c| Ok(c.to_vec())))
+                    .collect::<Vec<_>>()
+                    .into_iter(),
+            ),
+        };
+        self.take(id, Ok(audio))
+    }
+
+    fn take(&self, id: &str, audio: Result<Audio>) -> JsResult<JsValue> {
+        self.ripper
+            .import_side(id, audio.map_err(fail)?)
+            .map_err(fail)?;
+        // Without threads the take was written as it was imported: stopping only hands its side over.
+        album(self.ripper.stop())
+    }
+
+    pub fn delete_side(&self, id: &str, side: usize) -> JsResult<JsValue> {
+        album(self.ripper.delete_side(id, side))
+    }
+
+    /// The side's loudness from frame `from` to `to`, in `buckets`.
+    pub fn overview(
+        &self,
+        id: &str,
+        side: usize,
+        from: u64,
+        to: u64,
+        buckets: usize,
+    ) -> JsResult<Vec<f32>> {
+        self.ripper
+            .overview(id, side, from, to, buckets)
+            .map_err(fail)
+    }
+
+    pub fn auto_split(&self, id: &str, side: usize) -> JsResult<JsValue> {
+        album(self.ripper.auto_split(id, side))
+    }
+
+    pub fn resplit(&self, id: &str, side: usize, count: Option<usize>) -> JsResult<JsValue> {
+        album(self.ripper.resplit(id, side, count))
+    }
+
+    pub fn split_at(&self, id: &str, side: usize, frame: u64) -> JsResult<JsValue> {
+        album(self.ripper.split_at(id, side, frame))
+    }
+
+    pub fn move_cut(&self, id: &str, side: usize, cut: usize, frame: u64) -> JsResult<JsValue> {
+        album(self.ripper.move_cut(id, side, cut, frame))
+    }
+
+    pub fn trim(
+        &self,
+        id: &str,
+        side: usize,
+        track: usize,
+        start: Option<u64>,
+        end: Option<u64>,
+    ) -> JsResult<JsValue> {
+        album(self.ripper.trim(id, side, track, start, end))
+    }
+
+    pub fn merge_with_next(&self, id: &str, side: usize, track: usize) -> JsResult<JsValue> {
+        album(self.ripper.merge_with_next(id, side, track))
+    }
+
+    pub fn remove_track(&self, id: &str, side: usize, track: usize) -> JsResult<JsValue> {
+        album(self.ripper.remove_track(id, side, track))
+    }
+
+    pub fn set_track_title(
+        &self,
+        id: &str,
+        side: usize,
+        track: usize,
+        title: String,
+    ) -> JsResult<JsValue> {
+        album(self.ripper.set_track_title(id, side, track, title))
+    }
+
+    /// The album's sound, or the track's own when `side` and `track` are given: `sound` null brings back the
+    /// default, or the album's for a track.
+    pub fn set_sound(
+        &self,
+        id: &str,
+        side: Option<usize>,
+        track: Option<usize>,
+        sound: JsValue,
+    ) -> JsResult<JsValue> {
+        let sound: Option<Sound> = serde_wasm_bindgen::from_value(sound)?;
+        album(self.ripper.set_sound(id, side.zip(track), sound))
+    }
+
+    /// The tracks, encoded and tagged, as `[path, bytes]` by their path in the music folder.
+    pub fn export(&self, id: &str) -> JsResult<Array> {
+        self.ripper.export(id).map_err(fail)?;
+        Ok((self.store.exported().into_iter())
+            .map(|(path, bytes)| Array::of2(&path.into(), &Uint8Array::from(&bytes[..])))
+            .collect())
+    }
+
+    /// The track through its sound, as a 16-bit WAV file.
+    pub fn track_wav(&self, id: &str, side: usize, track: usize) -> JsResult<Vec<u8>> {
+        let mut wav = self.ripper.track_wav(id, side, track, 0).map_err(fail)?;
+        let mut bytes = Vec::with_capacity(usize::try_from(wav.length())?);
+        loop {
+            let read = wav.read().map_err(fail)?;
+            if read.is_empty() {
+                return Ok(bytes);
+            }
+            bytes.extend(read);
+        }
+    }
+
+    /// Both catalogues' releases matching what is given, interleaved.
+    #[allow(clippy::too_many_arguments)]
+    pub fn search(
+        &self,
+        artist: Option<String>,
+        title: Option<String>,
+        label: Option<String>,
+        catalogue_number: Option<String>,
+        barcode: Option<String>,
+        year: Option<String>,
+    ) -> JsResult<JsValue> {
+        let criteria = Criteria {
+            artist,
+            title,
+            label,
+            catalogue_number,
+            barcode,
+            year,
+        };
+        to_js(&self.ripper.search(&[criteria]).map_err(fail)?)
+    }
+
+    pub fn apply_release(&self, id: &str, source: JsValue, release: &str) -> JsResult<JsValue> {
+        let source: Source = serde_wasm_bindgen::from_value(source)?;
+        album(self.ripper.apply_release(id, source, release))
+    }
+
+    pub fn undo_release(&self, id: &str) -> JsResult<JsValue> {
+        album(self.ripper.undo_release(id))
+    }
+}
+
+/// The worker's storage, read synchronously from its OPFS sync access handles.
+struct Storage(Function);
+
+// wasm in a browser runs on one thread: the storage is only ever called on the worker's.
+unsafe impl Send for Storage {}
+unsafe impl Sync for Storage {}
+
+impl Storage {
+    fn read(&self, path: &str) -> Result<Vec<u8>> {
+        let bytes = self
+            .0
+            .call1(&JsValue::NULL, &path.into())
+            .map_err(from_js)?;
+        Ok(Uint8Array::new(&bytes).to_vec())
+    }
+}
+
+/// The page records the input itself, its frames handed over by `record_side`: an AudioWorklet runs on a thread
+/// of its own, which the worker's wasm cannot share.
+struct NoInput;
+
+impl Capture for NoInput {
+    fn inputs(&self) -> Result<Vec<Input>> {
+        Ok(Vec::new())
+    }
+
+    fn open(
+        &self,
+        _: Option<&str>,
+        _: usize,
+        _: Option<u32>,
+        _: Producer<[f32; 2]>,
+        _: Arc<AtomicBool>,
+        _: Arc<Glitches>,
+    ) -> Result<Opened> {
+        bail!("the page records the input")
+    }
+}
+
+/// A catalogue through the web app's server, which holds its keys: `/api/discogs/…`, `/api/musicbrainz/…` and
+/// `/api/image?url=…` forward to it. A Web Worker may wait on a request, which a port asks for.
+struct Server(Source);
+
+impl Server {
+    fn get(&self, path: &str, query: &[(&str, &str)], binary: bool) -> Result<JsValue> {
+        let params = UrlSearchParams::new().map_err(from_js)?;
+        for (key, value) in query {
+            params.append(key, value);
+        }
+        let url = format!("/api/{path}?{}", String::from(params.to_string()));
+        let request = XmlHttpRequest::new().map_err(from_js)?;
+        request
+            .open_with_async("GET", &url, false)
+            .map_err(from_js)?;
+        if binary {
+            request.set_response_type(XmlHttpRequestResponseType::Arraybuffer);
+        }
+        request.send().map_err(from_js)?;
+        let status = request.status().map_err(from_js)?;
+        ensure!(status == 200, "{url}: HTTP {status}");
+        request.response().map_err(from_js)
+    }
+
+    fn text(&self, path: &str, query: &[(&str, &str)]) -> Result<String> {
+        (self.get(path, query, false)?.as_string()).ok_or_else(|| anyhow!("{path}: no text"))
+    }
+}
+
+impl Catalog for Server {
+    fn source(&self) -> Source {
+        self.0
+    }
+
+    fn search(&self, criteria: &Criteria) -> Result<Vec<Candidate>> {
+        match self.0 {
+            Source::Discogs => {
+                let query = catalog_discogs::search_query(criteria);
+                let query: Vec<_> = query.iter().map(|(k, v)| (*k, v.as_str())).collect();
+                catalog_discogs::candidates_from_json(
+                    &self.text("discogs/database/search", &query)?,
+                )
+            }
+            Source::MusicBrainz => {
+                let query = catalog_musicbrainz::query(criteria);
+                catalog_musicbrainz::candidates_from_json(
+                    &self.text("musicbrainz/release", &[("query", &query)])?,
+                )
+            }
+        }
+    }
+
+    fn release(&self, id: &str) -> Result<Release> {
+        match self.0 {
+            Source::Discogs => catalog_discogs::release_from_json(
+                &self.text(&format!("discogs/releases/{id}"), &[])?,
+            ),
+            Source::MusicBrainz => {
+                let inc = [("inc", "recordings+artist-credits+labels+media+url-rels")];
+                catalog_musicbrainz::release_from_json(
+                    &self.text(&format!("musicbrainz/release/{id}"), &inc)?,
+                )
+            }
+        }
+    }
+
+    fn image(&self, url: &str) -> Result<Vec<u8>> {
+        Ok(Uint8Array::new(&self.get("image", &[("url", url)], true)?).to_vec())
+    }
+}

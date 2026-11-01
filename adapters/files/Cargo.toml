@@ -2,19 +2,26 @@
 name = "store-files"
 version = "0.1.0"
 edition = "2024"
-description = "The `Store` port on disk: albums as JSON, sides as 24-bit FLAC, tracks exported as tagged FLAC or ALAC"
+description = "The `Store` port on disk, or in memory over a browser's storage: albums as JSON, sides as 24-bit FLAC, tracks exported as tagged FLAC or ALAC"
+
+[features]
+default = ["disk"]
+# `Files`, on the file system: a browser has none.
+disk = ["dep:hound", "dep:tempfile"]
 
 [dependencies]
 anyhow = "1.0.104"
 encode-rust = { path = "../encode-rust" }
 flacenc = "0.5.1"
-hound = "3.5.1"
+hound = { version = "3.5.1", optional = true }
 metaflac = "0.2.8"
 mp4ameta = "0.13.0"
 rip-core = { path = "../../core" }
 serde_json = "1.0.154"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "pcm", "wav"] }
-tempfile = "3"
+tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
+hound = "3.5.1"
 rtrb = "0.4.1"
+tempfile = "3"

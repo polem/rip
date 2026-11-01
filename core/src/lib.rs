@@ -17,6 +17,7 @@ pub mod ripper;
 pub mod sound;
 pub mod speed;
 pub mod split;
+mod threads;
 
 pub use album::{
     Album, BeatGrid, Export, ExportState, Exported, Field, Format, LastExport, Side, SnapMode,

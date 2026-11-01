@@ -377,7 +377,7 @@ impl Declicker {
         };
         let logits = match windows {
             0 => [Vec::new(), Vec::new()],
-            _ => std::thread::scope(|scope| {
+            _ => crate::threads::scope(|scope| {
                 let right = scope.spawn(|| logits(1));
                 [logits(0), right.join().unwrap()]
             }),

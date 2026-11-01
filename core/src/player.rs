@@ -5,7 +5,6 @@ use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::thread::JoinHandle;
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow};
@@ -15,6 +14,7 @@ use crate::album::{Album, Track};
 use crate::loudness;
 use crate::ports::Store;
 use crate::sound::{Processor, normalising_gain};
+use crate::threads::{self, JoinHandle};
 
 /// Read from the take a tenth of a second at a time.
 const BLOCKS_PER_SECOND: u64 = 10;
@@ -127,7 +127,7 @@ impl Feed {
             read,
             resampler: Linear::new(side.rate, output_rate),
         };
-        playing.reader = Some(std::thread::spawn(move || reader.run(&self)));
+        playing.reader = Some(threads::spawn(move || reader.run(&self)));
         playing
     }
 
@@ -202,8 +202,8 @@ pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Gains) -
     let gain = Arc::new(Gain::new());
     measured.insert(key, Arc::clone(&gain));
     let (store, id, set) = (Arc::clone(store), album.id.clone(), Arc::clone(&gain));
-    std::thread::spawn(move || {
-        let peaks = std::thread::scope(|scope| {
+    threads::spawn(move || {
+        let peaks = threads::scope(|scope| {
             let measures: Vec<_> = (tracks.iter())
                 .map(|(file, rate, range, sound)| {
                     let (store, id) = (store.as_ref(), &id);
@@ -384,7 +384,7 @@ impl Reader {
         while !rest.is_empty() && !self.stop.load(Ordering::Relaxed) {
             let room = rest.len().min(self.frames.slots());
             if room == 0 {
-                std::thread::sleep(Duration::from_millis(5));
+                threads::sleep(Duration::from_millis(5));
                 continue;
             }
             let (now, later) = rest.split_at(room);

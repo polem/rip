@@ -6,3 +6,7 @@ description = "A track's tempo, key and tuning from its frames, as they stream"
 
 [dependencies]
 rustfft = "6.4.1"
+
+# SIMD on wasm, where the web app builds with simd128.
+[target.'cfg(target_family = "wasm")'.dependencies]
+rustfft = { version = "6.4.1", features = ["wasm_simd"] }

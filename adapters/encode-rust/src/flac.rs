@@ -5,9 +5,10 @@ use flacenc::source::{Fill, Source};
 use rip_core::ports::Pcm;
 
 pub fn encode(rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>> {
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|(_, e)| anyhow!("{e}"))?;
+    let mut config = flacenc::config::Encoder::default();
+    // A browser's wasm has no threads to encode on.
+    config.multithread = !cfg!(target_family = "wasm");
+    let config = config.into_verified().map_err(|(_, e)| anyhow!("{e}"))?;
     let source = Frames { rate, frames };
     let mut stream = flacenc::encode_with_fixed_block_size(&config, source, config.block_size)
         .map_err(|e| anyhow!("{e}"))?;

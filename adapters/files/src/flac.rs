@@ -1,8 +1,6 @@
 //! Takes as 24-bit stereo FLAC, written a block at a time as they are recorded and read from any frame.
 
-use std::fs::File;
 use std::io::{Read, Seek, SeekFrom, Write};
-use std::path::Path;
 
 use anyhow::{Result, anyhow, bail};
 use flacenc::bitsink::ByteSink;
@@ -12,7 +10,7 @@ use flacenc::source::{Fill, FrameBuf};
 use symphonia::core::audio::{AudioBufferRef, Signal};
 use symphonia::core::codecs::{Decoder, DecoderOptions};
 use symphonia::core::formats::{FormatOptions, FormatReader, SeekMode, SeekTo};
-use symphonia::core::io::MediaSourceStream;
+use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::default::codecs::FlacDecoder;
 use symphonia::default::formats::FlacReader;
 
@@ -25,8 +23,8 @@ const SEEK_POINTS: usize = 720;
 /// "fLaC", then each metadata block's 4-byte header before its body.
 const HEADER: usize = 4 + 4 + 34 + 4 + 18 * SEEK_POINTS;
 
-pub(crate) struct Writer {
-    file: File,
+pub(crate) struct Writer<W> {
+    file: W,
     rate: u32,
     config: Verified<flacenc::config::Encoder>,
     info: StreamInfo,
@@ -39,9 +37,8 @@ pub(crate) struct Writer {
     points: Vec<(u64, u64)>,
 }
 
-impl Writer {
-    pub(crate) fn create(path: &Path, rate: u32) -> Result<Self> {
-        let mut file = File::create(path)?;
+impl<W: Write + Seek> Writer<W> {
+    pub(crate) fn create(mut file: W, rate: u32) -> Result<Self> {
         file.write_all(&header(rate, 0, &[]))?;
         let config = flacenc::config::Encoder::default()
             .into_verified()
@@ -80,11 +77,13 @@ impl Writer {
         Ok(())
     }
 
-    pub(crate) fn finish(mut self) -> Result<()> {
+    /// The file, whole.
+    pub(crate) fn finish(mut self) -> Result<W> {
         if !self.pending.is_empty() {
             self.encode()?;
         }
-        self.flush()
+        self.flush()?;
+        Ok(self.file)
     }
 
     fn encode(&mut self) -> Result<()> {
@@ -133,28 +132,29 @@ fn header(rate: u32, frames: u64, points: &[(u64, u64)]) -> Vec<u8> {
 }
 
 /// The rate and the frames of the take as its header has them: those up to its last flush.
-pub(crate) fn spec(take: &Path) -> Result<(u32, u64)> {
+pub(crate) fn spec(take: &mut impl Read) -> Result<(u32, u64)> {
     let mut header = [0; 26];
-    File::open(take)?.read_exact(&mut header)?;
+    take.read_exact(&mut header)?;
     if &header[..4] != b"fLaC" {
-        bail!("{} is no FLAC", take.display());
+        bail!("the take is no FLAC");
     }
     let packed = u64::from_be_bytes(header[18..26].try_into()?);
     Ok(((packed >> 44) as u32, packed & ((1 << 36) - 1)))
 }
 
 pub(crate) fn read(
-    take: &Path,
+    mut take: Box<dyn MediaSource>,
     start: u64,
     frames: u64,
     at_once: usize,
     chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<u64> {
-    let frames = frames.min(spec(take)?.1.saturating_sub(start));
+    let frames = frames.min(spec(&mut take)?.1.saturating_sub(start));
     if frames == 0 {
         return Ok(0);
     }
-    let source = MediaSourceStream::new(Box::new(File::open(take)?), Default::default());
+    take.rewind()?;
+    let source = MediaSourceStream::new(take, Default::default());
     let mut reader = FlacReader::try_new(source, &FormatOptions::default())?;
     let track = &reader.tracks()[0];
     let mut decoder = FlacDecoder::try_new(&track.codec_params, &DecoderOptions::default())?;
@@ -167,7 +167,7 @@ pub(crate) fn read(
     while left > 0 {
         let packet = reader.next_packet()?;
         let AudioBufferRef::S32(decoded) = decoder.decode(&packet)? else {
-            bail!("{} is no 24-bit FLAC", take.display());
+            bail!("the take is no 24-bit FLAC");
         };
         let from = skip.min(decoded.frames());
         skip -= from;
