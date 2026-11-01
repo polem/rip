@@ -14,12 +14,13 @@ extension PhotoKind {
     }
 }
 
-/// The album's photos, each with what it shows, which the user corrects from its menu.
+/// The album's photos, each with what it shows, which the user corrects from its menu or full screen.
 struct PhotoStrip: View {
     @Environment(Library.self) private var library
     let album: Album
     let changed: () -> Void
     @State private var deleting: Int?
+    @State private var viewing: Int?
     #if os(macOS)
     private let thumbnail: CGFloat = 112
     #else
@@ -32,13 +33,7 @@ struct PhotoStrip: View {
         ScrollView(.horizontal) {
             HStack {
                 ForEach(Array(album.photos.enumerated()), id: \.offset) { index, photo in
-                    Menu {
-                        ForEach(kinds, id: \.self) { kind in
-                            Button(kind.name) { set(index, kind) }
-                        }
-                        Divider()
-                        Button("Delete Photo", systemImage: "trash", role: .destructive) { deleting = index }
-                    } label: {
+                    Button { viewing = index } label: {
                         VStack {
                             AsyncImage(url: (photo.crop ?? photo.file).map { library.file(album, $0) }) { $0.resizable().scaledToFill() } placeholder: {
                                 Color.secondary.opacity(0.2)
@@ -49,6 +44,13 @@ struct PhotoStrip: View {
                         }
                     }
                     .buttonStyle(.plain)
+                    .contextMenu {
+                        ForEach(kinds, id: \.self) { kind in
+                            Button(kind.name) { set(index, kind) }
+                        }
+                        Divider()
+                        Button("Delete Photo", systemImage: "trash", role: .destructive) { deleting = index }
+                    }
                 }
             }
         }
@@ -57,6 +59,16 @@ struct PhotoStrip: View {
         } message: { _ in
             Text("The photo is removed from the album.")
         }
+        #if os(iOS)
+        .fullScreenCover(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
+            PhotoViewer(id: album.id, index: $viewing, kinds: kinds, set: set, delete: delete)
+        }
+        #else
+        .sheet(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
+            PhotoViewer(id: album.id, index: $viewing, kinds: kinds, set: set, delete: delete)
+                .frame(minWidth: 640, idealWidth: 900, minHeight: 560, idealHeight: 900)
+        }
+        #endif
     }
 
     private func delete(_ index: Int) {
@@ -72,6 +84,124 @@ struct PhotoStrip: View {
             await crop(UInt32(index), of: kind, in: id, library: library) { CIImage(contentsOf: url) }
             changed()
         }
+    }
+}
+
+/// The album's photos full screen from photo `index`, one after the other, zoomed by pinching, with what each shows
+/// and its deletion; a label straightened, or as photographed.
+private struct PhotoViewer: View {
+    @Environment(Library.self) private var library
+    @Environment(\.dismiss) private var dismiss
+    let id: String
+    @Binding var index: Int?
+    let kinds: [PhotoKind]
+    let set: (Int, PhotoKind) -> Void
+    let delete: (Int) -> Void
+    @State private var original = false
+    @State private var deleting = false
+
+    var body: some View {
+        let album = library.album(id)
+        let photos = album?.photos ?? []
+        let current = min(index ?? 0, max(photos.count - 1, 0))
+        let selection = Binding(get: { current }, set: { index = $0 })
+        NavigationStack {
+            Group {
+                #if os(iOS)
+                TabView(selection: selection) {
+                    ForEach(photos.indices, id: \.self) { page in
+                        ZoomedPhoto(url: album.flatMap { url(of: photos[page], in: $0) }).tag(page)
+                    }
+                }
+                .tabViewStyle(.page(indexDisplayMode: .never))
+                #else
+                ZoomedPhoto(url: album.flatMap { photos.indices.contains(current) ? url(of: photos[current], in: $0) : nil })
+                    .id(current)
+                #endif
+            }
+            .background(.black)
+            .navigationTitle(photos.indices.contains(current) ? photos[current].kind.name : "")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Close") { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                }
+                #if os(macOS)
+                ToolbarItemGroup(placement: .navigation) {
+                    Button("Previous Photo", systemImage: "chevron.left") { selection.wrappedValue = current - 1 }
+                        .keyboardShortcut(.leftArrow, modifiers: [])
+                        .disabled(current == 0)
+                    Button("Next Photo", systemImage: "chevron.right") { selection.wrappedValue = current + 1 }
+                        .keyboardShortcut(.rightArrow, modifiers: [])
+                        .disabled(current >= photos.count - 1)
+                }
+                #endif
+                ToolbarItemGroup(placement: .primaryAction) {
+                    if photos.indices.contains(current), photos[current].crop != nil {
+                        Toggle("Original", systemImage: "crop", isOn: $original)
+                    }
+                    Menu("Shows", systemImage: "tag") {
+                        ForEach(kinds, id: \.self) { kind in
+                            Button(kind.name) { set(current, kind) }
+                        }
+                    }
+                    Button("Delete Photo", systemImage: "trash", role: .destructive) { deleting = true }
+                }
+            }
+            .confirmationDialog("Delete this photo?", isPresented: $deleting, titleVisibility: .visible) {
+                Button("Delete Photo", role: .destructive) {
+                    delete(current)
+                    if library.album(id)?.photos.isEmpty != false { dismiss() }
+                }
+            } message: {
+                Text("The photo is removed from the album.")
+            }
+        }
+    }
+
+    private func url(of photo: Photo, in album: Album) -> URL? {
+        (original ? photo.file : photo.crop ?? photo.file).map { library.file(album, $0) }
+    }
+}
+
+/// A photo fitted to the screen, zoomed by pinching and moved around once zoomed; a double tap zooms in or back.
+private struct ZoomedPhoto: View {
+    let url: URL?
+    @State private var scale: CGFloat = 1
+    @State private var pinched: CGFloat = 1
+    @State private var offset: CGSize = .zero
+    @State private var dragged: CGSize = .zero
+
+    var body: some View {
+        AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+            .scaleEffect(scale * pinched)
+            .offset(x: offset.width + dragged.width, y: offset.height + dragged.height)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentShape(.rect)
+            .gesture(MagnifyGesture()
+                .onChanged { pinched = $0.magnification }
+                .onEnded { _ in
+                    scale = min(max(scale * pinched, 1), 6)
+                    pinched = 1
+                    if scale == 1 { offset = .zero }
+                })
+            // Unzoomed, a drag pages to the next photo.
+            .simultaneousGesture(DragGesture()
+                .onChanged { dragged = $0.translation }
+                .onEnded { _ in
+                    offset = CGSize(width: offset.width + dragged.width, height: offset.height + dragged.height)
+                    dragged = .zero
+                }, including: scale > 1 ? .all : .subviews)
+            .onTapGesture(count: 2) {
+                withAnimation {
+                    scale = scale > 1 ? 1 : 2.5
+                    offset = .zero
+                }
+            }
+            .clipped()
     }
 }
 

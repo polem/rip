@@ -435,11 +435,11 @@ fun Candidates(library: Library, id: String, candidates: List<Candidate>, applie
 
 /** A bitmap loaded off the main thread, a blank until then: one that fails to load, a thumbnail offline, stays blank. */
 @Composable
-fun Picture(key: Any?, modifier: Modifier, load: () -> Bitmap?) {
+fun Picture(key: Any?, modifier: Modifier, contentScale: ContentScale = ContentScale.Crop, load: () -> Bitmap?) {
     val bitmap by produceState<ImageBitmap?>(null, key) {
         value = withContext(Dispatchers.IO) { runCatching { load()?.asImageBitmap() }.getOrNull() }
     }
     Box(modifier.background(MaterialTheme.colorScheme.surfaceVariant)) {
-        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop) }
+        bitmap?.let { Image(it, null, Modifier.fillMaxSize(), contentScale = contentScale) }
     }
 }

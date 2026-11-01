@@ -11,27 +11,53 @@ import android.graphics.Paint
 import android.graphics.PointF
 import android.net.Uri
 import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.rememberTransformableState
+import androidx.compose.foundation.gestures.transformable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.pager.HorizontalPager
+import androidx.compose.foundation.pager.rememberPagerState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Crop
+import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.DropdownMenu
 import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.IconToggleButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import java.io.File
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.vision.common.InputImage
 import com.google.mlkit.vision.text.TextRecognition
@@ -59,56 +85,136 @@ val PhotoKind.name
         PhotoKind.Other -> "Other"
     }
 
-/** The album's photos, each with what it shows, which the user corrects from its menu. */
+/** The album's photos, each with what it shows, which the user corrects from its menu or full screen. */
 @Composable
 fun PhotoStrip(library: Library, album: Album) {
     val scope = rememberCoroutineScope()
     val sides = (0 until maxOf(album.sides.size, 2)).map { sideName(it.toUInt()) }
     val kinds = listOf(PhotoKind.Front, PhotoKind.Back, PhotoKind.Label(null)) + sides.map { PhotoKind.Label(it) } + listOf(PhotoKind.Runout, PhotoKind.Other)
+    var viewing by remember { mutableStateOf<Int?>(null) }
+    var deleting by remember { mutableStateOf<Int?>(null) }
+    val setKind: (Int, PhotoKind) -> Unit = { index, kind ->
+        library.change { it.setPhotoKind(album.id, index.toUInt(), kind) }
+        album.photos[index].file?.let { file ->
+            scope.launch { crop(library, album.id, index.toUInt(), kind) { BitmapFactory.decodeFile(library.file(album, file).path) } }
+        }
+    }
     Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         album.photos.forEachIndexed { index, photo ->
-            var open by remember { mutableStateOf(false) }
             var options by remember { mutableStateOf(false) }
-            var deleting by remember { mutableStateOf(false) }
             Box {
-                Column(Modifier.combinedClickable(onLongClick = { options = true }) { open = true }) {
+                Column(Modifier.combinedClickable(onLongClick = { options = true }) { viewing = index }) {
                     val file = (photo.crop ?: photo.file)?.let { library.file(album, it) }
                     Picture(file, Modifier.size(64.dp)) { file?.let { BitmapFactory.decodeFile(it.path) } }
                     Text(photo.kind.name, style = MaterialTheme.typography.bodySmall)
                 }
                 DropdownMenu(options, { options = false }) {
-                    DropdownMenuItem({ Text("Delete photo", color = MaterialTheme.colorScheme.error) }, {
-                        options = false
-                        deleting = true
-                    })
-                }
-                if (deleting) {
-                    AlertDialog(
-                        onDismissRequest = { deleting = false },
-                        confirmButton = {
-                            TextButton({
-                                deleting = false
-                                library.change { it.deletePhoto(album.id, index.toUInt()) }
-                            }) { Text("Delete") }
-                        },
-                        dismissButton = { TextButton({ deleting = false }) { Text("Cancel") } },
-                        title = { Text("Delete this photo?") },
-                        text = { Text("The photo is removed from the album.") },
-                    )
-                }
-                DropdownMenu(open, { open = false }) {
                     kinds.forEach { kind ->
                         DropdownMenuItem({ Text(kind.name) }, {
-                            open = false
-                            library.change { it.setPhotoKind(album.id, index.toUInt(), kind) }
-                            val file = photo.file ?: return@DropdownMenuItem
-                            scope.launch { crop(library, album.id, index.toUInt(), kind) { BitmapFactory.decodeFile(library.file(album, file).path) } }
+                            options = false
+                            setKind(index, kind)
                         })
                     }
+                    HorizontalDivider()
+                    DropdownMenuItem({ Text("Delete photo", color = MaterialTheme.colorScheme.error) }, {
+                        options = false
+                        deleting = index
+                    })
                 }
             }
         }
     }
+    viewing?.let { start -> PhotoViewer(library, album, start, kinds, setKind, { deleting = it }) { viewing = null } }
+    deleting?.let { index ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            confirmButton = {
+                TextButton({
+                    deleting = null
+                    library.change { it.deletePhoto(album.id, index.toUInt()) }
+                    if (album.photos.size <= 1) viewing = null
+                }) { Text("Delete") }
+            },
+            dismissButton = { TextButton({ deleting = null }) { Text("Cancel") } },
+            title = { Text("Delete this photo?") },
+            text = { Text("The photo is removed from the album.") },
+        )
+    }
+}
+
+/**
+ * The album's photos full screen from photo [start], swiped one after the other, zoomed by pinching, with what each
+ * shows and its deletion; a label straightened, or as photographed.
+ */
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+private fun PhotoViewer(library: Library, album: Album, start: Int, kinds: List<PhotoKind>, setKind: (Int, PhotoKind) -> Unit, delete: (Int) -> Unit, close: () -> Unit) {
+    val pager = rememberPagerState(start) { album.photos.size }
+    var original by remember { mutableStateOf(false) }
+    var shows by remember { mutableStateOf(false) }
+    val current = album.photos.getOrNull(pager.currentPage)
+    Dialog(close, DialogProperties(usePlatformDefaultWidth = false)) {
+        Scaffold(
+            topBar = {
+                TopAppBar(
+                    title = { Text(current?.kind?.name ?: "") },
+                    navigationIcon = { IconButton(close) { Icon(Icons.Default.Close, "Close") } },
+                    actions = {
+                        if (current?.crop != null) IconToggleButton(original, { original = it }) { Icon(Icons.Default.Crop, "Original") }
+                        Box {
+                            TextButton({ shows = true }) { Text("Shows") }
+                            DropdownMenu(shows, { shows = false }) {
+                                kinds.forEach { kind ->
+                                    DropdownMenuItem({ Text(kind.name) }, {
+                                        shows = false
+                                        setKind(pager.currentPage, kind)
+                                    })
+                                }
+                            }
+                        }
+                        IconButton({ delete(pager.currentPage) }) { Icon(Icons.Default.Delete, "Delete photo") }
+                    },
+                )
+            },
+            containerColor = androidx.compose.ui.graphics.Color.Black,
+        ) { padding ->
+            HorizontalPager(pager, Modifier.padding(padding).fillMaxSize()) { page ->
+                val photo = album.photos[page]
+                val file = (if (original) photo.file else photo.crop ?: photo.file)?.let { library.file(album, it) }
+                ZoomedPicture(file)
+            }
+        }
+    }
+}
+
+/** A photo fitted to the screen, zoomed by pinching and moved around once zoomed; a double tap zooms in or back. */
+@Composable
+private fun ZoomedPicture(file: File?) {
+    var scale by remember { mutableFloatStateOf(1f) }
+    var offset by remember { mutableStateOf(Offset.Zero) }
+    val zoom = rememberTransformableState { zoomChange, panChange, _ ->
+        scale = (scale * zoomChange).coerceIn(1f, 6f)
+        offset = if (scale > 1) offset + panChange else Offset.Zero
+    }
+    Picture(
+        file,
+        Modifier.fillMaxSize()
+            .pointerInput(Unit) {
+                detectTapGestures(onDoubleTap = {
+                    scale = if (scale > 1) 1f else 2.5f
+                    offset = Offset.Zero
+                })
+            }
+            // Unzoomed, a drag pages to the next photo.
+            .transformable(zoom, canPan = { scale > 1 })
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+                translationX = offset.x
+                translationY = offset.y
+            },
+        ContentScale.Fit,
+    ) { file?.let { BitmapFactory.decodeFile(it.path) } }
 }
 
 /** The photo upright, as its EXIF orientation says, at most [size] pixels on its longest side. */
