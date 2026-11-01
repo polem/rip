@@ -34,6 +34,11 @@ struct SleevePhotos: View {
                 Menu {
                     if hasCamera { Button("Take a photo", systemImage: "camera") { camera = true } }
                     Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
+                    #if os(macOS)
+                    Section("iPhone") {
+                        IPhoneButton()
+                    }
+                    #endif
                 } label: {
                     Label(title ?? "Add a photo", systemImage: "plus")
                 }
@@ -52,11 +57,16 @@ struct SleevePhotos: View {
         .sheet(isPresented: $camera) {
             Camera { jpeg in add { jpeg } }.ignoresSafeArea()
         }
+        #else
+        .importingFromIPhone { data in add { data } }
         #endif
         if prominent && hasCamera {
             Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
                 .disabled(busy)
         }
+        #if os(macOS)
+        if prominent { IPhoneButton().disabled(busy) }
+        #endif
         if !photos.isEmpty {
             Button("Read the photos again", systemImage: "arrow.clockwise") { readSleeve() }
                 .disabled(busy)
@@ -223,6 +233,8 @@ struct LabelPhoto: View {
                             Camera { jpeg in add { jpeg } }.ignoresSafeArea()
                         }
                 }
+                #else
+                IPhoneButton()
                 #endif
                 Button("Skip", systemImage: "forward") { skipped = true }
             } header: {
@@ -232,6 +244,9 @@ struct LabelPhoto: View {
             }
             .disabled(reading)
             .confirmingPhotos($pending) { save($0) }
+            #if os(macOS)
+            .importingFromIPhone { data in add { data } }
+            #endif
             .onChange(of: pending.isEmpty) { if pending.isEmpty, reading, !saving { reading = false } }
         }
     }
@@ -430,6 +445,38 @@ struct Camera: UIViewControllerRepresentable {
         }
 
         func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { camera.dismiss() }
+    }
+}
+#else
+/// A photo from a nearby iPhone's Continuity Camera.
+private struct DevicePhoto: Transferable {
+    let data: Data
+
+    static var transferRepresentation: some TransferRepresentation {
+        DataRepresentation(importedContentType: .image) { DevicePhoto(data: $0) }
+    }
+}
+
+extension View {
+    /// Hands `taken` the photos a nearby iPhone sends, from File ▸ Import from iPhone and from `IPhoneButton`.
+    func importingFromIPhone(taken: @escaping (Data) -> Void) -> some View {
+        importableFromServices(for: DevicePhoto.self) { photos in
+            photos.forEach { taken($0.data) }
+            return !photos.isEmpty
+        }
+    }
+}
+
+/// Opens the system's Import from iPhone menu, filled with the nearby iPhones' cameras, at the pointer.
+struct IPhoneButton: View {
+    var body: some View {
+        Button("Take Photo or Scan…", systemImage: "iphone") {
+            let item = NSMenuItem(title: "Import from iPhone", action: nil, keyEquivalent: "")
+            item.identifier = NSMenuItem.importFromDeviceIdentifier
+            let menu = NSMenu()
+            menu.addItem(item)
+            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+        }
     }
 }
 #endif

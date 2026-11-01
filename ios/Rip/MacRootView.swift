@@ -68,6 +68,7 @@ struct MacCommands: Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Record") { shell.newRecord() }.keyboardShortcut("n")
         }
+        ImportFromDevicesCommands()
         CommandGroup(after: .textEditing) {
             Button("Search") { shell.searching = true }.keyboardShortcut("f")
         }
