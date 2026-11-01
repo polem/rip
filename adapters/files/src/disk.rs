@@ -2,18 +2,18 @@
 //! for those recorded before #82), and tracks exported as tagged FLAC or ALAC into the music folder.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, ErrorKind, Read, Seek, Write};
+use std::io::{BufReader, BufWriter, ErrorKind, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
 use rip_core::levels::Meter;
-use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
+use rip_core::ports::{Encoder, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
 use rip_core::{Album, Candidate, Export, Level, Second};
 use tempfile::NamedTempFile;
 
-use crate::{COLLECTION, flac, levels, quantise, tag, wav};
+use crate::{COLLECTION, Gained, flac, levels, quantise, tag, wav};
 
 /// The prefix of the temporary files holding processed tracks until they are exported.
 const PROCESSED: &str = ".processed-";
@@ -291,15 +291,7 @@ struct Kept<'a> {
 
 impl Processed for Kept<'_> {
     fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
-        let mut source = Gained {
-            kept: self.kept,
-            gain: export.gain,
-            frames: self.frames,
-            left: self.frames,
-            progress,
-            bytes: Vec::new(),
-            quantised: Vec::new(),
-        };
+        let mut source = Gained::new(self.kept, export.gain, self.frames, progress);
         let encoded = (self.files.encoder).encode(export.format, self.rate, &mut source)?;
         let cover = match &export.cover {
             Some(cover) => Some(fs::read(self.folder.join(cover))?),
@@ -309,33 +301,6 @@ impl Processed for Kept<'_> {
         let folder = self.files.music.join(&export.folder);
         fs::create_dir_all(&folder)?;
         Ok(fs::write(folder.join(&export.name), tagged)?)
-    }
-}
-
-/// A kept track's frames times its gain, read as they are asked for.
-struct Gained<'a> {
-    kept: BufReader<NamedTempFile>,
-    gain: f32,
-    frames: usize,
-    left: usize,
-    progress: &'a mut dyn FnMut(f32),
-    bytes: Vec<u8>,
-    quantised: Vec<[i32; 2]>,
-}
-
-impl Pcm for Gained<'_> {
-    fn next(&mut self, frames: usize) -> Result<&[[i32; 2]]> {
-        let frames = frames.min(self.left);
-        self.bytes.resize(8 * frames, 0);
-        self.kept.read_exact(&mut self.bytes)?;
-        self.left -= frames;
-        let gained = |b: &[u8]| quantise(f32::from_le_bytes(b.try_into().unwrap()) * self.gain);
-        self.quantised.clear();
-        (self.quantised).extend(
-            (self.bytes.as_chunks::<8>().0.iter()).map(|f| [gained(&f[..4]), gained(&f[4..])]),
-        );
-        (self.progress)(1.0 - self.left as f32 / self.frames.max(1) as f32);
-        Ok(&self.quantised)
     }
 }
 

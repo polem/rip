@@ -1,18 +1,31 @@
 import { connect, type Remote } from './bridge'
 import { settings, sources } from './settings'
 import type { Rip } from '@/wasm/rip_wasm'
+import type { Target } from '@/worker/export'
+
+/** The ripper, and what its worker does around it. */
+type Ripper = Rip & {
+  /** Exports the album into `target`, posting its progress meanwhile: the path of the zip to download, if any. */
+  export_to(id: string, target: Target): string | undefined
+}
 
 let worker: Worker | undefined
-let remote: Remote<Rip> | undefined
+let remote: Remote<Ripper> | undefined
 
 /** The ripper, in its Web Worker: started on first use, in the browser only. */
-export function rip(): Remote<Rip> {
+export function rip(): Remote<Ripper> {
   worker ??= new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' })
   if (!remote) {
-    remote = connect<Rip>(worker)
+    remote = connect<Ripper>(worker)
     void remote.set_sources(sources(settings()))
   }
   return remote
+}
+
+/** The ripper's worker, for what it posts besides replies. */
+export function ripWorker(): Worker {
+  rip()
+  return worker!
 }
 
 /** Stops the ripper, letting go of the library's files: the next call starts it over whatever they are then. */

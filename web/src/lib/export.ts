@@ -1,12 +1,7 @@
-import { zipSync } from 'fflate'
+import type { Progress, Target } from '@/worker/export'
+import { rip, ripWorker, stopRip } from './rip'
 
-export type Exported = [path: string, bytes: Uint8Array][]
-
-/** Downloads the tracks as one zip, stored: FLAC and ALAC compress no further. */
-export function downloadZip(files: Exported, name: string) {
-  const zip = zipSync(Object.fromEntries(files), { level: 0 })
-  download(new Blob([zip as BlobPart], { type: 'application/zip' }), `${name}.zip`)
-}
+export type { Progress }
 
 export function download(blob: Blob, name: string) {
   const link = document.createElement('a')
@@ -16,22 +11,71 @@ export function download(blob: Blob, name: string) {
   URL.revokeObjectURL(link.href)
 }
 
-export const canPickFolder = () => typeof window !== 'undefined' && 'showDirectoryPicker' in window
+interface Pickers {
+  showSaveFilePicker(options: object): Promise<FileSystemFileHandle>
+  showDirectoryPicker(options: object): Promise<FileSystemDirectoryHandle>
+}
 
-/** Writes the tracks into a folder the user picks, as the native apps write them into the music folder. */
-export async function writeToFolder(files: Exported) {
-  const root = await (
-    window as unknown as { showDirectoryPicker(o: object): Promise<FileSystemDirectoryHandle> }
-  ).showDirectoryPicker({
-    mode: 'readwrite',
-  })
-  for (const [path, bytes] of files) {
-    const parts = path.split('/')
-    const name = parts.pop()!
-    let folder = root
-    for (const part of parts) folder = await folder.getDirectoryHandle(part, { create: true })
-    const writable = await (await folder.getFileHandle(name, { create: true })).createWritable()
-    await writable.write(bytes as BlobPart)
-    await writable.close()
+const pickers = () => window as unknown as Partial<Pickers>
+
+export const canSaveFile = () => typeof window !== 'undefined' && !!pickers().showSaveFilePicker
+export const canPickFolder = () => typeof window !== 'undefined' && !!pickers().showDirectoryPicker
+
+let downloaded = ''
+
+/**
+ * Exports the album as a zip the user saves where they pick, or into a folder they pick: without the pickers, as a
+ * zip the worker writes in its storage, downloaded from there. Rejects with `signal`'s reason once it aborts,
+ * stopping the worker and starting it again, which sweeps the export's files.
+ */
+export async function exportAlbum(
+  id: string,
+  name: string,
+  into: 'zip' | 'folder',
+  onProgress: (progress: Progress) => void,
+  signal: AbortSignal,
+) {
+  const target: Target =
+    into === 'folder'
+      ? { folder: await pickers().showDirectoryPicker!({ mode: 'readwrite' }) }
+      : canSaveFile()
+        ? {
+            zip: await pickers().showSaveFilePicker!({
+              suggestedName: `${name}.zip`,
+              types: [{ description: 'Zip archive', accept: { 'application/zip': ['.zip'] } }],
+            }),
+          }
+        : { download: true }
+  URL.revokeObjectURL(downloaded)
+  const worker = ripWorker()
+  const listen = ({ data }: MessageEvent) => data?.progress && onProgress(data.progress)
+  worker.addEventListener('message', listen)
+  const aborted = new Promise<never>((_, reject) =>
+    signal.addEventListener(
+      'abort',
+      () => {
+        stopRip()
+        rip()
+        reject(signal.reason)
+      },
+      { once: true },
+    ),
+  )
+  try {
+    const zip = await Promise.race([rip().export_to(id, target), aborted])
+    if (zip) await downloadStored(zip, `${name}.zip`)
+  } finally {
+    worker.removeEventListener('message', listen)
   }
+}
+
+/** Downloads the file at `path` in the worker's storage: a File backed by the disk, never read into memory. */
+async function downloadStored(path: string, name: string) {
+  const parts = path.split('/')
+  let folder = await navigator.storage.getDirectory()
+  for (const part of parts.slice(0, -1)) folder = await folder.getDirectoryHandle(part)
+  const link = document.createElement('a')
+  link.href = downloaded = URL.createObjectURL(await (await folder.getFileHandle(parts.at(-1)!)).getFile())
+  link.download = name
+  link.click()
 }

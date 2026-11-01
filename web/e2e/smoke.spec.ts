@@ -43,6 +43,11 @@ function side() {
 test('a record made of an imported side splits into its tracks, survives a reload, exports FLAC and ALAC, edits, plays and takes a sound', async ({
   page,
 }) => {
+  // As in Safari and Firefox: the zip is downloaded from the worker's storage.
+  await page.addInitScript(() => {
+    delete (window as Partial<Window & { showSaveFilePicker: unknown }>).showSaveFilePicker
+    delete (window as Partial<Window & { showDirectoryPicker: unknown }>).showDirectoryPicker
+  })
   await page.goto('/records')
   await page.getByRole('button', { name: 'New record' }).click()
   await expect(page.getByRole('heading', { name: 'New record' })).toBeVisible()
@@ -97,6 +102,41 @@ test('a record made of an imported side splits into its tracks, survives a reloa
   await expect(page.getByRole('button', { name: /^Warm/ })).toHaveAttribute('aria-pressed', 'true')
   await page.getByRole('button', { name: 'Fine-tune' }).click()
   await page.screenshot({ path: `${shots}/sound.png`, fullPage: true })
+})
+
+test('a record saves as a zip and into a folder where the user picks', async ({ page }) => {
+  // The pickers hand files of the origin's storage, which the test reads back.
+  await page.addInitScript(() => {
+    const root = () => navigator.storage.getDirectory()
+    Object.assign(window, {
+      showSaveFilePicker: async () => (await root()).getFileHandle('picked.zip', { create: true }),
+      showDirectoryPicker: async () => (await root()).getDirectoryHandle('picked', { create: true }),
+    })
+  })
+  const read = (path: string[]) =>
+    page.evaluate(async (path) => {
+      let folder = await navigator.storage.getDirectory()
+      for (const part of path.slice(0, -1)) folder = await folder.getDirectoryHandle(part)
+      const file = await (await folder.getFileHandle(path.at(-1)!)).getFile()
+      return Array.from(new Uint8Array(await file.arrayBuffer()))
+    }, path)
+  await page.goto('/records')
+  await page.getByRole('button', { name: 'New record' }).click()
+  await page.getByTestId('import').setInputFiles({ name: 'side-a.wav', mimeType: 'audio/wav', buffer: side() })
+  await expect(page.getByTestId('tracks').getByRole('listitem')).toHaveCount(2, { timeout: 120_000 })
+
+  await page.getByRole('button', { name: 'Save as zip…' }).click()
+  await expect(page.getByText('Exported.')).toBeVisible({ timeout: 120_000 })
+  const zip = unzipSync(new Uint8Array(await read(['picked.zip'])))
+  expect(Object.keys(zip).filter((path) => path.endsWith('.flac'))).toHaveLength(2)
+
+  await page.getByRole('button', { name: 'Export to folder…' }).click()
+  await expect(page.getByText('Exported.')).toBeVisible({ timeout: 120_000 })
+  const [first] = Object.keys(zip).filter((path) => path.endsWith('.flac'))
+  // The same track, its Vorbis comments in whatever order.
+  const track = await read(['picked', ...first.split('/')])
+  expect(track.length).toBe(zip[first].length)
+  expect(track.slice(-1000)).toEqual(Array.from(zip[first].subarray(-1000)))
 })
 
 test('a side recorded from an input lands in a new record', async ({ page }) => {

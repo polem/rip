@@ -8,7 +8,7 @@ import { SideCard } from '@/components/side'
 import { SoundControls } from '@/components/sound'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
-import { canPickFolder, downloadZip, type Exported, writeToFolder } from '@/lib/export'
+import { canPickFolder, canSaveFile, exportAlbum, type Progress } from '@/lib/export'
 import { type Album, albumName, type Change, coverUrl, rip } from '@/lib/rip'
 import { FORMATS } from '@/lib/settings'
 
@@ -34,6 +34,8 @@ function Record() {
   const file = useRef<HTMLInputElement>(null)
   const [busy, setBusy] = useState<string>()
   const [error, setError] = useState<string>()
+  const [exporting, setExporting] = useState<{ abort: AbortController; progress?: Progress }>()
+  const [exported, setExported] = useState(false)
 
   const change: Change = async (doing, call) => {
     setBusy(doing)
@@ -43,7 +45,8 @@ function Record() {
       await router.invalidate()
       return true
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      // Cancelled, or a picker dismissed.
+      if (!(e instanceof DOMException && e.name === 'AbortError')) setError(e instanceof Error ? e.message : String(e))
       return false
     } finally {
       setBusy(undefined)
@@ -55,8 +58,16 @@ function Record() {
       rip().import_side(album.id, new Uint8Array(await picked.arrayBuffer()), picked.name.split('.').pop()),
     )
 
-  const exportTracks = (save: (files: Exported) => unknown) =>
-    change('Exporting…', async () => save((await rip().export(album.id)) as Exported))
+  const exportTracks = async (into: 'zip' | 'folder') => {
+    const abort = new AbortController()
+    setExporting({ abort })
+    setExported(false)
+    const done = await change('Exporting…', () =>
+      exportAlbum(album.id, albumName(album), into, (progress) => setExporting({ abort, progress }), abort.signal),
+    )
+    setExporting(undefined)
+    setExported(done)
+  }
 
   return (
     <div className="mx-auto max-w-4xl p-8">
@@ -89,16 +100,13 @@ function Record() {
               options={FORMATS}
               onChange={(format) => change('Saving…', () => rip().set_format(album.id, format))}
             />
-            <Button
-              onClick={() => exportTracks((files) => downloadZip(files, albumName(album)))}
-              disabled={!!busy || !album.sides.length}
-            >
-              <Download /> Export
+            <Button onClick={() => exportTracks('zip')} disabled={!!busy || !album.sides.length}>
+              <Download /> {canSaveFile() ? 'Save as zip…' : 'Export'}
             </Button>
             {canPickFolder() && (
               <Button
                 variant="secondary"
-                onClick={() => exportTracks(writeToFolder)}
+                onClick={() => exportTracks('folder')}
                 disabled={!!busy || !album.sides.length}
               >
                 <FolderDown /> Export to folder…
@@ -119,11 +127,16 @@ function Record() {
           </div>
         </div>
       </header>
-      {busy && (
-        <p role="status" className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
-          <Loader2 className="size-4 animate-spin" /> {busy}
-        </p>
+      {exporting ? (
+        <ExportStatus progress={exporting.progress} cancel={() => exporting.abort.abort()} />
+      ) : (
+        busy && (
+          <p role="status" className="mb-4 flex items-center gap-2 text-sm text-muted-foreground">
+            <Loader2 className="size-4 animate-spin" /> {busy}
+          </p>
+        )
       )}
+      {exported && <p className="mb-4 text-sm text-muted-foreground">Exported.</p>}
       {error && <p className="mb-4 text-sm text-destructive">{error}</p>}
       <Tabs defaultValue="sides">
         <TabsList>
@@ -152,6 +165,44 @@ function Record() {
           />
         </TabsContent>
       </Tabs>
+    </div>
+  )
+}
+
+const megabytes = (bytes: number) => `${Math.round(bytes / 2 ** 20)} MB`
+
+/** Each track's share encoded, then the bytes written of the whole. */
+function ExportStatus({ progress, cancel }: { progress?: Progress; cancel: () => void }) {
+  const encoding = progress && 'encoding' in progress ? progress.encoding : undefined
+  const writing = progress && 'writing' in progress ? progress.writing : undefined
+  const share = writing
+    ? writing.bytes / writing.total
+    : (encoding ?? []).reduce((sum, track) => sum + track, 0) / (encoding?.length || 1)
+  const doing = writing
+    ? `Writing track ${writing.track + 1} of ${writing.tracks} · ${megabytes(writing.bytes)} of ${megabytes(writing.total)}`
+    : encoding
+      ? `Encoding · ${encoding.filter((track) => track >= 1).length} of ${encoding.length} tracks`
+      : 'Exporting…'
+  return (
+    <div role="status" className="mb-4 flex flex-col gap-2 text-sm text-muted-foreground">
+      <div className="flex items-center gap-2">
+        <Loader2 className="size-4 animate-spin" /> {doing} · {Math.floor(share * 100)}%
+        <Button variant="ghost" size="sm" onClick={cancel}>
+          Cancel
+        </Button>
+      </div>
+      <div className="h-1.5 overflow-hidden rounded bg-secondary">
+        <div className="h-full bg-primary" style={{ width: `${share * 100}%` }} />
+      </div>
+      {encoding && (
+        <div className="flex gap-1">
+          {encoding.map((track, i) => (
+            <div key={i} title={`Track ${i + 1}`} className="h-1 flex-1 overflow-hidden rounded bg-secondary">
+              <div className="h-full bg-primary/60" style={{ width: `${track * 100}%` }} />
+            </div>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

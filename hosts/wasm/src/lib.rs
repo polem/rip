@@ -6,12 +6,12 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Result, anyhow, bail, ensure};
-use js_sys::{Array, Function, JSON, Uint8Array};
+use js_sys::{Array, JSON, Uint8Array};
 use rip_core::ports::{Audio, Capture, Catalog, Glitches, Input, Opened, Store};
 use rip_core::{Album, Candidate, Criteria, Field, Format, Release, Sound, Source};
 use rtrb::Producer;
 use serde::Serialize;
-use store_files::{Memory, decode_audio};
+use store_files::{Host, Memory, decode_audio};
 use wasm_bindgen::prelude::*;
 use web_sys::{UrlSearchParams, XmlHttpRequest, XmlHttpRequestResponseType};
 
@@ -42,13 +42,11 @@ pub struct Rip {
 
 #[wasm_bindgen]
 impl Rip {
-    /// Over the worker's storage holding `stored`, each file read by `load(path)` into a `Uint8Array` when first
-    /// asked.
+    /// Over the worker's storage holding `stored`.
     #[wasm_bindgen(constructor)]
-    pub fn new(stored: Vec<String>, load: Function) -> JsResult<Rip> {
+    pub fn new(stored: Vec<String>, storage: Storage) -> JsResult<Rip> {
         console_error_panic_hook::set_once();
-        let storage = Storage(load);
-        let store = Arc::new(Memory::new(stored, move |path| storage.read(path)));
+        let store = Arc::new(Memory::new(stored, Worker(storage)));
         let catalogs: Vec<Arc<dyn Catalog>> = vec![
             Arc::new(Server(Source::Discogs)),
             Arc::new(Server(Source::MusicBrainz)),
@@ -222,12 +220,20 @@ impl Rip {
         album(self.ripper.set_sound(id, side.zip(track), sound))
     }
 
-    /// The tracks, encoded and tagged, as `[path, bytes]` by their path in the music folder.
+    /// Encodes and tags the tracks one after another into the storage's `TRACKS`: each as `[path, at, size]`, by its
+    /// path in the music folder.
     pub fn export(&self, id: &str) -> JsResult<Array> {
         self.ripper.export(id).map_err(fail)?;
         Ok((self.store.exported().into_iter())
-            .map(|(path, bytes)| Array::of2(&path.into(), &Uint8Array::from(&bytes[..])))
+            .map(|(path, at, size)| {
+                Array::of3(&path.into(), &(at as f64).into(), &(size as f64).into())
+            })
             .collect())
+    }
+
+    /// Each track's share done of the album's running export, or of its last one.
+    pub fn export_progress(&self, id: &str) -> Option<Vec<f32>> {
+        self.ripper.export_progress(id).map(|p| p.tracks)
     }
 
     /// The track through its sound, as a 16-bit WAV file.
@@ -287,20 +293,38 @@ impl Rip {
     }
 }
 
-/// The worker's storage, read synchronously from its OPFS sync access handles.
-struct Storage(Function);
+#[wasm_bindgen]
+extern "C" {
+    /// The worker's storage, read and written synchronously through its OPFS sync access handles.
+    pub type Storage;
+
+    #[wasm_bindgen(method, catch)]
+    fn size(this: &Storage, path: &str) -> Result<f64, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    fn read(this: &Storage, path: &str, at: f64, bytes: &mut [u8]) -> Result<f64, JsValue>;
+
+    #[wasm_bindgen(method, catch)]
+    fn write(this: &Storage, path: &str, at: f64, bytes: &[u8]) -> Result<(), JsValue>;
+}
+
+struct Worker(Storage);
 
 // wasm in a browser runs on one thread: the storage is only ever called on the worker's.
-unsafe impl Send for Storage {}
-unsafe impl Sync for Storage {}
+unsafe impl Send for Worker {}
+unsafe impl Sync for Worker {}
 
-impl Storage {
-    fn read(&self, path: &str) -> Result<Vec<u8>> {
-        let bytes = self
-            .0
-            .call1(&JsValue::NULL, &path.into())
-            .map_err(from_js)?;
-        Ok(Uint8Array::new(&bytes).to_vec())
+impl Host for Worker {
+    fn size(&self, path: &str) -> Result<u64> {
+        Ok(self.0.size(path).map_err(from_js)? as u64)
+    }
+
+    fn read(&self, path: &str, at: u64, bytes: &mut [u8]) -> Result<usize> {
+        Ok(self.0.read(path, at as f64, bytes).map_err(from_js)? as usize)
+    }
+
+    fn write(&self, path: &str, at: u64, bytes: &[u8]) -> Result<()> {
+        self.0.write(path, at as f64, bytes).map_err(from_js)
     }
 }
 
