@@ -24,7 +24,7 @@ use crate::levels::{
 use crate::locked_groove::LockedGroove;
 use crate::loudness::{self, Loudness};
 use crate::photo::{self, Photo, PhotoKind, Reading};
-use crate::player::{Feed, Gains, Playhead, Playing};
+use crate::player::{Feed, Gains, Playhead, Playing, TrackWav, album_gain};
 use crate::ports::{
     Capture, Catalog, Collection, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store,
     Submission, SubmissionStatus, TakeWriter,
@@ -914,6 +914,34 @@ impl Ripper {
     /// `None` when stopped.
     pub fn position(&self) -> Option<Playhead> {
         self.playing.lock().unwrap().as_ref().map(Playing::playhead)
+    }
+
+    /// Track `track` of side `side` as a WAV file from byte `offset`, as the music player streams it.
+    pub fn track_wav(
+        &self,
+        album: &str,
+        side: usize,
+        track: usize,
+        offset: u64,
+    ) -> Result<TrackWav> {
+        let album = self.store.album(album)?;
+        TrackWav::new(
+            Arc::clone(&self.store),
+            &album,
+            (side, track),
+            offset,
+            &self.gains,
+        )
+    }
+
+    /// Waits for the album's normalising gain, measured once: measured ahead, its tracks play normalised from
+    /// their first frame.
+    pub fn measure_gain(&self, album: &str) -> Result<()> {
+        let album = self.store.album(album)?;
+        let gain = album_gain(&self.store, &album, &self.gains);
+        gain.wait()
+            .map(drop)
+            .context("the album's gain could not be measured")
     }
 
     /// The album's sound, or a track's own when `track` is `(side, track)`: `None` brings back the default, or

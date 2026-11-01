@@ -4,11 +4,11 @@ use std::any::Any;
 use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use rtrb::Producer;
 
 use crate::album::{Album, Track};
@@ -28,8 +28,12 @@ pub struct Playhead {
     pub processed: bool,
 }
 
-/// Normalising gains measured, by track and sound: switching between raw and processed must not measure again.
-pub(crate) type Gains = Mutex<HashMap<String, f32>>;
+/// An album's normalising gain once measured, `None` when measuring failed.
+pub(crate) type Gain = OnceLock<Option<f32>>;
+
+/// Each album's gain by its tracks and their sounds, measuring or measured: playing again must not measure again.
+/// A failed one is let go for the next playback to measure again.
+pub(crate) type Gains = Mutex<HashMap<String, Arc<Gain>>>;
 
 pub(crate) struct Playing {
     from: u64,
@@ -172,51 +176,168 @@ impl Feed {
         }
         stretches
     }
+}
 
-    /// The album's normalising gain, measured as export does, wherever playback starts.
-    fn gain(&self, stop: &AtomicBool) -> Result<f32> {
-        let sound = |track: &Track| track.sound.unwrap_or(self.album.sound);
-        let tracks: Vec<_> = (self.album.sides.iter())
-            .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
-            .filter(|(_, track)| sound(track).normalise)
-            .collect();
-        let key = format!(
-            "{}{:?}",
-            self.album.id,
-            (tracks.iter())
-                .map(|(side, t)| (&side.file, t.start, t.end, sound(t)))
-                .collect::<Vec<_>>()
-        );
-        if let Some(&gain) = self.gains.lock().unwrap().get(&key) {
-            return Ok(gain);
-        }
+/// The album's normalising gain, measured as export does on a thread of its own the first time: on a phone it takes
+/// long enough that playback starts without it.
+pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Arc<Gains>) -> Arc<Gain> {
+    let sound = |track: &Track| track.sound.unwrap_or(album.sound);
+    let tracks: Vec<_> = (album.sides.iter())
+        .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
+        .filter(|(_, track)| sound(track).normalise)
+        .map(|(side, track)| {
+            (
+                side.file.clone(),
+                side.rate,
+                track.start..track.end,
+                sound(track),
+            )
+        })
+        .collect();
+    let key = format!("{}{tracks:?}", album.id);
+    let mut measured = gains.lock().unwrap();
+    if let Some(gain) = measured.get(&key) {
+        return Arc::clone(gain);
+    }
+    let gain = Arc::new(Gain::new());
+    measured.insert(key.clone(), Arc::clone(&gain));
+    let (store, id, gains, set) = (
+        Arc::clone(store),
+        album.id.clone(),
+        Arc::clone(gains),
+        Arc::clone(&gain),
+    );
+    std::thread::spawn(move || {
         let peaks = std::thread::scope(|scope| {
             let measures: Vec<_> = (tracks.iter())
-                .map(|&(side, track)| {
+                .map(|(file, rate, range, sound)| {
+                    let (store, id) = (store.as_ref(), &id);
+                    let stop = AtomicBool::new(false);
                     scope.spawn(move || {
-                        let (store, range) = (self.store.as_ref(), track.start..track.end);
-                        let sound = sound(track);
-                        loudness::processed(
-                            store,
-                            &self.album.id,
-                            &side.file,
-                            side.rate,
-                            range,
-                            &sound,
-                            stop,
-                        )
+                        loudness::processed(store, id, file, *rate, range.clone(), sound, &stop)
                     })
                 })
                 .collect();
             (measures.into_iter())
                 .map(|m| Ok(m.join().unwrap()?.peak))
                 .collect::<Result<Vec<_>>>()
-        })?;
-        let gain = normalising_gain(peaks.into_iter().fold(0.0, f32::max));
-        if !stop.load(Ordering::Relaxed) {
-            self.gains.lock().unwrap().insert(key, gain);
+        });
+        let gain = peaks.map(|p| normalising_gain(p.into_iter().fold(0.0, f32::max)));
+        if gain.is_err() {
+            gains.lock().unwrap().remove(&key);
         }
-        Ok(gain)
+        set.set(gain.ok()).unwrap();
+    });
+    gain
+}
+
+/// What a seek starts the chain early by, for its filters to settle by the frame asked: the music player asks for
+/// a track in several byte ranges, which must not click where they meet.
+const PREROLL_SECONDS: u64 = 1;
+
+/// A track of a side's take through its sound, as a 16-bit WAV file read on from any byte: the music player
+/// streams it as it would a file.
+pub struct TrackWav {
+    store: Arc<dyn Store>,
+    album: String,
+    file: String,
+    rate: u32,
+    /// The take's next frame to read, and the track's end.
+    next: u64,
+    end: u64,
+    processor: Processor,
+    gain: Option<Arc<Gain>>,
+    /// The header's bytes still to hand, before the first frame's.
+    header: Vec<u8>,
+    /// Bytes of processed frames to leave out: those before the byte asked.
+    skip: usize,
+    length: u64,
+}
+
+const HEADER: u64 = 44;
+const FRAME_BYTES: u64 = 4;
+
+impl TrackWav {
+    pub(crate) fn new(
+        store: Arc<dyn Store>,
+        album: &Album,
+        (side, track): (usize, usize),
+        offset: u64,
+        gains: &Arc<Gains>,
+    ) -> Result<Self> {
+        let side = album.sides.get(side).context("no such side")?;
+        let track = side.tracks.get(track).context("no such track")?;
+        let sound = track.sound.unwrap_or(album.sound);
+        let data = (track.end - track.start) * FRAME_BYTES;
+        let header = [
+            b"RIFF".as_slice(),
+            &u32::try_from(HEADER - 8 + data)?.to_le_bytes(),
+            b"WAVEfmt ",
+            &16u32.to_le_bytes(),
+            &1u16.to_le_bytes(),
+            &2u16.to_le_bytes(),
+            &side.rate.to_le_bytes(),
+            &(side.rate * FRAME_BYTES as u32).to_le_bytes(),
+            &(FRAME_BYTES as u16).to_le_bytes(),
+            &16u16.to_le_bytes(),
+            b"data",
+            &u32::try_from(data)?.to_le_bytes(),
+        ]
+        .concat();
+        let asked = offset.saturating_sub(HEADER).min(data);
+        let at = track.start + asked / FRAME_BYTES;
+        let next = at
+            .saturating_sub(PREROLL_SECONDS * u64::from(side.rate))
+            .max(track.start);
+        Ok(Self {
+            gain: sound.normalise.then(|| album_gain(&store, album, gains)),
+            store,
+            album: album.id.clone(),
+            file: side.file.clone(),
+            rate: side.rate,
+            next,
+            end: track.end,
+            processor: Processor::new(side.rate, &sound),
+            header: header[offset.min(HEADER) as usize..].to_vec(),
+            skip: usize::try_from((at - next) * FRAME_BYTES + asked % FRAME_BYTES)?,
+            length: HEADER + data,
+        })
+    }
+
+    /// The whole file's, wherever reading started.
+    pub fn length(&self) -> u64 {
+        self.length
+    }
+
+    /// The next bytes, none once the track is read: the normalising gain applies from the block after it is
+    /// measured.
+    pub fn read(&mut self) -> Result<Vec<u8>> {
+        let mut bytes = std::mem::take(&mut self.header);
+        let mut frames = Vec::new();
+        let mut out = Vec::new();
+        while bytes.is_empty() && self.next < self.end {
+            let length = (u64::from(self.rate) / BLOCKS_PER_SECOND).min(self.end - self.next);
+            frames.clear();
+            (self.store).read(&self.album, &self.file, self.next, length, &mut |chunk| {
+                frames.extend_from_slice(chunk)
+            })?;
+            self.next += length;
+            if let Some(&Some(gain)) = self.gain.as_deref().and_then(Gain::get) {
+                self.processor.set_gain(gain);
+            }
+            out.clear();
+            self.processor.process(&frames, &mut out);
+            if self.next == self.end {
+                self.processor.finish(&mut out);
+            }
+            let samples = out.as_flattened().iter();
+            let pcm =
+                samples.flat_map(|s| ((s.clamp(-1.0, 1.0) * 32767.0).round() as i16).to_le_bytes());
+            let skipped = self.skip.min(out.len() * FRAME_BYTES as usize);
+            bytes.extend(pcm.skip(skipped));
+            self.skip -= skipped;
+        }
+        Ok(bytes)
     }
 }
 
@@ -229,7 +350,7 @@ struct Reader {
 }
 
 impl Reader {
-    /// The album's gain is measured before the first track plays: every track normalised shares it.
+    /// Every track normalised shares the album's gain, applied from the block after it is measured.
     fn run(&mut self, feed: &Feed) -> Result<()> {
         let rate = feed.album.sides[feed.side].rate;
         let stop = Arc::clone(&self.stop);
@@ -237,17 +358,17 @@ impl Reader {
         let sound = |track: Option<&Track>| track.and_then(|t| t.sound).unwrap_or(feed.album.sound);
         let normalised =
             |track: Option<&Track>| feed.processed && track.is_some() && sound(track).normalise;
-        let gain = match stretches.iter().any(|&(_, track)| normalised(track)) {
-            true => feed.gain(&stop)?,
-            false => 1.0,
-        };
+        let gain = (stretches.iter().any(|&(_, track)| normalised(track)))
+            .then(|| album_gain(&feed.store, &feed.album, &feed.gains));
         for (range, track) in &stretches {
-            let gain = if normalised(*track) { gain } else { 1.0 };
-            let mut processor =
-                (feed.processed).then(|| Processor::new(rate, &sound(*track)).with_gain(gain));
+            let gain = gain.as_deref().filter(|_| normalised(*track));
+            let mut processor = (feed.processed).then(|| Processor::new(rate, &sound(*track)));
             let mut out = Vec::new();
             feed.read(range.clone(), &stop, &mut |frames| match &mut processor {
                 Some(processor) => {
+                    if let Some(&Some(gain)) = gain.and_then(Gain::get) {
+                        processor.set_gain(gain);
+                    }
                     out.clear();
                     processor.process(frames, &mut out);
                     self.push(&out);

@@ -24,7 +24,7 @@ pub use album::{
 };
 pub use levels::Level;
 pub use photo::{Line, Photo, PhotoKind, Reading};
-pub use player::Playhead;
+pub use player::{Playhead, TrackWav};
 pub use release::{Candidate, Criteria, Release, ReleaseTrack, Source, not_ripped};
 pub use ripper::{Analysis, ExportProgress, LevelAdvice, Ripper, Second, Status, StopReason};
 pub use sound::{Colour, Sound};

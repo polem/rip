@@ -6,7 +6,7 @@ mod android;
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use capture_cpal::Cpal;
@@ -397,6 +397,22 @@ impl Encoder for Native {
 }
 
 #[derive(uniffi::Object)]
+pub struct TrackWav(Mutex<rip_core::TrackWav>);
+
+#[uniffi::export]
+impl TrackWav {
+    /// The whole file's, wherever reading started.
+    pub fn length(&self) -> u64 {
+        self.0.lock().unwrap().length()
+    }
+
+    /// The next bytes, none once the track is read.
+    pub fn read(&self) -> Result<Vec<u8>> {
+        Ok(self.0.lock().unwrap().read()?)
+    }
+}
+
+#[derive(uniffi::Object)]
 pub struct Ripper {
     ripper: rip_core::Ripper,
     discogs: Arc<Discogs>,
@@ -626,6 +642,24 @@ impl Ripper {
 
     pub fn position(&self) -> Option<Playhead> {
         self.ripper.position()
+    }
+
+    /// Track `track` of side `side` as a WAV file from byte `offset`, as the music player streams it.
+    pub fn track_wav(
+        &self,
+        album: String,
+        side: u32,
+        track: u32,
+        offset: u64,
+    ) -> Result<Arc<TrackWav>> {
+        let wav = (self.ripper).track_wav(&album, side as usize, track as usize, offset)?;
+        Ok(Arc::new(TrackWav(Mutex::new(wav))))
+    }
+
+    /// Waits for the album's normalising gain, measured once: measured ahead, its tracks play normalised from
+    /// their first frame.
+    pub fn measure_gain(&self, album: String) -> Result<()> {
+        Ok(self.ripper.measure_gain(&album)?)
     }
 
     /// The album's sound, or a track's own: `None` brings back the default, or the album's for a track.

@@ -231,6 +231,7 @@ fn processed_playback_normalises_each_track_by_its_own_sound() {
     let mut album = album(tracks);
     album.sound = NORMALISED;
     let (ripper, heard) = ripper(album, vec![[0.25; 2]; 1000], None);
+    ripper.measure_gain("1").unwrap();
 
     play_to_the_end(&ripper, 250, true);
 
@@ -270,4 +271,57 @@ fn a_handle_dropped_without_snapping_stays_where_it_was_dropped() {
     let (ripper, _) = ripper(album(vec![Track::default()]), Vec::new(), None);
 
     assert_eq!(ripper.snap("1", 0, 437, SnapMode::Off).unwrap(), 437);
+}
+
+fn track_wav(ripper: &Ripper, offset: u64) -> Vec<u8> {
+    let mut wav = ripper.track_wav("1", 0, 0, offset).unwrap();
+    let mut bytes = Vec::new();
+    loop {
+        let read = wav.read().unwrap();
+        if read.is_empty() {
+            return bytes;
+        }
+        bytes.extend(read);
+    }
+}
+
+#[test]
+fn a_track_streams_as_a_16_bit_wav_through_its_sound() {
+    let mut album = album(vec![Track {
+        start: 200,
+        end: 700,
+        ..Track::default()
+    }]);
+    album.sound = NORMALISED;
+    let (ripper, _) = ripper(album, vec![[0.25; 2]; 1000], None);
+    ripper.measure_gain("1").unwrap();
+
+    let wav = track_wav(&ripper, 0);
+
+    let normalised = ((10f32.powf(-1.0 / 20.0) * 32767.0).round() as i16).to_le_bytes();
+    assert_eq!(wav.len(), 44 + 500 * 4);
+    assert_eq!(&wav[..4], b"RIFF");
+    assert_eq!(wav[24..28], RATE.to_le_bytes());
+    assert_eq!(wav[40..44], 2000u32.to_le_bytes());
+    assert_eq!(wav[44..46], normalised);
+    assert_eq!(wav[wav.len() - 2..], normalised);
+}
+
+#[test]
+fn a_track_read_from_any_byte_is_the_rest_of_its_file() {
+    let mut album = album(vec![Track {
+        start: 200,
+        end: 700,
+        ..Track::default()
+    }]);
+    album.sound = Sound::default();
+    let take = (0..1000)
+        .map(|i| [(i as f32 / 37.0).sin() / 2.0; 2])
+        .collect();
+    let (ripper, _) = ripper(album, take, None);
+    ripper.measure_gain("1").unwrap();
+
+    let whole = track_wav(&ripper, 0);
+
+    assert_eq!(track_wav(&ripper, 1001), whole[1001..]);
 }

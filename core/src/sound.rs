@@ -156,6 +156,10 @@ impl Processor {
         Self { gain, ..self }
     }
 
+    pub fn set_gain(&mut self, gain: f32) {
+        self.gain = gain;
+    }
+
     /// Clicks repaired so far, counted per channel.
     pub fn clicks(&self) -> usize {
         self.declicker.as_ref().map_or(0, |d| d.clicks)
