@@ -70,8 +70,8 @@ fn a_label_photographed_at_an_angle_is_squared_around_its_centre() {
             corner[0].hypot(corner[1]),
             (next[0] - corner[0]).hypot(next[1] - corner[1]),
         );
-        assert!((from_centre - 75.0).abs() < 2.5, "{flat:?}");
-        assert!((side - 106.0).abs() < 3.5, "{flat:?}");
+        assert!((from_centre - 76.4).abs() < 2.5, "{flat:?}");
+        assert!((side - 108.0).abs() < 3.5, "{flat:?}");
     }
 }
 
@@ -99,4 +99,67 @@ fn a_sleeve_photographed_at_an_angle_on_a_busy_table_is_found_with_its_corners_o
             "{corners:?}"
         );
     }
+}
+
+/// A phone's photo, as the app hands it to `label_corners`: RGBA, 384 × 512.
+fn phone_photo(name: &str) -> Vec<u8> {
+    let jpeg = std::fs::read(format!(
+        "{}/tests/fixtures/{name}",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
+    let options = zune_jpeg::zune_core::options::DecoderOptions::default()
+        .jpeg_set_out_colorspace(zune_jpeg::zune_core::colorspace::ColorSpace::RGBA);
+    let mut decoder = zune_jpeg::JpegDecoder::new_with_options(
+        zune_jpeg::zune_core::bytestream::ZCursor::new(jpeg),
+        options,
+    );
+    decoder.decode().unwrap()
+}
+
+/// Where the point `[x, y]` of the photo lands in the square `corners` are straightened onto, from 0 to 1 across it.
+fn in_square(corners: [[f32; 2]; 4], [x, y]: [f32; 2]) -> [f32; 2] {
+    let [p0, p1, p2, p3] = corners.map(|[x, y]| [x * 384.0, y * 512.0]);
+    let (sx, sy) = (p0[0] - p1[0] + p2[0] - p3[0], p0[1] - p1[1] + p2[1] - p3[1]);
+    let (dx1, dx2, dy1, dy2) = (p1[0] - p2[0], p3[0] - p2[0], p1[1] - p2[1], p3[1] - p2[1]);
+    let det = dx1 * dy2 - dx2 * dy1;
+    let (g, h) = ((sx * dy2 - dx2 * sy) / det, (dx1 * sy - sx * dy1) / det);
+    // The square onto the photo: [a b c; d e f; g h 1].
+    let (a, b, c) = (p1[0] - p0[0] + g * p1[0], p3[0] - p0[0] + h * p3[0], p0[0]);
+    let (d, e, f) = (p1[1] - p0[1] + g * p1[1], p3[1] - p0[1] + h * p3[1], p0[1]);
+    let (u, v, w) = (
+        (e - f * h) * x + (c * h - b) * y + (b * f - c * e),
+        (f * g - d) * x + (a - c * g) * y + (c * d - a * f),
+        (d * h - e * g) * x + (b * g - a * h) * y + (a * e - b * d),
+    );
+    [u / w, v / w]
+}
+
+/// How far from the middle of the straightened square, relative to its side, the outline of the label on the photo
+/// lands all the way round: its centre at `[x, y]`, its radius `r`, measured on the photo.
+fn label_in_square(corners: [[f32; 2]; 4], [x, y]: [f32; 2], r: f32) -> (f32, f32) {
+    (0..72)
+        .map(|k| {
+            let angle = k as f32 * std::f32::consts::TAU / 72.0;
+            let [u, v] = in_square(corners, [x + r * angle.cos(), y + r * angle.sin()]);
+            (u - 0.5).hypot(v - 0.5)
+        })
+        .fold((f32::MAX, 0.0), |(near, far), d| (near.min(d), far.max(d)))
+}
+
+#[test]
+fn a_dark_label_held_in_hand_is_straightened_whole_and_round() {
+    let corners = label_corners(&phone_photo("dark-label-held.jpg"), 384, 512).expect("a label");
+
+    let (near, far) = label_in_square(corners, [201.5, 245.0], 157.0);
+    assert!(far < 0.5 && near > 0.43, "{near} {far} {corners:?}");
+}
+
+#[test]
+fn a_dark_label_on_dark_vinyl_with_letters_round_its_rim_is_straightened_whole_and_round() {
+    let corners =
+        label_corners(&phone_photo("dark-label-lettered-rim.jpg"), 384, 512).expect("a label");
+
+    let (near, far) = label_in_square(corners, [192.5, 254.0], 181.5);
+    assert!(far < 0.5 && near > 0.43, "{near} {far} {corners:?}");
 }

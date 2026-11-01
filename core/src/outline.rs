@@ -7,7 +7,7 @@ use std::ops::RangeInclusive;
 /// The side of the image outlines are looked for in, in pixels: they are still many pixels long.
 const SIZE: usize = 256;
 /// The label's square around it, relative to its radius.
-const MARGIN: f32 = 1.06;
+const MARGIN: f32 = 1.08;
 
 type Vector = [f32; 2];
 /// A symmetric 2×2 matrix: `[xx, xy, yy]`.
@@ -24,7 +24,7 @@ struct Edge {
 /// The label in the `width` × `height` RGBA image `rgba`, as the corners of the square around it, top left, top right,
 /// bottom right then bottom left, relative to the image's size from its top left corner. Seen at an angle, the label is
 /// an ellipse and its square a quadrilateral, which mapped onto a square straightens the label round: in perspective too,
-/// when a ring printed around its centre shows where that centre is seen.
+/// when its spindle hole, or a ring printed around its centre, shows where that centre is seen.
 pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector; 4]> {
     let (w, h, step, edges) = shrunk_edges(rgba, width, height);
     let short = w.min(h) as f32;
@@ -44,8 +44,25 @@ pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector
         })
         .max_by(|a, b| a.0.total_cmp(&b.0))?
         .1;
+    let ring = seen_centre(&edges, (centre, shape), w, h, inside);
+    // The outline found is a dark label's on dark vinyl only where their edge is sharp, or a ring of letters printed
+    // inside it: it is looked for again in the image unshrunk, around the spindle hole when it shows.
+    let unshrunk = |p: Vector| scale(add(p, [0.5, 0.5]), step as f32);
+    let colours = colours(rgba, width, height);
+    let found = (unshrunk(centre), shape.map(|v| v / (step * step) as f32));
+    let hole = hole(&colours, width, height, found);
+    let [a, b] = semi_axes(found.1);
+    let around = |hole: Vector| (hole, [1.0, 0.0, 1.0].map(|v| v / (a * b)));
+    let (seen, (centre, shape)) = match hole
+        .and_then(|hole| outline(&colours, width, height, around(hole), 6).map(|e| (hole, e)))
+    {
+        Some((hole, ellipse)) => (Some(hole), ellipse),
+        None => (ring.map(unshrunk), found),
+    };
     let [_, b] = semi_axes(shape);
-    let seen = seen_centre(&edges, (centre, shape), w, h, inside).unwrap_or(centre);
+    let seen = seen
+        .filter(|&seen| norm2(apply(root(shape), sub(seen, centre))).sqrt() < reach(shape))
+        .unwrap_or(centre);
     // Seen in perspective, the label's centre is not its ellipse's: that seen centre's polar line is where the label's
     // plane meets the horizon, which a homography moves to infinity, leaving an ellipse centred on the label's centre.
     let off = sub(centre, seen);
@@ -70,7 +87,227 @@ pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector
     {
         return None;
     }
-    Some(corners.map(|(depth, u)| relative(add(seen, scale(u, 1.0 / depth)), step, width, height)))
+    Some(corners.map(|(depth, u)| {
+        let [x, y] = add(seen, scale(u, 1.0 / depth));
+        [x / width as f32, y / height as f32]
+    }))
+}
+
+/// The image's colour channels, smoothed of their noise.
+fn colours(rgba: &[u8], width: usize, height: usize) -> [Vec<f32>; 3] {
+    [0, 1, 2].map(|channel| {
+        let image: Vec<f32> = (0..width * height)
+            .map(|i| f32::from(rgba[i * 4 + channel]))
+            .collect();
+        blur(&image, width, height)
+    })
+}
+
+/// The colour of the image at `p`, when it is inside.
+fn colour(
+    colours: &[Vec<f32>; 3],
+    width: usize,
+    height: usize,
+    [x, y]: Vector,
+) -> Option<[f32; 3]> {
+    let inside = (0.0..width as f32).contains(&x) && (0.0..height as f32).contains(&y);
+    inside.then(|| {
+        colours
+            .each_ref()
+            .map(|image| image[y as usize * width + x as usize])
+    })
+}
+
+/// The label's outline around `ellipse`, the label's or a ring of letters printed just inside it, seen in the image's
+/// `colours`: of the outlines around nearly the same centre, short of where a record's grooves start beyond 1.2 times
+/// its label's radius, the one that the edges between even colours draw on the most rays out of it, or one further
+/// out nearly as drawn.
+fn outline(
+    colours: &[Vec<f32>; 3],
+    width: usize,
+    height: usize,
+    (centre, shape): Ellipse,
+    shifts: isize,
+) -> Option<Ellipse> {
+    const RAYS: usize = 180;
+    /// Outlines from `SMALLEST` of `ellipse` in hundredths, shifted by up to `shifts` hundredths of it either way.
+    const SMALLEST: f32 = 0.95;
+    const SCALES: usize = 21;
+    let to_ellipse = inverse(root(shape));
+    let [a, _] = semi_axes(shape);
+    let step = 0.5 / a;
+    let along = |i: usize| 0.75 + i as f32 * step;
+    let at = |ray: usize, t: f32| add(centre, scale(apply(to_ellipse, direction(ray, RAYS)), t));
+    let profiles: Vec<Vec<[f32; 3]>> = (0..RAYS)
+        .map(|ray| {
+            (0..)
+                .map(along)
+                .take_while(|&t| t <= 1.3)
+                .map_while(|t| colour(colours, width, height, at(ray, t)))
+                .collect()
+        })
+        .collect();
+    // Where the colour changes from one even colour to another, more than noise does: letters' strokes, a few pixels
+    // wide, are not even either side.
+    let (gap, across) = ((1.5 / (step * a)) as usize, (4.0 / (step * a)) as usize);
+    let edges: Vec<Vec<f32>> = (profiles.iter())
+        .map(|profile| {
+            let jumps: Vec<f32> = (gap + across..profile.len().saturating_sub(gap + across))
+                .map(|i| {
+                    let (before, after) = (
+                        &profile[i - gap - across..i - gap],
+                        &profile[i + gap..i + gap + across],
+                    );
+                    let (from, to) = (mean(before), mean(after));
+                    let uneven = (before.iter().map(|&c| distance(c, from)))
+                        .chain(after.iter().map(|&c| distance(c, to)))
+                        .fold(0.0, f32::max);
+                    let jump = distance(from, to);
+                    if jump >= 10.0 && jump >= 2.0 * uneven {
+                        jump
+                    } else {
+                        0.0
+                    }
+                })
+                .collect();
+            (1..jumps.len().saturating_sub(1))
+                .filter(|&j| jumps[j] > 0.0 && jumps[j] >= jumps[j - 1] && jumps[j] > jumps[j + 1])
+                .map(|j| along(j + gap + across))
+                .collect()
+        })
+        .collect();
+    let side = (2 * shifts + 1) as usize;
+    let cell = |scale: usize, dx: isize, dy: isize| {
+        (scale * side + (dy + shifts) as usize) * side + (dx + shifts) as usize
+    };
+    let mut votes = vec![0usize; SCALES * side * side];
+    for (ray, edges) in edges.iter().enumerate() {
+        let [x, y] = direction(ray, RAYS);
+        let mut voted = vec![false; votes.len()];
+        for t in edges {
+            for dy in -shifts..=shifts {
+                for dx in -shifts..=shifts {
+                    let scale =
+                        ((t - SMALLEST) / 0.01 - (dx as f32 * x + dy as f32 * y)).round() as isize;
+                    for scale in
+                        (scale - 1..=scale + 1).filter(|s| (0..SCALES as isize).contains(s))
+                    {
+                        let i = cell(scale as usize, dx, dy);
+                        votes[i] += usize::from(!voted[i]);
+                        voted[i] = true;
+                    }
+                }
+            }
+        }
+    }
+    let visible = (profiles.iter())
+        .filter(|profile| along(profile.len()) >= 1.2)
+        .count();
+    let best: Vec<(usize, isize, isize)> = (0..SCALES)
+        .map(|scale| {
+            let (dx, dy) = (-shifts..=shifts)
+                .flat_map(|dy| (-shifts..=shifts).map(move |dx| (dx, dy)))
+                .max_by_key(|&(dx, dy)| votes[cell(scale, dx, dy)])
+                .unwrap();
+            (scale, dx, dy)
+        })
+        .collect();
+    let support = |s: usize| votes[cell(best[s].0, best[s].1, best[s].2)];
+    let strongest = (0..SCALES).map(support).max()?;
+    let (scale, dx, dy) = (0..SCALES)
+        .rev()
+        .find(|&s| {
+            2 * support(s) >= visible
+                && 10 * support(s) >= 9 * strongest
+                && (s == 0 || support(s) >= support(s - 1))
+                && (s + 1 == SCALES || support(s) >= support(s + 1))
+        })
+        .map(|s| best[s])?;
+    let points: Vec<Vector> = (edges.iter().enumerate())
+        .filter_map(|(ray, edges)| {
+            let [x, y] = direction(ray, RAYS);
+            let expected = SMALLEST + 0.01 * (scale as f32 + dx as f32 * x + dy as f32 * y);
+            (edges.iter())
+                .filter(|&&t| (t - expected).abs() <= 0.015)
+                .min_by(|&&s, &&t| (s - expected).abs().total_cmp(&(t - expected).abs()))
+                .map(|&t| at(ray, t))
+        })
+        .collect();
+    let (found, found_shape) = conic(&points)?;
+    let [long, short] = semi_axes(found_shape);
+    let likely = norm2(sub(found, centre)).sqrt() < 0.15 * a
+        && short / long >= 0.5
+        && (0.9 * a..1.25 * a).contains(&long);
+    likely.then_some((found, found_shape))
+}
+
+fn mean(colours: &[[f32; 3]]) -> [f32; 3] {
+    let sum = colours.iter().fold([0.0; 3], |sum, c| {
+        [sum[0] + c[0], sum[1] + c[1], sum[2] + c[2]]
+    });
+    sum.map(|v| v / colours.len() as f32)
+}
+
+fn distance(a: [f32; 3], b: [f32; 3]) -> f32 {
+    (0..3).map(|i| (a[i] - b[i]).powi(2)).sum::<f32>().sqrt()
+}
+
+/// The spindle hole near the centre of the label `ellipse`, a small round showing darker through the label. A spindle
+/// standing in it is not: seen above the label, it is off its centre.
+fn hole(
+    colours: &[Vec<f32>; 3],
+    width: usize,
+    height: usize,
+    (centre, shape): Ellipse,
+) -> Option<Vector> {
+    let [a, _] = semi_axes(shape);
+    let grey = |p: Vector| colour(colours, width, height, p).map(|[r, g, b]| (r + g + b) / 3.0);
+    let mean = |at: Vector, radius: f32, count: usize| {
+        let values: Option<Vec<f32>> = (0..count)
+            .map(|k| grey(add(at, scale(direction(k, count), radius))))
+            .collect();
+        values.map(|values| values.iter().sum::<f32>() / count as f32)
+    };
+    // A 12-inch record's hole is 7.24 mm across, its label about 100 mm.
+    let radii = (0.04 * a).max(2.0) as usize..=(0.12 * a) as usize;
+    let search = (0.15 * a) as isize;
+    let (_, at, radius, dark, light) = (-search..=search)
+        .flat_map(|dy| (-search..=search).map(move |dx| add(centre, [dx as f32, dy as f32])))
+        .flat_map(|at| radii.clone().map(move |radius| (at, radius as f32)))
+        .filter_map(|(at, radius)| {
+            let dark = (grey(at)? + mean(at, 0.4 * radius, 8)? + mean(at, 0.7 * radius, 12)?) / 3.0;
+            let light = mean(at, 1.6 * radius, 24)?;
+            Some((light - dark, at, radius, dark, light))
+        })
+        .max_by(|x, y| x.0.total_cmp(&y.0))?;
+    let middle = (dark + light) / 2.0;
+    // A spindle's metal shines, and its shadow spills out of it.
+    let samples = |radius: f32, count: usize| {
+        (0..count).filter_map(move |k| grey(add(at, scale(direction(k, count), radius))))
+    };
+    let uniform = samples(0.7 * radius, 12)
+        .chain(samples(0.4 * radius, 8))
+        .all(|g| g < middle)
+        && samples(1.6 * radius, 24).all(|g| g > middle);
+    if !uniform || dark > 0.6 * light || light - dark < 30.0 {
+        return None;
+    }
+    let reach = (1.3 * radius) as isize;
+    let within: Vec<Vector> = (-reach..=reach)
+        .flat_map(|dy| (-reach..=reach).map(move |dx| add(at, [dx as f32, dy as f32])))
+        .filter(|&p| {
+            norm2(sub(p, at)) <= (1.3 * radius).powi(2) && grey(p).is_some_and(|g| g < middle)
+        })
+        .collect();
+    let sum = within.iter().fold([0.0, 0.0], |sum, &p| add(sum, p));
+    Some(add(scale(sum, 1.0 / within.len() as f32), [0.5, 0.5]))
+}
+
+/// How far from the centre of the label's ellipse `shape`, relative to it, perspective may see the label's centre: by
+/// at most half the more it flattens it, a label being at most as wide as it is far from the camera.
+fn reach(shape: Symmetric) -> f32 {
+    let [a, b] = semi_axes(shape);
+    0.5 * (1.0 - (b / a).powi(2)).sqrt() + 0.02
 }
 
 /// The sleeve filling most of the `width` × `height` RGBA image `rgba`, as the corners of the square it is seen in
@@ -282,8 +519,7 @@ fn normalised(a: Vector) -> Vector {
 }
 
 /// Where the label's centre is seen, from a ring printed around it: the point whose polar lines through the label's
-/// ellipse and the ring's are the same, the horizon. Not from its spindle hole: a spindle standing in it is seen off
-/// its centre.
+/// ellipse and the ring's are the same, the horizon.
 fn seen_centre(
     edges: &[Edge],
     (centre, shape): Ellipse,
@@ -297,12 +533,11 @@ fn seen_centre(
         .filter(|edge| norm2(apply(to_circle, sub(edge.at, centre))) < 0.9 * 0.9)
         .copied()
         .collect();
-    let [a, b] = semi_axes(shape);
+    let [a, _] = semi_axes(shape);
     let angle = (2.0 * shape[1]).atan2(shape[0] - shape[2]) / 2.0;
     let shortest = [angle.cos(), angle.sin()];
-    // Perspective moves the label's centre off its ellipse's towards its far edge, along its shortest axis, by at most
-    // half the more it flattens it, a label being at most as wide as it is far from the camera.
-    let reach = 0.5 * (1.0 - (b / a).powi(2)).sqrt() + 0.02;
+    // Perspective moves the label's centre off its ellipse's towards its far edge, along its shortest axis.
+    let reach = reach(shape);
     let near = |at: Vector| {
         let off = sub(at, centre);
         let distance = norm2(apply(to_circle, off)).sqrt();
