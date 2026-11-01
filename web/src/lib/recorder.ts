@@ -1,0 +1,82 @@
+import worklet from './recorder.worklet.ts?worker&url'
+
+/** Below it, a level is silence: a lead-out groove's noise, as the core judges it. */
+export const SILENCE_DB = -50
+
+export const db = (peak: number) => Math.max(20 * Math.log10(peak), -90)
+
+/** The audio inputs, named once the user allowed the microphone. */
+export async function inputs() {
+  const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
+  stream.getTracks().forEach((track) => track.stop())
+  return (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'audioinput')
+}
+
+/**
+ * An input opened raw, at the rate its audio context runs at: the browser's voice processing would ruin a record,
+ * and Chrome hands at most the channels the system reports, often two whatever the interface has.
+ */
+export class Recorder {
+  private chunks: Float32Array[] = []
+  recording = false
+
+  private constructor(
+    private readonly context: AudioContext,
+    private readonly stream: MediaStream,
+    readonly channels: number,
+    onBlock: (peaks: number[]) => void,
+    node: AudioWorkletNode,
+  ) {
+    node.port.onmessage = ({ data }: MessageEvent<{ frames: Float32Array; peaks: number[] }>) => {
+      if (this.recording) this.chunks.push(data.frames)
+      onBlock(data.peaks)
+    }
+  }
+
+  static async open(deviceId: string, pair: number, onBlock: (peaks: number[]) => void) {
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        deviceId: { exact: deviceId },
+        echoCancellation: false,
+        noiseSuppression: false,
+        autoGainControl: false,
+        channelCount: { ideal: 2 * (pair + 1) },
+      },
+    })
+    const context = new AudioContext()
+    await context.audioWorklet.addModule(worklet)
+    const source = context.createMediaStreamSource(stream)
+    const channels = stream.getAudioTracks()[0].getSettings().channelCount ?? source.channelCount
+    const node = new AudioWorkletNode(context, 'rip-recorder', {
+      numberOfOutputs: 0,
+      channelCount: channels,
+      channelCountMode: 'explicit',
+      channelInterpretation: 'discrete',
+      processorOptions: { pair },
+    })
+    source.connect(node)
+    return new Recorder(context, stream, channels, onBlock, node)
+  }
+
+  get rate() {
+    return this.context.sampleRate
+  }
+
+  /** The frames recorded, interleaved stereo. */
+  take() {
+    const frames = new Float32Array(this.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
+    let at = 0
+    for (const chunk of this.chunks) {
+      frames.set(chunk, at)
+      at += chunk.length
+    }
+    this.chunks = []
+    this.recording = false
+    return frames
+  }
+
+  async close() {
+    this.stream.getTracks().forEach((track) => track.stop())
+    await this.context.close()
+  }
+}

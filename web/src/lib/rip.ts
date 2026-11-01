@@ -1,0 +1,81 @@
+import { connect, type Remote } from './bridge'
+import type { Rip } from '@/wasm/rip_wasm'
+
+let remote: Remote<Rip> | undefined
+
+/** The ripper, in its Web Worker: started on first use, in the browser only. */
+export function rip(): Remote<Rip> {
+  remote ??= connect<Rip>(new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' }))
+  return remote
+}
+
+export type Field = 'Artist' | 'Title' | 'Year' | 'Label' | 'CatalogueNumber' | 'Barcode'
+export type Format = 'Flac' | 'Alac'
+export type Colour = 'Neutral' | 'Warm' | 'Bright' | 'Club' | 'Punch' | 'Wide'
+export type Source = 'Discogs' | 'MusicBrainz'
+
+export interface Sound {
+  learned_declick: boolean
+  decrackle: boolean
+  decrackle_sensitivity: number
+  rumble: boolean
+  rumble_hz: number
+  mono_bass: boolean
+  mono_bass_hz: number
+  normalise: boolean
+  colour: Colour
+  intensity: number
+  deess: boolean
+  deess_intensity: number
+}
+
+export interface Track {
+  start: number
+  end: number
+  title: string
+  artist: string
+  bpm?: number
+  key?: string
+  sound?: Sound
+}
+
+export interface Side {
+  file: string
+  rate: number
+  frames: number
+  tracks: Track[]
+}
+
+export interface Album {
+  id: string
+  artist: string
+  title: string
+  year: string
+  label: string
+  catalogue_number: string
+  barcode: string
+  cover?: string
+  sides: Side[]
+  sound: Sound
+  format: Format
+}
+
+export interface Candidate {
+  source: Source
+  id: string
+  artist: string
+  title: string
+  year: string
+  label: string
+  catalogue_number: string
+  country: string
+  format: string
+  thumbnail?: string
+}
+
+export const sideName = (index: number) => String.fromCharCode(65 + index)
+
+export const albumName = (album: Album) => album.title || 'New record'
+
+/** Runs a call on the ripper, telling what it does meanwhile, then shows the album as it left it: whether it did. */
+export type Change = (doing: string, call: () => Promise<unknown>) => Promise<boolean>

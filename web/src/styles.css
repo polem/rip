@@ -1,0 +1,98 @@
+@import 'tailwindcss';
+
+@custom-variant dark (@media (prefers-color-scheme: dark));
+
+/* The native apps' tokens: grouped greys, cards, a pink accent, rounded type. */
+:root {
+  --background: #f2f2f7;
+  --foreground: #1c1c1e;
+  --card: #ffffff;
+  --card-foreground: #1c1c1e;
+  --popover: #ffffff;
+  --popover-foreground: #1c1c1e;
+  --primary: #d81b60;
+  --primary-foreground: #ffffff;
+  --secondary: #e5e5ea;
+  --secondary-foreground: #1c1c1e;
+  --muted: #e5e5ea;
+  --muted-foreground: #8e8e93;
+  --accent: #e5e5ea;
+  --accent-foreground: #1c1c1e;
+  --destructive: #ff3b30;
+  --border: #e5e5ea;
+  --input: #d1d1d6;
+  --ring: #d81b60;
+  --track: #d1d1d6;
+  --glass: rgb(255 255 255 / 0.58);
+  --glass-border: rgb(255 255 255 / 0.8);
+  --shadow: 0 4px 14px rgb(0 0 0 / 0.06);
+  --radius: 0.625rem;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --background: #000000;
+    --foreground: #f2f2f7;
+    --card: #1c1c1e;
+    --card-foreground: #f2f2f7;
+    --popover: #1c1c1e;
+    --popover-foreground: #f2f2f7;
+    --secondary: #2c2c2e;
+    --secondary-foreground: #f2f2f7;
+    --muted: #2c2c2e;
+    --muted-foreground: #98989f;
+    --accent: #2c2c2e;
+    --accent-foreground: #f2f2f7;
+    --border: #2c2c2e;
+    --input: #3a3a3c;
+    --track: #3a3a3c;
+    --glass: rgb(44 44 48 / 0.55);
+    --glass-border: rgb(255 255 255 / 0.14);
+    --shadow: 0 4px 14px rgb(0 0 0 / 0.4);
+  }
+}
+
+@theme inline {
+  --font-sans: ui-rounded, 'SF Pro Rounded', system-ui, sans-serif;
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-track: var(--track);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground font-sans antialiased;
+    font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Liquid-Glass-like floating controls. */
+.glass {
+  background: var(--glass);
+  backdrop-filter: blur(24px) saturate(180%);
+  border: 0.5px solid var(--glass-border);
+  box-shadow: var(--shadow);
+}

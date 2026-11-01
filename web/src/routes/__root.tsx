@@ -1,0 +1,63 @@
+import { createRootRoute, HeadContent, Link, Outlet, Scripts } from '@tanstack/react-router'
+import { Disc3, Library, Mic, Music } from 'lucide-react'
+import type { ReactNode } from 'react'
+import { PlayerProvider, Toolbar } from '@/components/player'
+import css from '../styles.css?url'
+
+export const Route = createRootRoute({
+  head: () => ({
+    meta: [
+      { charSet: 'utf-8' },
+      { name: 'viewport', content: 'width=device-width, initial-scale=1' },
+      { title: 'Rip' },
+    ],
+    links: [{ rel: 'stylesheet', href: css }],
+  }),
+  shellComponent: Shell,
+  component: Layout,
+})
+
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <html lang="en">
+      <head>
+        <HeadContent />
+      </head>
+      <body>
+        {children}
+        <Scripts />
+      </body>
+    </html>
+  )
+}
+
+const item =
+  'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground/80 hover:bg-accent data-[status=active]:bg-primary/10 data-[status=active]:text-primary data-[status=active]:font-semibold'
+
+function Layout() {
+  return (
+    <PlayerProvider>
+      <div className="flex h-dvh">
+        <nav className="flex w-52 shrink-0 flex-col gap-0.5 border-r bg-card/60 p-3 pt-6">
+          <Link to="/records" className={item}>
+            <Disc3 className="size-4" /> Records
+          </Link>
+          <Link to="/recording" className={item}>
+            <Mic className="size-4" /> Recording
+          </Link>
+          <p className="mt-4 mb-1 px-2 text-xs font-semibold text-muted-foreground">Library</p>
+          <Link to="/albums" className={item}>
+            <Library className="size-4" /> Albums
+          </Link>
+          <Link to="/songs" className={item}>
+            <Music className="size-4" /> Songs
+          </Link>
+        </nav>
+        <main className="min-w-0 flex-1 overflow-y-auto">
+          <Toolbar />
+          <Outlet />
+        </main>
+      </div>
+    </PlayerProvider>
+  )
+}
