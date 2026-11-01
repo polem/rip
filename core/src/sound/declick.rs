@@ -1,6 +1,6 @@
 //! Clicks found by a small convolutional network trained on records with clicks added (`tools/declick/train.py`),
 //! and filled by linear prediction from both sides. The same, trained on crackle (`tools/decrackle/train.py`),
-//! finds the crackle left after it.
+//! finds the crackle left after it, and the pops of quiet passages, which neither detector catches, by their steps.
 
 use std::f64::consts::TAU;
 
@@ -186,15 +186,18 @@ fn features(x: &[f32]) -> (Vec<f32>, usize) {
 #[derive(Clone, Copy)]
 enum Span {
     Quiet,
-    /// From the detected sample `start` to `last`, the latest flagged.
+    /// From the detected sample `start` to `last`, the latest flagged, `wide` once flagged by the quiet passages'
+    /// detector.
     Click {
         start: usize,
         last: usize,
+        wide: bool,
     },
     /// Flagged for longer than a click: a transient of the music.
     Long {
         start: usize,
         last: usize,
+        wide: bool,
     },
 }
 
@@ -211,6 +214,16 @@ pub(super) struct Model {
     /// Crackle: fills are predicted from the take as it was, never from earlier fills, and kept even when louder
     /// than it, since crackle sits on the music rather than above it.
     pub(super) crackle: bool,
+    /// Pops of quiet passages too, which the detector misses.
+    pub(super) quiet: Option<QuietPops>,
+}
+
+/// Where the take is quiet on both sides, below `LOUD` and `HISS` as in run-outs, lead-ins and silences, impulses
+/// stepping `sigmas` spreads of the steps around, repaired up to `seconds` long unless they recur like a note's
+/// pulses or the level rises after them like an onset's.
+pub(super) struct QuietPops {
+    pub(super) sigmas: f32,
+    pub(super) seconds: f64,
 }
 
 pub(super) const CLICKS: Model = Model {
@@ -220,6 +233,7 @@ pub(super) const CLICKS: Model = Model {
     seconds: 0.002,
     hold: 8,
     crackle: false,
+    quiet: None,
 };
 
 /// Crackle under the clicks: impulses up to 0.5 ms repaired, `sensitivity` from 0 to 1 lowering the logit they need
@@ -232,6 +246,10 @@ pub(super) fn crackle(sensitivity: f32) -> Model {
         seconds: 0.0005 - (2 * MARGIN + 1) as f64 / 48_000.0,
         hold: 2,
         crackle: true,
+        quiet: Some(QuietPops {
+            sigmas: 16.0,
+            seconds: 0.002 - (2 * MARGIN + 1) as f64 / 48_000.0,
+        }),
     }
 }
 
@@ -245,6 +263,20 @@ pub(super) struct Declicker {
     threshold: f32,
     hold: usize,
     crackle: bool,
+    /// The quiet passages' detector: the steps' spreads a pop needs, and the longest pop and the dips it goes on
+    /// through, in detected samples.
+    sigmas: Option<f32>,
+    wide_gap: usize,
+    wide_hold: usize,
+    /// Per channel, the step a pop needs, from the last block if it is a quiet passage's.
+    limits: [Option<f32>; 2],
+    /// Per channel, the pops closed but judged once `delay` detected samples after them came: from the detected
+    /// sample `start` to `last`.
+    pending: [Vec<(usize, usize)>; 2],
+    delay: usize,
+    /// Per channel, the starts of the pops closed lately, and the longest period of a train of them.
+    starts: [Vec<usize>; 2],
+    period: usize,
     /// Frames fitting the predictor: 10 ms.
     context: usize,
     /// Filtered frames from the absolute frame `start`, as if the track had always been at its first one.
@@ -265,17 +297,36 @@ pub(super) struct Declicker {
 
 /// A detected click is widened by this many detected samples on each side.
 pub(super) const MARGIN: usize = 2;
+/// A quiet passage's level, −35 dBFS, and its steps' spread at 48 kHz, −70 dBFS: a run-out's groove noise and
+/// rumble are under both, music above the second but in its silences.
+const LOUD: f32 = 0.0178;
+const HISS: f32 = 0.000_316;
+/// Detected samples whose steps' spread sets the next ones' limit.
+const BLOCK: usize = 1024;
+/// Seconds between pulses of the lowest train taken for music, not pops: 40 Hz.
+const PERIOD: f64 = 0.025;
 
 impl Declicker {
     pub(super) fn new(rate: f64, model: &Model) -> Self {
         let factor = (rate / 48_000.0).round().max(1.0) as usize;
         let context = ((rate / 100.0) as usize).max(ORDER);
+        let detected = |seconds: f64| (seconds * rate) as usize / factor;
+        let gap = detected(model.seconds);
+        let period = detected(PERIOD);
         Self {
             factor,
-            gap: (model.seconds * rate) as usize / factor,
+            gap,
             threshold: model.threshold,
             hold: model.hold,
             crackle: model.crackle,
+            sigmas: model.quiet.as_ref().map(|q| q.sigmas),
+            wide_gap: model.quiet.as_ref().map_or(gap, |q| detected(q.seconds)),
+            wide_hold: detected(0.001),
+            limits: [None; 2],
+            pending: [Vec::new(), Vec::new()],
+            delay: (2 * period).max(context.div_ceil(factor)),
+            starts: [Vec::new(), Vec::new()],
+            period,
             context,
             frames: Vec::new(),
             take: Vec::new(),
@@ -334,7 +385,8 @@ impl Declicker {
         for w in 0..windows {
             for (c, logits) in logits.iter().enumerate() {
                 for (i, &logit) in logits[w].iter().enumerate() {
-                    self.decide(c, self.detected + i, logit > self.threshold);
+                    let pop = self.pop(c, self.detected + i);
+                    self.decide(c, self.detected + i, logit > self.threshold, pop);
                 }
             }
             self.detected += LOGITS;
@@ -344,6 +396,7 @@ impl Declicker {
                 Span::Click { start, .. } => *start,
                 _ => self.detected,
             })
+            .chain(self.pending.iter().flatten().map(|(start, _)| *start))
             .min()
             .unwrap()
             .saturating_sub(MARGIN)
@@ -359,7 +412,7 @@ impl Declicker {
             self.take.drain(..keep - self.start);
             self.start = keep;
         }
-        let keep = self.detected - LEFT;
+        let keep = self.detected.saturating_sub(BLOCK);
         if keep > self.first + 4 * WINDOW {
             self.samples.drain(..keep - self.first);
             self.first = keep;
@@ -369,37 +422,120 @@ impl Declicker {
     pub(super) fn finish(&mut self, out: &mut Vec<[f32; 2]>) {
         if let Some(&last) = self.frames.last() {
             self.end = Some(self.start + self.frames.len());
-            let padding = (WINDOW + self.gap + 2 * MARGIN) * self.factor;
+            let padding = (WINDOW + self.wide_gap + 2 * MARGIN + self.delay) * self.factor;
             self.push(&vec![last; padding], out);
         }
     }
 
-    /// A click goes on through dips up to `hold` long: a plateau's middle looks quieter than its edges.
-    fn decide(&mut self, c: usize, i: usize, click: bool) {
-        self.spans[c] = match (self.spans[c], click) {
-            (Span::Quiet, true) => Span::Click { start: i, last: i },
-            (Span::Click { start, .. } | Span::Long { start, .. }, true)
-                if i - start > self.gap =>
+    /// Whether detected sample `i` of channel `c` steps out of a quiet passage: by `sigmas` spreads of the last
+    /// block's steps, if that block is a quiet passage's.
+    fn pop(&mut self, c: usize, i: usize) -> bool {
+        let Some(sigmas) = self.sigmas else {
+            return false;
+        };
+        let at = i - self.first;
+        if i.is_multiple_of(BLOCK) {
+            self.limits[c] =
+                hush(&self.samples[at - BLOCK..at], c, 1).map(|[_, steps]| sigmas * steps);
+        }
+        (self.limits[c])
+            .is_some_and(|limit| (self.samples[at][c] - self.samples[at - 1][c]).abs() > limit)
+    }
+
+    /// A click goes on through dips up to `hold` long: a plateau's middle looks quieter than its edges. A pop of a
+    /// quiet passage goes on through longer ones, between the steps of its edges.
+    fn decide(&mut self, c: usize, i: usize, click: bool, pop: bool) {
+        while let Some(&(start, last)) = self.pending[c].first()
+            && i > last + MARGIN + self.delay
+        {
+            self.pending[c].remove(0);
+            let (from, to) = self.frames_of(start, last);
+            if !self.periodic(c, start) && self.quiet(c, from, to) && self.repair(c, from, to, true)
             {
-                Span::Long { start, last: i }
+                self.clicks += 1;
             }
-            (Span::Click { start, .. }, true) => Span::Click { start, last: i },
-            (Span::Click { start, last }, false) if i - last > self.hold => {
-                let from = (start - MARGIN) * self.factor;
-                let to = (last + MARGIN + 1) * self.factor - 1;
-                if self.repair(c, from, to) {
-                    self.clicks += 1;
+        }
+        let longest = |wide: bool| if wide { self.wide_gap } else { self.gap };
+        let hold = |wide: bool| if wide { self.wide_hold } else { self.hold };
+        self.spans[c] = match (self.spans[c], click || pop) {
+            (Span::Quiet, true) => Span::Click {
+                start: i,
+                last: i,
+                wide: pop,
+            },
+            (Span::Click { start, wide, .. } | Span::Long { start, wide, .. }, true)
+                if i - start > longest(wide || pop) =>
+            {
+                Span::Long {
+                    start,
+                    last: i,
+                    wide: wide || pop,
+                }
+            }
+            (Span::Click { start, wide, .. }, true) => Span::Click {
+                start,
+                last: i,
+                wide: wide || pop,
+            },
+            (Span::Click { start, last, wide }, false) if i - last > hold(wide) => {
+                if wide {
+                    self.pending[c].push((start, last));
+                    self.starts[c].push(start);
+                } else {
+                    let (from, to) = self.frames_of(start, last);
+                    if self.repair(c, from, to, false) {
+                        self.clicks += 1;
+                    }
                 }
                 Span::Quiet
             }
-            (Span::Long { last, .. }, false) if i - last > self.hold => Span::Quiet,
+            (Span::Long { last, wide, .. }, false) if i - last > hold(wide) => Span::Quiet,
             (span, _) => span,
         };
     }
 
+    /// Whether the pop from detected sample `start` is one of a train, like a low note's pulses: with two others
+    /// as far apart on one side or either, give or take a sample.
+    fn periodic(&mut self, c: usize, start: usize) -> bool {
+        let starts = &mut self.starts[c];
+        starts.retain(|&s| s + 2 * self.period >= start);
+        let near = |at: usize| starts.iter().any(|&s| s.abs_diff(at) <= 1);
+        starts.iter().any(|&s| {
+            let apart = s.abs_diff(start);
+            (1..=self.period).contains(&apart)
+                && (near(2 * start - s) || (2 * s).checked_sub(start).is_some_and(near))
+        })
+    }
+
+    /// The absolute frames repaired for detected samples `start..=last`.
+    fn frames_of(&self, start: usize, last: usize) -> (usize, usize) {
+        (
+            (start - MARGIN) * self.factor,
+            (last + MARGIN + 1) * self.factor - 1,
+        )
+    }
+
+    /// Whether the take about absolute frames `from..=to` is a quiet passage's over `context` frames on each side,
+    /// and not much louder after than before, as at an onset.
+    fn quiet(&self, c: usize, from: usize, to: usize) -> bool {
+        let (from, to) = (from - self.start, to - self.start);
+        let hush = |frames: &[[f32; 2]]| hush(frames, c, self.factor);
+        match (
+            hush(&self.take[from - self.context..from]),
+            hush(&self.take[to + 1..=to + self.context]),
+        ) {
+            // A run-out's rumble swings its level by up to 6 dB from one 10 ms to the next; an onset's more.
+            (Some([level, steps]), Some([after, after_steps])) => {
+                after < 4.0 * level && after_steps < 2.0 * steps
+            }
+            _ => false,
+        }
+    }
+
     /// Fills absolute frames `from..=to` by predicting forward from before them and backward from after,
-    /// cross-faded, unless the fill would be louder than a click: a worse guess than the click itself.
-    fn repair(&mut self, c: usize, from: usize, to: usize) -> bool {
+    /// cross-faded, unless the fill would be louder than a click, or a pop of a quiet passage when `guarded`: a
+    /// worse guess than the click itself.
+    fn repair(&mut self, c: usize, from: usize, to: usize, guarded: bool) -> bool {
         let (from, to) = (from - self.start, to - self.start);
         let source = if self.crackle {
             &self.take
@@ -432,7 +568,7 @@ impl Declicker {
             .collect();
         let peak =
             |samples: &mut dyn Iterator<Item = f32>| samples.fold(0f32, |p, x| p.max(x.abs()));
-        if !self.crackle
+        if (!self.crackle || guarded)
             && peak(&mut fill.iter().copied()) > peak(&mut source[from..=to].iter().map(|f| f[c]))
         {
             return false;
@@ -442,6 +578,21 @@ impl Declicker {
         }
         true
     }
+}
+
+/// Channel `c` of `x`'s level and its steps' spread, from every `stride`th sample, if `x` is a quiet passage's.
+fn hush(x: &[[f32; 2]], c: usize, stride: usize) -> Option<[f32; 2]> {
+    let level = (x.iter().map(|f| f[c] * f[c]).sum::<f32>() / x.len() as f32).sqrt();
+    let x: Vec<f32> = x.iter().step_by(stride).map(|f| f[c]).collect();
+    let steps = spread(x.windows(2).map(|w| w[1] - w[0]));
+    (level < LOUD && steps < HISS).then_some([level, steps])
+}
+
+/// The standard deviation of `x` were it a normal noise, from its median distance to 0: other ticks do not count.
+fn spread(x: impl Iterator<Item = f32>) -> f32 {
+    let mut x: Vec<f32> = x.map(f32::abs).collect();
+    let middle = x.len() / 2;
+    1.4826 * *x.select_nth_unstable_by(middle, f32::total_cmp).1
 }
 
 /// The predictor of channel `c` of `frames`, by Levinson-Durbin on their autocorrelation.

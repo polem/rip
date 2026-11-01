@@ -750,3 +750,84 @@ fn the_decrackler_answers_the_same_whatever_the_blocks() {
     assert_eq!(decrackle_at_96_khz_in_blocks_of(1, &crackled), whole);
     assert_eq!(decrackle_at_96_khz_in_blocks_of(1000, &crackled), whole);
 }
+
+fn decrackle_at_48_khz_in_blocks_of(block: usize, frames: &[[f32; 2]]) -> Vec<[f32; 2]> {
+    let mut processor = Processor::new(48_000, &DECRACKLE);
+    let mut out = Vec::new();
+    for block in frames.chunks(block) {
+        processor.process(block, &mut out);
+    }
+    processor.finish(&mut out);
+    out
+}
+
+/// Two seconds of a run-out's groove noise at 48 kHz: about −60 dBFS, its steps under −75.
+fn groove() -> Vec<[f32; 2]> {
+    let mut state = 0x3c6e_f372_u32;
+    let mut groove = 0f32;
+    (0..2 * 48_000)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            groove = 0.995 * groove + 0.000_3 * (state as f32 / u32::MAX as f32 - 0.5);
+            [groove, 0.9 * groove]
+        })
+        .collect()
+}
+
+/// A 1 ms pop peaking at −40 dBFS, from `at`: a step up, a slide through zero, and a step back.
+fn add_pop(frames: &mut [[f32; 2]], at: usize) {
+    for (k, frame) in frames[at..at + 48].iter_mut().enumerate() {
+        let x = 0.01 * (1.0 - 1.5 * k as f32 / 47.0);
+        frame[0] += x;
+        frame[1] += 0.8 * x;
+    }
+}
+
+#[test]
+fn a_one_millisecond_pop_in_groove_noise_is_repaired_and_nothing_else_whatever_the_blocks() {
+    let clean = groove();
+    let mut popped = clean.clone();
+    add_pop(&mut popped, 48_000);
+
+    let out = decrackle_at_48_khz_in_blocks_of(1000, &popped);
+
+    let left = (48_000..48_048).map(|i| (out[i][0] - clean[i][0]).abs());
+    let worst = left.fold(0f32, f32::max);
+    assert!(worst < 0.003, "{worst} of the pop's 0.01 left");
+    let elsewhere = (0..out.len())
+        .filter(|&i| out[i] != popped[i] && !(47_900..48_150).contains(&i))
+        .count();
+    assert_eq!(elsewhere, 0, "frames changed away from the pop");
+    assert_eq!(decrackle_at_48_khz_in_blocks_of(1, &popped), out);
+}
+
+/// A soft kick in a quiet passage: a 60 Hz cosine from −42 dBFS, struck at once and fading over 30 ms, its steps as
+/// low as the groove's but its first.
+#[test]
+fn a_soft_kick_after_a_quiet_passage_is_untouched() {
+    let mut frames = groove();
+    for (k, frame) in frames[48_000..60_000].iter_mut().enumerate() {
+        let t = k as f32 / 48_000.0;
+        let x = 0.008 * (-t / 0.03).exp() * (TAU * 60.0 * t).cos();
+        frame[0] += x;
+        frame[1] += 0.9 * x;
+    }
+
+    let out = decrackle_at_48_khz_in_blocks_of(1000, &frames);
+
+    assert_eq!(out, frames);
+}
+
+#[test]
+fn a_quiet_low_pulse_train_is_untouched() {
+    let mut frames = groove();
+    for n in 0..80 {
+        add_pop(&mut frames, 24_000 + (n as f32 * 48_000.0 / 78.0) as usize);
+    }
+
+    let out = decrackle_at_48_khz_in_blocks_of(1000, &frames);
+
+    assert_eq!(out, frames);
+}
