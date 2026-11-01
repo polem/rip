@@ -1,5 +1,11 @@
 package local.rip
 
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.shape.CircleShape
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
@@ -105,7 +111,7 @@ fun PhotoStrip(library: Library, album: Album) {
             Box {
                 Column(Modifier.combinedClickable(onLongClick = { options = true }) { viewing = index }) {
                     val file = (photo.crop ?: photo.file)?.let { library.file(album, it) }
-                    Picture(file, Modifier.size(64.dp)) { file?.let { BitmapFactory.decodeFile(it.path) } }
+                    Picture(file, Modifier.size(64.dp).clip(if (photo.crop != null) CircleShape else RectangleShape)) { file?.let { BitmapFactory.decodeFile(it.path) } }
                     Text(photo.kind.name, style = MaterialTheme.typography.bodySmall)
                 }
                 DropdownMenu(options, { options = false }) {
@@ -181,7 +187,7 @@ private fun PhotoViewer(library: Library, album: Album, start: Int, kinds: List<
             HorizontalPager(pager, Modifier.padding(padding).fillMaxSize()) { page ->
                 val photo = album.photos[page]
                 val file = (if (original) photo.file else photo.crop ?: photo.file)?.let { library.file(album, it) }
-                ZoomedPicture(file)
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { ZoomedPicture(file, round = !original && photo.crop != null) }
             }
         }
     }
@@ -189,7 +195,7 @@ private fun PhotoViewer(library: Library, album: Album, start: Int, kinds: List<
 
 /** A photo fitted to the screen, zoomed by pinching and moved around once zoomed; a double tap zooms in or back. */
 @Composable
-private fun ZoomedPicture(file: File?) {
+private fun ZoomedPicture(file: File?, round: Boolean) {
     var scale by remember { mutableFloatStateOf(1f) }
     var offset by remember { mutableStateOf(Offset.Zero) }
     val zoom = rememberTransformableState { zoomChange, panChange, _ ->
@@ -198,7 +204,7 @@ private fun ZoomedPicture(file: File?) {
     }
     Picture(
         file,
-        Modifier.fillMaxSize()
+        (if (round) Modifier.fillMaxWidth().aspectRatio(1f).clip(CircleShape) else Modifier.fillMaxSize())
             .pointerInput(Unit) {
                 detectTapGestures(onDoubleTap = {
                     scale = if (scale > 1) 1f else 2.5f

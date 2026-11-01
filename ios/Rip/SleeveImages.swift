@@ -39,7 +39,7 @@ struct PhotoStrip: View {
                                 Color.secondary.opacity(0.2)
                             }
                             .frame(width: thumbnail, height: thumbnail)
-                            .clipShape(.rect(cornerRadius: 4))
+                            .clipShape(photo.crop != nil ? AnyShape(.circle) : AnyShape(.rect(cornerRadius: 4)))
                             Text(photo.kind.name).font(.caption)
                         }
                     }
@@ -110,12 +110,13 @@ private struct PhotoViewer: View {
                 #if os(iOS)
                 TabView(selection: selection) {
                     ForEach(photos.indices, id: \.self) { page in
-                        ZoomedPhoto(url: album.flatMap { url(of: photos[page], in: $0) }).tag(page)
+                        ZoomedPhoto(url: album.flatMap { url(of: photos[page], in: $0) }, round: round(photos[page])).tag(page)
                     }
                 }
                 .tabViewStyle(.page(indexDisplayMode: .never))
                 #else
-                ZoomedPhoto(url: album.flatMap { photos.indices.contains(current) ? url(of: photos[current], in: $0) : nil })
+                ZoomedPhoto(url: album.flatMap { photos.indices.contains(current) ? url(of: photos[current], in: $0) : nil },
+                            round: photos.indices.contains(current) && round(photos[current]))
                     .id(current)
                 #endif
             }
@@ -162,6 +163,9 @@ private struct PhotoViewer: View {
         }
     }
 
+    /// A label's crop is shown as the round label alone.
+    private func round(_ photo: Photo) -> Bool { !original && photo.crop != nil }
+
     private func url(of photo: Photo, in album: Album) -> URL? {
         (original ? photo.file : photo.crop ?? photo.file).map { library.file(album, $0) }
     }
@@ -170,13 +174,14 @@ private struct PhotoViewer: View {
 /// A photo fitted to the screen, zoomed by pinching and moved around once zoomed; a double tap zooms in or back.
 private struct ZoomedPhoto: View {
     let url: URL?
+    let round: Bool
     @State private var scale: CGFloat = 1
     @State private var pinched: CGFloat = 1
     @State private var offset: CGSize = .zero
     @State private var dragged: CGSize = .zero
 
     var body: some View {
-        AsyncImage(url: url) { $0.resizable().scaledToFit() } placeholder: { ProgressView() }
+        AsyncImage(url: url) { $0.resizable().scaledToFit().clipShape(round ? AnyShape(.circle) : AnyShape(.rect)) } placeholder: { ProgressView() }
             .scaleEffect(scale * pinched)
             .offset(x: offset.width + dragged.width, y: offset.height + dragged.height)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
