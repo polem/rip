@@ -110,6 +110,7 @@ pub struct Photo {
     pub barcodes: Vec<String>,
     pub kind: PhotoKind,
     pub file: Option<String>,
+    pub crop: Option<String>,
 }
 
 #[uniffi::remote(Enum)]
@@ -270,6 +271,13 @@ pub struct Playhead {
     pub frame: u64,
     pub playing: bool,
     pub processed: bool,
+}
+
+/// A point of a photo, relative to its size from its top left corner.
+#[derive(uniffi::Record)]
+pub struct Corner {
+    pub x: f32,
+    pub y: f32,
 }
 
 /// A track of a side, both counted from 0.
@@ -474,6 +482,10 @@ impl Ripper {
 
     pub fn photo_cover(&self, album: String, photo: u32, jpeg: Vec<u8>) -> Result<Album> {
         Ok(self.ripper.photo_cover(&album, photo as usize, &jpeg)?)
+    }
+
+    pub fn photo_crop(&self, album: String, photo: u32, jpeg: Vec<u8>) -> Result<Album> {
+        Ok(self.ripper.photo_crop(&album, photo as usize, &jpeg)?)
     }
 
     pub fn next_side_listed(&self, album: String) -> Result<bool> {
@@ -839,6 +851,23 @@ pub fn photo_suggestions(photos: Vec<Photo>, field: Field) -> Vec<String> {
 #[uniffi::export]
 pub fn guess_photo_kind(photo: Photo, square: bool, round: bool) -> PhotoKind {
     rip_core::photo::guess_kind(&photo, square, round)
+}
+
+/// The corners of the square around the record's label in the `width` × `height` RGBA photo, top left first and
+/// clockwise, to straighten it round; none when no label is surely found.
+#[uniffi::export]
+pub fn label_corners(rgba: Vec<u8>, width: u32, height: u32) -> Option<Vec<Corner>> {
+    rip_core::outline::label_corners(&rgba, width as usize, height as usize).map(corners)
+}
+
+/// The corners of the sleeve filling most of the `width` × `height` RGBA photo, as `label_corners`'.
+#[uniffi::export]
+pub fn sleeve_corners(rgba: Vec<u8>, width: u32, height: u32) -> Option<Vec<Corner>> {
+    rip_core::outline::sleeve_corners(&rgba, width as usize, height as usize).map(corners)
+}
+
+fn corners(found: [[f32; 2]; 4]) -> Vec<Corner> {
+    found.into_iter().map(|[x, y]| Corner { x, y }).collect()
 }
 
 /// Whether the side's speed is off enough to tell the user.

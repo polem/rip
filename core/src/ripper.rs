@@ -23,7 +23,7 @@ use crate::levels::{
 };
 use crate::locked_groove::LockedGroove;
 use crate::loudness::{self, Loudness};
-use crate::photo::{self, Line, Photo, PhotoKind, Reading};
+use crate::photo::{self, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
     Capture, Catalog, Collection, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store,
@@ -454,15 +454,9 @@ impl Ripper {
         Ok(album)
     }
 
-    /// Keeps `jpeg`, label photo `index` cropped to its label, with `lines`, the text read off it, instead of the
-    /// photo's: the album is filled anew from its photos.
-    pub fn photo_crop(
-        &self,
-        album: &str,
-        index: usize,
-        jpeg: &[u8],
-        lines: Vec<Line>,
-    ) -> Result<Album> {
+    /// Keeps `jpeg`, label photo `index` cropped to its label, to show instead of the photo. Its text is still read
+    /// off the photo, which reads as much.
+    pub fn photo_crop(&self, album: &str, index: usize, jpeg: &[u8]) -> Result<Album> {
         let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
         let photo = album.photos.get_mut(index).context("no such photo")?;
@@ -474,9 +468,8 @@ impl Ripper {
         let crop = format!("{}-label.jpg", file.trim_end_matches(".jpg"));
         self.store.save_image(&album.id, &crop, jpeg)?;
         photo.crop = Some(crop);
-        photo.lines = lines;
-        let reading = photo::read(&album.photos);
-        self.read_into(album, reading)
+        self.store.save(&album)?;
+        Ok(album)
     }
 
     /// Drops photo `index` with its JPEG, and fills the album anew from the photos left. A front's cover goes with it,

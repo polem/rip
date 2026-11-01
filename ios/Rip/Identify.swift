@@ -98,8 +98,10 @@ struct SleevePhotos: View {
     }
 
     private func save(_ photo: PendingPhoto) {
-        keep(photo, in: id, library: library)
-        readSleeve()
+        Task {
+            await keep(photo, in: id, library: library)
+            readSleeve()
+        }
     }
 
     private func readSleeve() {
@@ -110,12 +112,11 @@ struct SleevePhotos: View {
     }
 }
 
-/// Keeps a confirmed photo in album `id`, a sleeve's front as its cover.
-@MainActor private func keep(_ pending: PendingPhoto, in id: String, library: Library) {
+/// Keeps a confirmed photo in album `id`, cropped as what it shows.
+@MainActor private func keep(_ pending: PendingPhoto, in id: String, library: Library) async {
     library.change { try $0.addPhoto(album: id, photo: pending.photo, jpeg: pending.jpeg) }
-    guard pending.photo.kind == .front, let added = library.album(id)?.photos.count,
-          let cover = try? sleeveCover(CIImage(data: pending.jpeg)) else { return }
-    library.change { try $0.photoCover(album: id, photo: UInt32(added - 1), jpeg: cover) }
+    guard let added = library.album(id)?.photos.count else { return }
+    await crop(UInt32(added - 1), of: pending.photo.kind, in: id, library: library) { [jpeg = pending.jpeg] in CIImage(data: jpeg) }
 }
 
 /// A photo taken or picked, its text read and what it shows guessed, waiting for the user to confirm it.
@@ -272,8 +273,8 @@ struct LabelPhoto: View {
 
     private func save(_ photo: PendingPhoto) {
         saving = true
-        keep(photo, in: id, library: library)
         Task {
+            await keep(photo, in: id, library: library)
             await library.readSleeve(id)
             saving = false
             reading = false
@@ -299,7 +300,7 @@ private func recognise(_ photo: Data, kind: PhotoKind? = nil) throws -> PendingP
     let barcodes = VNDetectBarcodesRequest()
     barcodes.symbologies = [.ean13, .upce]
     try VNImageRequestHandler(cgImage: image).perform([barcodes])
-    var recognised = Photo(lines: try lines(correcting: true), barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil)
+    var recognised = Photo(lines: try lines(correcting: true), barcodes: (barcodes.results ?? []).compactMap(\.payloadStringValue), kind: .other, file: nil, crop: nil)
     if let kind {
         recognised.kind = kind
         return PendingPhoto(photo: recognised, jpeg: kept)

@@ -326,12 +326,11 @@ fun LabelPhoto(library: Library, album: Album, side: String, reading: (Boolean) 
 /** A photo taken or picked, its text read and what it shows guessed, waiting for the user to confirm it. */
 class Recognised(val photo: Photo, val jpeg: ByteArray)
 
-/** Keeps a confirmed photo in album [id], read with the others, a sleeve's front as its cover. */
+/** Keeps a confirmed photo in album [id], read with the others, cropped as what it shows. */
 private suspend fun keep(library: Library, id: String, photo: Recognised) {
     library.changeInBackground { it.addPhoto(id, photo.photo, photo.jpeg) }
-    if (photo.photo.kind != PhotoKind.Front) return
     val added = library.album(id)?.photos?.size ?: return
-    library.changeInBackground { it.photoCover(id, (added - 1).toUInt(), sleeveCover(BitmapFactory.decodeByteArray(photo.jpeg, 0, photo.jpeg.size))) }
+    crop(library, id, (added - 1).toUInt(), photo.photo.kind) { BitmapFactory.decodeByteArray(photo.jpeg, 0, photo.jpeg.size) }
 }
 
 /** The photo with what it likely shows chosen, for the user to change: a front or back sleeve, or which side's label. */
@@ -379,7 +378,7 @@ private fun recognise(context: Context, photo: Uri, known: PhotoKind? = null): R
     // Boxes are upright, as the image is once rotated.
     val height = if (image.rotationDegrees % 180 == 0) image.height else image.width
     val lines = text.textBlocks.flatMap { it.lines }.map { Line(it.text, (it.boundingBox?.height() ?: 0).toFloat() / height) }
-    val read = Photo(lines, barcodes.mapNotNull { it.rawValue }, PhotoKind.Other, null)
+    val read = Photo(lines, barcodes.mapNotNull { it.rawValue }, PhotoKind.Other, null, null)
     val kind = known ?: guessPhotoKind(read, square = false, round = false)
     return Recognised(read.copy(kind = kind), upright(context, photo, 2048).jpeg())
 }
