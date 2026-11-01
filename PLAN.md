@@ -76,7 +76,8 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   recording. Before an album's first side, a dismissible turntable checklist: record, stylus, tracking force and
   anti-skate, speed, input level.
 - **Sound**: declick, rumble high-pass (~20 Hz), DC removal, one normalising gain per album (its loudest
-  processed peak to −1 dBFS, measured over every track, both channels linked), then a "colour"
+  peak to −1 dBFS, measured over every track through the chain but its repairs, both channels linked: a tenth of
+  the chain's cost, the same peak unless a click louder than the music outlasts them, which leaves the album quieter), then a "colour"
   preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
   export; the raw take is kept.
 - **Player** in the app: before/after comparison, playback around each cut.
@@ -96,8 +97,8 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   when known; warning above 0.5 % and for 33/45 (×1.35), per side with a confidence. Not genre-specific.
 - **Export**: FLAC or ALAC, 24-bit at the capture rate, through an `Encoder` port (AudioToolbox on Apple
   systems, Rust on Android); tags and cover written by one Rust tagger. ReplayGain 2 track and album gain and peak
-  (BS.1770 loudness, −18 LUFS reference) from the measuring pass, scaled by the gain applied. Each track is
-  processed once, kept as f32 until the album's gain is known, then encoded times it; per-track progress and ETA.
+  (BS.1770 loudness, −18 LUFS reference) from the measuring pass, scaled by the gain applied. Each track is then
+  processed once, a block at a time as it is encoded, never held whole; per-track progress and ETA.
 - **Tags**: artist, album artist, album, title, year, label, catalogue number, barcode, `MEDIA=Vinyl`,
   disc number and total, position (`A1`), MusicBrainz and Discogs ids, BPM, key, colour, embedded cover (Discogs
   image, else the user's photo).

@@ -4,8 +4,7 @@ use rip_core::{Export, Format, Sound};
 use store_files::Files;
 
 fn exported(files: &Files, export: &Export) {
-    let processed = files.process("1", export, &mut |_| {}).unwrap();
-    processed.export(export, &mut |_| {}).unwrap();
+    files.export("1", export, &mut |_| {}).unwrap();
 }
 
 #[test]

@@ -209,7 +209,7 @@ pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Gains) -
                     let (store, id) = (store.as_ref(), &id);
                     let stop = AtomicBool::new(false);
                     scope.spawn(move || {
-                        loudness::processed(store, id, file, *rate, range.clone(), sound, &stop)
+                        loudness::measured(store, id, file, *rate, range.clone(), sound, &stop)
                     })
                 })
                 .collect();

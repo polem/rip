@@ -7,22 +7,16 @@ pub const FRAMES_PER_PACKET: u32 = 4096;
 
 const MATRIX: [u32; 9] = [0x1_0000, 0, 0, 0, 0x1_0000, 0, 0, 0, 0x4000_0000];
 
-/// `frames` encoded at `rate` into `packets`, of `sizes`, every one `FRAMES_PER_PACKET` long but the last.
-pub fn m4a(
-    rate: u32,
-    frames: u64,
-    cookie: &[u8],
-    sizes: &[u32],
-    packets: &[u8],
-) -> Result<Vec<u8>> {
+/// The file of `frames` encoded at `rate` into packets of `sizes`, every one `FRAMES_PER_PACKET` long but the last,
+/// up to its `mdat`'s header: the packets follow.
+pub fn m4a(rate: u32, frames: u64, cookie: &[u8], sizes: &[u32]) -> Result<Vec<u8>> {
     let duration = u32::try_from(frames)?;
     let ftyp = atom(b"ftyp", b"M4A \0\0\0\0M4A mp42isom");
     let moov = |offset| moov(rate, duration, cookie, sizes, offset);
     let offset = u32::try_from(ftyp.len() + moov(0).len() + 8)?;
     let mut file = [ftyp, moov(offset)].concat();
-    file.extend(u32::try_from(8 + packets.len())?.to_be_bytes());
+    file.extend(8u32.to_be_bytes());
     file.extend(b"mdat");
-    file.extend(packets);
     Ok(file)
 }
 

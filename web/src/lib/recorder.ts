@@ -20,7 +20,8 @@ export async function inputs() {
  * and Chrome hands at most the channels the system reports, often two whatever the interface has.
  */
 export class Recorder {
-  private chunks: Float32Array[] = []
+  /** Takes the frames recorded, interleaved stereo, a block at a time. */
+  onFrames?: (frames: Float32Array) => void
   private on = false
 
   private constructor(
@@ -32,7 +33,7 @@ export class Recorder {
     private readonly monitor?: GainNode,
   ) {
     node.port.onmessage = ({ data }: MessageEvent<{ frames: Float32Array; peaks: number[] }>) => {
-      if (this.on) this.chunks.push(data.frames)
+      if (this.on) this.onFrames?.(data.frames)
       onBlock(data.peaks)
     }
   }
@@ -83,19 +84,6 @@ export class Recorder {
 
   get rate() {
     return this.context.sampleRate
-  }
-
-  /** The frames recorded, interleaved stereo. */
-  take() {
-    const frames = new Float32Array(this.chunks.reduce((sum, chunk) => sum + chunk.length, 0))
-    let at = 0
-    for (const chunk of this.chunks) {
-      frames.set(chunk, at)
-      at += chunk.length
-    }
-    this.chunks = []
-    this.recording = false
-    return frames
   }
 
   async close() {

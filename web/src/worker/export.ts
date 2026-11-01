@@ -2,8 +2,7 @@ import { Zip } from '@/lib/zip'
 import type { Rip } from '@/wasm/rip_wasm'
 import { type Disk, EXPORT } from './disk'
 
-/** As the ripper's store names them in the export's folder. */
-const PROCESSED = 'processed'
+/** As the ripper's store names it in the export's folder. */
 const TRACKS = 'tracks'
 /** The zip downloaded from the worker's storage, where neither picker is. */
 const DOWNLOAD = 'download.zip'
@@ -29,7 +28,7 @@ export async function exportAlbum(
   progress: (progress: Progress) => void,
 ): Promise<string | undefined> {
   const zip = 'download' in target ? `${EXPORT}/${DOWNLOAD}` : undefined
-  await disk.openExport([PROCESSED, TRACKS, ...(zip ? [DOWNLOAD] : [])])
+  await disk.openExport([TRACKS, ...(zip ? [DOWNLOAD] : [])])
   try {
     let last = 0
     disk.onWrite = () => {
@@ -39,7 +38,6 @@ export async function exportAlbum(
     }
     const tracks = rip.export(id) as [path: string, at: number, size: number][]
     disk.onWrite = undefined
-    await disk.remove(`${EXPORT}/${PROCESSED}`)
     const total = tracks.reduce((sum, [, , size]) => sum + size, 0)
     let bytes = 0
     function* chunks(track: number, at: number, size: number) {

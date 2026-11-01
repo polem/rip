@@ -14,6 +14,8 @@ use symphonia::core::io::{MediaSource, MediaSourceStream};
 use symphonia::default::codecs::FlacDecoder;
 use symphonia::default::formats::FlacReader;
 
+use rip_core::ports::Decoding;
+
 use crate::{BITS, FULL_SCALE};
 
 const BLOCK: usize = 4096;
@@ -142,51 +144,54 @@ pub(crate) fn spec(take: &mut impl Read) -> Result<(u32, u64)> {
     Ok(((packed >> 44) as u32, packed & ((1 << 36) - 1)))
 }
 
-pub(crate) fn read(
+/// `frames` of `take` from frame `start`, decoded `at_once` at a time as they are pulled.
+pub(crate) fn frames(
     mut take: Box<dyn MediaSource>,
     start: u64,
     frames: u64,
     at_once: usize,
-    chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
-) -> Result<u64> {
-    let frames = frames.min(spec(&mut take)?.1.saturating_sub(start));
-    if frames == 0 {
-        return Ok(0);
+) -> Result<Decoding> {
+    let mut left = usize::try_from(frames.min(spec(&mut take)?.1.saturating_sub(start)))?;
+    if left == 0 {
+        return Ok(Box::new(std::iter::empty()));
     }
     take.rewind()?;
     let source = MediaSourceStream::new(take, Default::default());
     let mut reader = FlacReader::try_new(source, &FormatOptions::default())?;
     let track = &reader.tracks()[0];
     let mut decoder = FlacDecoder::try_new(&track.codec_params, &DecoderOptions::default())?;
-    let ts = start;
     let track_id = track.id;
-    let seeked = reader.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts, track_id })?;
-    let mut skip = usize::try_from(start - seeked.actual_ts)?;
-    let mut left = usize::try_from(frames)?;
-    let mut buffer = Vec::with_capacity(at_once);
-    while left > 0 {
-        let packet = reader.next_packet()?;
-        let AudioBufferRef::S32(decoded) = decoder.decode(&packet)? else {
-            bail!("the take is no 24-bit FLAC");
-        };
-        let from = skip.min(decoded.frames());
-        skip -= from;
-        let end = decoded.frames().min(from + left);
-        let sample = |s: i32| (s >> (32 - BITS)) as f32 / FULL_SCALE;
-        for (l, r) in decoded.chan(0)[from..end]
-            .iter()
-            .zip(&decoded.chan(1)[from..end])
-        {
-            buffer.push([sample(*l), sample(*r)]);
-            if buffer.len() == at_once {
-                chunk(&buffer)?;
-                buffer.clear();
-            }
+    let mut ts = start;
+    // Symphonia's seek sometimes lands a few blocks past the frame asked: asked again before it, it lands before.
+    let landed = loop {
+        let landed = reader.seek(SeekMode::Accurate, SeekTo::TimeStamp { ts, track_id })?;
+        if landed.actual_ts <= start {
+            break landed.actual_ts;
         }
-        left -= end - from;
-    }
-    if !buffer.is_empty() {
-        chunk(&buffer)?;
-    }
-    Ok(frames)
+        ts = ts.saturating_sub(landed.actual_ts - start + BLOCK as u64);
+    };
+    let mut skip = usize::try_from(start - landed)?;
+    let mut buffer = Vec::with_capacity(at_once);
+    let mut next = move || -> Result<Option<Vec<[f32; 2]>>> {
+        while buffer.len() < at_once && left > 0 {
+            let packet = reader.next_packet()?;
+            let AudioBufferRef::S32(decoded) = decoder.decode(&packet)? else {
+                bail!("the take is no 24-bit FLAC");
+            };
+            let from = skip.min(decoded.frames());
+            skip -= from;
+            let end = decoded.frames().min(from + left);
+            let sample = |s: i32| (s >> (32 - BITS)) as f32 / FULL_SCALE;
+            buffer.extend(
+                (decoded.chan(0)[from..end].iter())
+                    .zip(&decoded.chan(1)[from..end])
+                    .map(|(l, r)| [sample(*l), sample(*r)]),
+            );
+            left -= end - from;
+        }
+        let rest = buffer.split_off(at_once.min(buffer.len()));
+        let chunk = std::mem::replace(&mut buffer, rest);
+        Ok((!chunk.is_empty()).then_some(chunk))
+    };
+    Ok(Box::new(std::iter::from_fn(move || next().transpose())))
 }

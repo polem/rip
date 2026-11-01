@@ -1,4 +1,4 @@
-//! The `Encoder` port in pure Rust, for systems without native lossless encoders; or a track streamed into a file.
+//! The `Encoder` port in pure Rust, for systems without native lossless encoders: each track streamed into its file.
 
 mod alac;
 mod flac;
@@ -8,21 +8,23 @@ use std::io::{Seek, SeekFrom, Write};
 
 use anyhow::{Result, ensure};
 use rip_core::Format;
-use rip_core::ports::{Encoder, Pcm};
+use rip_core::ports::{Encoder, Output, Pcm, Tag};
 
 pub struct Rust;
 
 impl Encoder for Rust {
-    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>> {
-        match format {
-            Format::Flac => flac::encode(rate, frames),
-            Format::Alac => alac::encode(rate, frames),
-        }
+    fn encode(
+        &self,
+        format: Format,
+        rate: u32,
+        frames: &mut dyn Pcm,
+        count: u64,
+        tag: Tag,
+        mut out: &mut dyn Output,
+    ) -> Result<()> {
+        stream(format, rate, frames, count, tag, &mut out)
     }
 }
-
-/// Makes a file without its audio into its tagged header.
-pub type Tag<'a> = &'a dyn Fn(Vec<u8>) -> Result<Vec<u8>>;
 
 /// Encodes the `count` frames into `out` a block at a time after their header, which `tag` makes and which is
 /// rewritten in place once the audio is known.

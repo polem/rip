@@ -20,9 +20,18 @@ const PlayerContext = createContext<Player | undefined>(undefined)
 
 export const usePlayer = () => useContext(PlayerContext)!
 
-/** Plays a track through its sound, as the export would write it, from the WAV the ripper renders. */
+/** Seconds of sound kept scheduled ahead of the playhead, and asked of the ripper at a time, in its tenths. */
+const AHEAD = 2
+const BLOCKS = 10
+
+/**
+ * Plays a track through its sound, as the export would write it: the ripper renders it a second at a time, a few
+ * seconds ahead of what plays, so that it starts at once and is never held whole.
+ */
 export function PlayerProvider({ children }: { children: ReactNode }) {
-  const audio = useRef<HTMLAudioElement>(null)
+  const context = useRef<AudioContext>(undefined)
+  /** When, in the context's time, the track's first frame played. */
+  const start = useRef(0)
   const [playing, setPlaying] = useState<Playing>()
   const [seconds, setSeconds] = useState(0)
   const [paused, setPaused] = useState(true)
@@ -31,7 +40,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     let frame = 0
     const tick = () => {
-      setSeconds(audio.current?.currentTime ?? 0)
+      setSeconds(Math.max((context.current?.currentTime ?? 0) - start.current, 0))
       frame = requestAnimationFrame(tick)
     }
     frame = requestAnimationFrame(tick)
@@ -40,12 +49,49 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
 
   const play = async (album: Album, side: number, track: number) => {
     setLoading(true)
+    void context.current?.close()
+    const rate = album.sides[side].rate
+    const playback = new AudioContext({ sampleRate: rate })
+    context.current = playback
+    playback.onstatechange = () => setPaused(playback.state !== 'running')
+    start.current = Infinity
     try {
-      const wav = await rip().track_wav(album.id, side, track)
-      URL.revokeObjectURL(audio.current!.src)
-      audio.current!.src = URL.createObjectURL(new Blob([wav as BlobPart], { type: 'audio/wav' }))
+      await rip().play(album.id, side, track)
       setPlaying({ album, side, track })
-      await audio.current!.play()
+      let at = 0
+      while (context.current === playback) {
+        if (at - playback.currentTime > AHEAD) {
+          await new Promise((resolve) => setTimeout(resolve, 200))
+          continue
+        }
+        const bytes = await rip().play_read(BLOCKS)
+        const pcm = new Int16Array(bytes.buffer, bytes.byteOffset, bytes.byteLength / 2)
+        if (context.current !== playback) return
+        if (!pcm.length) break
+        const frames = pcm.length / 2
+        const buffer = playback.createBuffer(2, frames, rate)
+        for (let c = 0; c < 2; c++) {
+          const channel = buffer.getChannelData(c)
+          for (let i = 0; i < frames; i++) channel[i] = pcm[2 * i + c] / 32768
+        }
+        const source = new AudioBufferSourceNode(playback, { buffer })
+        source.connect(playback.destination)
+        // Late, after rendering the first second or falling behind, it starts now.
+        at = Math.max(at, playback.currentTime + 0.05)
+        start.current = Math.min(start.current, at)
+        source.start(at)
+        at += frames / rate
+        setLoading(false)
+      }
+      // Suspended once the last scheduled sound has played, the playhead stays at the track's end.
+      const end = at
+      const ended = setInterval(() => {
+        if (context.current !== playback) clearInterval(ended)
+        else if (playback.currentTime >= end) {
+          clearInterval(ended)
+          void playback.suspend()
+        }
+      }, 200)
     } finally {
       setLoading(false)
     }
@@ -58,14 +104,12 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     paused,
     loading,
     play,
-    toggle: () => (audio.current!.paused ? void audio.current!.play() : audio.current!.pause()),
+    toggle: () => {
+      const playback = context.current
+      if (playback) void (playback.state === 'running' ? playback.suspend() : playback.resume())
+    },
   }
-  return (
-    <PlayerContext.Provider value={value}>
-      {children}
-      <audio ref={audio} onPlay={() => setPaused(false)} onPause={() => setPaused(true)} hidden data-testid="audio" />
-    </PlayerContext.Provider>
-  )
+  return <PlayerContext.Provider value={value}>{children}</PlayerContext.Provider>
 }
 
 /** The toolbar's player: the track playing, its time, and play or pause. */
@@ -96,7 +140,7 @@ export function Toolbar({ className }: { className: string }) {
           <div className="h-1 rounded-full bg-primary" style={{ width: `${Math.min(frame / length, 1) * 100}%` }} />
         </div>
       </div>
-      <span className="text-xs text-muted-foreground">
+      <span className="text-xs text-muted-foreground" data-testid="played">
         {duration(frame, side.rate)} / {duration(length, side.rate)}
       </span>
     </div>

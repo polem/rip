@@ -74,6 +74,18 @@ impl Default for Sound {
     }
 }
 
+impl Sound {
+    /// The chain without its repairs, which cost most of it.
+    pub fn unrepaired(self) -> Self {
+        Self {
+            declick: false,
+            decrackle: false,
+            deess: false,
+            ..self
+        }
+    }
+}
+
 /// The gain bringing a track whose processed peak is `peak` to −1 dBFS: none for a silent track.
 pub fn normalising_gain(peak: f32) -> f32 {
     if peak == 0.0 {

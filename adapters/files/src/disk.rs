@@ -2,21 +2,17 @@
 //! for those recorded before #82), and tracks exported as tagged FLAC or ALAC into the music folder.
 
 use std::fs::{self, File};
-use std::io::{BufReader, BufWriter, ErrorKind, Seek, Write};
+use std::io::{BufReader, BufWriter, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
 use rip_core::levels::Meter;
-use rip_core::ports::{Encoder, Processed, Store, TakeWriter};
-use rip_core::sound::Processor;
+use rip_core::ports::{Decoding, Encoder, Store, TakeWriter};
 use rip_core::{Album, Candidate, Export, Level, Second};
-use tempfile::NamedTempFile;
 
-use crate::{COLLECTION, Gained, flac, levels, quantise, tag, wav};
+use crate::{COLLECTION, Rendered, each, flac, levels, quantise, tag, wav};
 
-/// The prefix of the temporary files holding processed tracks until they are exported.
-const PROCESSED: &str = ".processed-";
 /// Frames handed at a time by `read`.
 const CHUNK_FRAMES: usize = 4096;
 
@@ -38,17 +34,8 @@ impl Files {
         music: impl Into<PathBuf>,
         encoder: Box<dyn Encoder>,
     ) -> Self {
-        let library = library.into();
-        // Left by an export the app was killed in: nothing else would ever remove them.
-        for album in fs::read_dir(&library).into_iter().flatten().flatten() {
-            for file in fs::read_dir(album.path()).into_iter().flatten().flatten() {
-                if file.file_name().to_string_lossy().starts_with(PROCESSED) {
-                    let _ = fs::remove_file(file.path());
-                }
-            }
-        }
         Self {
-            library,
+            library: library.into(),
             music: music.into(),
             encoder,
             measuring: Mutex::new(()),
@@ -127,10 +114,13 @@ impl Store for Files {
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
         let take = self.folder(album)?.join(file);
-        read_take(&take, start, frames, CHUNK_FRAMES, &mut |frames| {
-            chunk(frames);
-            Ok(())
-        })?;
+        each(
+            take_frames(&take, start, frames, CHUNK_FRAMES)?,
+            &mut |frames| {
+                chunk(frames);
+                Ok(())
+            },
+        )?;
         Ok(())
     }
 
@@ -145,49 +135,31 @@ impl Store for Files {
         Ok(())
     }
 
-    fn process<'a>(
-        &'a self,
-        album: &str,
-        export: &Export,
-        measure: &mut dyn FnMut(&[[f32; 2]]),
-    ) -> Result<Box<dyn Processed + 'a>> {
+    fn export(&self, album: &str, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
         let folder = self.folder(album)?;
         let take = folder.join(&export.file);
         let (rate, _) = spec(&take)?;
-        let mut processor = Processor::new(rate, &export.sound);
-        // As the chain leaves them, f32: times the gain later, they are to the bit what the chain with it gives.
-        let mut kept = BufWriter::new(
-            tempfile::Builder::new()
-                .prefix(PROCESSED)
-                .tempfile_in(&folder)?,
-        );
-        let mut out = Vec::new();
-        let mut keep = |out: &mut Vec<[f32; 2]>| -> Result<()> {
-            measure(out);
-            for sample in out.as_flattened() {
-                kept.write_all(&sample.to_le_bytes())?;
-            }
-            out.clear();
-            Ok(())
-        };
         let frames = export.end - export.start;
         // A second at a time: the declickers start their second channel's thread once per push, not per window.
-        let read = read_take(&take, export.start, frames, rate as usize, &mut |frames| {
-            processor.process(frames, &mut out);
-            keep(&mut out)
-        })?;
-        ensure!(read == frames, "the take ends before the track");
-        processor.finish(&mut out);
-        keep(&mut out)?;
-        let mut kept = kept.into_inner()?;
-        kept.rewind()?;
-        Ok(Box::new(Kept {
-            files: self,
-            folder,
-            rate,
-            kept: BufReader::new(kept),
-            frames: usize::try_from(frames)?,
-        }))
+        let read = take_frames(&take, export.start, frames, rate as usize)?;
+        let mut source = Rendered::new(read, rate, export, frames, progress);
+        let cover = match &export.cover {
+            Some(cover) => Some(fs::read(folder.join(cover))?),
+            None => None,
+        };
+        let tagged = |file: Vec<u8>| tag(export.format, file, &export.tags, cover.clone());
+        let folder = self.music.join(&export.folder);
+        fs::create_dir_all(&folder)?;
+        let path = folder.join(&export.name);
+        let mut out = BufWriter::new(File::create(&path)?);
+        let written = (self.encoder)
+            .encode(export.format, rate, &mut source, frames, &tagged, &mut out)
+            .and_then(|()| Ok(out.flush()?));
+        if written.is_err() {
+            // Half a track would pass for an exported one.
+            fs::remove_file(&path)?;
+        }
+        written
     }
 
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()> {
@@ -259,49 +231,13 @@ fn spec(take: &Path) -> Result<(u32, u64)> {
     flac::spec(&mut File::open(take)?).with_context(|| take.display().to_string())
 }
 
-/// Hands `frames` of `take` from frame `start` to `chunk`, `at_once` at a time: how many there were.
-fn read_take(
-    take: &Path,
-    start: u64,
-    frames: u64,
-    at_once: usize,
-    chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
-) -> Result<u64> {
+/// `frames` of `take` from frame `start`, `at_once` at a time as they are pulled.
+fn take_frames(take: &Path, start: u64, frames: u64, at_once: usize) -> Result<Decoding> {
     if is_wav(take) {
-        return wav::read(
-            BufReader::new(File::open(take)?),
-            start,
-            frames,
-            at_once,
-            chunk,
-        );
+        return wav::frames(BufReader::new(File::open(take)?), start, frames, at_once);
     }
-    flac::read(Box::new(File::open(take)?), start, frames, at_once, chunk)
+    flac::frames(Box::new(File::open(take)?), start, frames, at_once)
         .with_context(|| take.display().to_string())
-}
-
-/// A processed track, kept in a temporary file of the album's folder until exported.
-struct Kept<'a> {
-    files: &'a Files,
-    folder: PathBuf,
-    rate: u32,
-    kept: BufReader<NamedTempFile>,
-    frames: usize,
-}
-
-impl Processed for Kept<'_> {
-    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
-        let mut source = Gained::new(self.kept, export.gain, self.frames, progress);
-        let encoded = (self.files.encoder).encode(export.format, self.rate, &mut source)?;
-        let cover = match &export.cover {
-            Some(cover) => Some(fs::read(self.folder.join(cover))?),
-            None => None,
-        };
-        let tagged = tag(export.format, encoded, &export.tags, cover)?;
-        let folder = self.files.music.join(&export.folder);
-        fs::create_dir_all(&folder)?;
-        Ok(fs::write(folder.join(&export.name), tagged)?)
-    }
 }
 
 fn levels_path(take: &Path) -> PathBuf {

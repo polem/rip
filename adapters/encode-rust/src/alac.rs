@@ -1,17 +1,8 @@
 use alac_encoder::{AlacEncoder, FormatDescription, I24};
 use anyhow::{Result, ensure};
-use rip_core::ports::Pcm;
+use rip_core::ports::{Pcm, Tag};
 
-use crate::{Sink, Tag, mp4};
-
-pub fn encode(rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>> {
-    let mut packets = Vec::new();
-    let (total, sizes, cookie) = encode_packets(rate, frames, &mut |packet| {
-        packets.extend_from_slice(packet);
-        Ok(())
-    })?;
-    mp4::m4a(rate, total, &cookie, &sizes, &packets)
-}
+use crate::{Sink, mp4};
 
 /// Writes the header `tag` makes, sized for `count` frames, then each packet as encoded: the header's size, and
 /// the header again once the packets' sizes are known.
@@ -28,7 +19,6 @@ pub fn stream(
         count,
         &AlacEncoder::new(&alac(rate)).magic_cookie(),
         &vec![0; usize::try_from(packets)?],
-        &[],
     )?)?;
     write(&first)?;
     let mut bytes = 0;
@@ -37,7 +27,7 @@ pub fn stream(
         write(packet)
     })?;
     ensure!(total == count, "{total} frames encoded of {count}");
-    let mut last = tag(mp4::m4a(rate, total, &cookie, &sizes, &[])?)?;
+    let mut last = tag(mp4::m4a(rate, total, &cookie, &sizes)?)?;
     // The tagged file still ends with its empty `mdat`'s header, which the packets follow.
     let mdat = last.len() - 8;
     ensure!(&last[mdat + 4..] == b"mdat", "the tags moved the audio");

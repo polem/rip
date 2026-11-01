@@ -1,4 +1,5 @@
 use std::any::Any;
+use std::io::{Seek, Write};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 
@@ -77,14 +78,9 @@ pub trait Store: Send + Sync {
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()>;
     fn remove_take(&self, album: &str, file: &str) -> Result<()>;
-    /// Runs the track of `export` through its chain, before any gain, handing its frames to `measure` as they come:
-    /// they are kept until exported.
-    fn process<'a>(
-        &'a self,
-        album: &str,
-        export: &Export,
-        measure: &mut dyn FnMut(&[[f32; 2]]),
-    ) -> Result<Box<dyn Processed + 'a>>;
+    /// Encodes the track of `export` through its chain times `export.gain` into the music folder, tagged, as it reads
+    /// it from the take: `progress` gets the share encoded so far.
+    fn export(&self, album: &str, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()>;
     /// Keeps a JPEG, a cover or a photo, as `file` in the album's folder.
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()>;
     /// Drops the JPEG `file` from the album's folder.
@@ -96,17 +92,27 @@ pub trait Store: Send + Sync {
     fn save_collection(&self, collection: &[Candidate]) -> Result<()>;
 }
 
-/// A track's processed frames, kept until exported, then dropped.
-pub trait Processed: Send {
-    /// Encodes the frames times `export.gain` into the music folder, tagged: `progress` gets the share encoded so far.
-    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()>;
+/// Encodes tracks into files of a lossless format.
+pub trait Encoder: Send + Sync {
+    /// Writes the file of `format` holding the `count` frames, 24-bit stereo at `rate`, into `out`, tagged by `tag`.
+    fn encode(
+        &self,
+        format: Format,
+        rate: u32,
+        frames: &mut dyn Pcm,
+        count: u64,
+        tag: Tag,
+        out: &mut dyn Output,
+    ) -> Result<()>;
 }
 
-/// Encodes tracks into files of a lossless format, untagged: the store tags them after.
-pub trait Encoder: Send + Sync {
-    /// The file of `format` holding `frames`, 24-bit stereo at `rate`.
-    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>>;
-}
+/// Makes a file of an encoder, or its header without the audio, into the same tagged.
+pub type Tag<'a> = &'a dyn Fn(Vec<u8>) -> Result<Vec<u8>>;
+
+/// Where an encoder writes a file, going back to its header once the audio is known.
+pub trait Output: Write + Seek {}
+
+impl<T: Write + Seek> Output for T {}
 
 /// A track's 24-bit stereo frames, produced as they are asked for.
 pub trait Pcm {

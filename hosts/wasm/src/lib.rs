@@ -1,14 +1,15 @@
 //! The ripper for a browser's Web Worker: its library in memory over the worker's storage, its catalogues through
 //! the web app's server, its sides from audio files or the frames the page recorded.
 
-use std::io::Cursor;
+use std::cell::RefCell;
+use std::io::{BufReader, Read};
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 
 use anyhow::{Result, anyhow, bail, ensure};
 use js_sys::{Array, JSON, Uint8Array};
 use rip_core::ports::{Audio, Capture, Catalog, Glitches, Input, Opened, Store};
-use rip_core::{Album, Candidate, Criteria, Field, Format, Release, Sound, Source};
+use rip_core::{Album, Candidate, Criteria, Field, Format, Release, Sound, Source, TrackWav};
 use rtrb::Producer;
 use serde::Serialize;
 use store_files::{Host, Memory, decode_audio};
@@ -38,6 +39,7 @@ fn from_js(e: JsValue) -> anyhow::Error {
 pub struct Rip {
     ripper: rip_core::Ripper,
     store: Arc<Memory>,
+    playing: RefCell<Option<TrackWav>>,
 }
 
 #[wasm_bindgen]
@@ -53,7 +55,19 @@ impl Rip {
         ];
         let ripper = rip_core::Ripper::new(Arc::new(NoInput), store.clone(), catalogs, None)
             .map_err(fail)?;
-        Ok(Rip { ripper, store })
+        Ok(Rip {
+            ripper,
+            store,
+            playing: RefCell::default(),
+        })
+    }
+
+    /// The files the worker's storage holds elsewhere than at their path since last asked, as `[at, path]`: the
+    /// worker moves them there.
+    pub fn moved(&self) -> Array {
+        (self.store.moved().into_iter())
+            .map(|(at, path)| Array::of2(&at.into(), &path.into()))
+            .collect()
     }
 
     /// The files changed since last asked, as `[path, bytes]`, `bytes` null for those removed: the worker stores
@@ -94,31 +108,41 @@ impl Rip {
         album(self.ripper.set_format(id, format))
     }
 
-    /// Decodes `file`, named with `extension`, into a new side of `album`, split into tracks.
+    /// Decodes the storage's `file`, named with `extension`, into a new side of `album`, split into tracks, its take
+    /// written to the storage's `TAKE`.
     pub fn import_side(
         &self,
         id: &str,
-        file: Vec<u8>,
+        file: &str,
         extension: Option<String>,
     ) -> JsResult<JsValue> {
-        let audio = decode_audio(Box::new(Cursor::new(file)), extension.as_deref());
+        let audio = decode_audio(self.store.host_file(file), extension.as_deref());
         self.take(id, audio)
     }
 
-    /// Makes `frames`, interleaved stereo at `rate`, a new side of `album`, split into tracks.
-    pub fn record_side(&self, id: &str, rate: u32, frames: Vec<f32>) -> JsResult<JsValue> {
-        let length = frames.len() / 2;
-        let mut at = 0;
-        // Chunked as decoded, without copying a side that may be a gigabyte whole again.
+    /// Makes the storage's `file`, frames as interleaved stereo `f32` at `rate`, a new side of `album`, split into
+    /// tracks, its take written to the storage's `TAKE`.
+    pub fn record_side(&self, id: &str, rate: u32, file: &str) -> JsResult<JsValue> {
+        let mut file = BufReader::with_capacity(1 << 20, self.store.host_file(file));
+        let mut bytes = vec![0; 8 * 4096];
         let pcm = std::iter::from_fn(move || {
-            let end = (at + 2 * 4096).min(2 * length);
-            let chunk = frames[at..end].as_chunks::<2>().0.to_vec();
-            at = end;
-            (!chunk.is_empty()).then_some(Ok(chunk))
+            let mut read = 0;
+            while read < bytes.len() {
+                match file.read(&mut bytes[read..]) {
+                    Ok(0) => break,
+                    Ok(n) => read += n,
+                    Err(e) => return Some(Err(e.into())),
+                }
+            }
+            let sample = |b: &[u8]| f32::from_le_bytes(b.try_into().unwrap());
+            let frames: Vec<_> = (bytes[..read].as_chunks::<8>().0.iter())
+                .map(|f| [sample(&f[..4]), sample(&f[4..])])
+                .collect();
+            (!frames.is_empty()).then_some(Ok(frames))
         });
         let audio = Audio {
             rate,
-            frames: Some(length as u64),
+            frames: None,
             lossy: false,
             pcm: Box::new(pcm),
         };
@@ -225,17 +249,29 @@ impl Rip {
         self.ripper.export_progress(id).map(|p| p.tracks)
     }
 
-    /// The track through its sound, as a 16-bit WAV file.
-    pub fn track_wav(&self, id: &str, side: usize, track: usize) -> JsResult<Vec<u8>> {
-        let mut wav = self.ripper.track_wav(id, side, track, 0).map_err(fail)?;
-        let mut bytes = Vec::with_capacity(usize::try_from(wav.length())?);
-        loop {
+    /// Starts playing the track through its sound: `play_read` hands its frames.
+    pub fn play(&self, id: &str, side: usize, track: usize) -> JsResult<()> {
+        // From past the WAV's header: its frames only.
+        let wav = self.ripper.track_wav(id, side, track, 44).map_err(fail)?;
+        *self.playing.borrow_mut() = Some(wav);
+        Ok(())
+    }
+
+    /// The next `blocks` tenths of a second of the track playing, as interleaved stereo `i16`: none once it is over.
+    pub fn play_read(&self, blocks: usize) -> JsResult<Vec<u8>> {
+        let mut playing = self.playing.borrow_mut();
+        let wav = playing
+            .as_mut()
+            .ok_or_else(|| JsError::new("nothing is playing"))?;
+        let mut bytes = Vec::new();
+        for _ in 0..blocks {
             let read = wav.read().map_err(fail)?;
             if read.is_empty() {
-                return Ok(bytes);
+                break;
             }
             bytes.extend(read);
         }
+        Ok(bytes)
     }
 
     /// The catalogues searches go to, by name: `Discogs`, `MusicBrainz`.

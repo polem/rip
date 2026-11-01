@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use rip_core::inputs::stereo;
-use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
+use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
 use rip_core::{
     Album, Export, Level, LevelAdvice, Reading, ReleaseTrack, Ripper, Second, Side, Status,
     StopReason, Track,
@@ -164,12 +164,7 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn process<'a>(
-        &'a self,
-        _: &str,
-        _: &Export,
-        _: &mut dyn FnMut(&[[f32; 2]]),
-    ) -> Result<Box<dyn Processed + 'a>> {
+    fn export(&self, _: &str, _: &Export, _: &mut dyn FnMut(f32)) -> Result<()> {
         unreachable!()
     }
 

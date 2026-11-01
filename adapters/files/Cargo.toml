@@ -7,7 +7,7 @@ description = "The `Store` port on disk, or in memory over a browser's storage: 
 [features]
 default = ["disk"]
 # `Files`, on the file system: a browser has none.
-disk = ["dep:tempfile"]
+disk = []
 
 [dependencies]
 anyhow = "1.0.104"
@@ -19,7 +19,6 @@ mp4ameta = "0.13.0"
 rip-core = { path = "../../core" }
 serde_json = "1.0.154"
 symphonia = { version = "0.5.5", default-features = false, features = ["aac", "aiff", "alac", "flac", "isomp4", "mp3", "pcm", "wav"] }
-tempfile = { version = "3", optional = true }
 
 [dev-dependencies]
 rtrb = "0.4.1"

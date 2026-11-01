@@ -62,11 +62,12 @@ fn export(format: Format, file: &Path) {
         frames: signal(),
         at: 0,
     };
-    let encoded = Rust.encode(format, 96_000, &mut frames).unwrap();
     let tags = [("TITLE".to_string(), "Song".to_string())];
-    let tagged =
-        store_files::tag(format, encoded, &tags, Some(vec![0xFF, 0xD8, 0xFF, 0xE0])).unwrap();
-    std::fs::write(file, tagged).unwrap();
+    let tag =
+        |encoded| store_files::tag(format, encoded, &tags, Some(vec![0xFF, 0xD8, 0xFF, 0xE0]));
+    let count = frames.frames.len() as u64;
+    let mut out = std::fs::File::create(file).unwrap();
+    (Rust.encode(format, 96_000, &mut frames, count, &tag, &mut out)).unwrap();
 }
 
 fn decoded_by_apple(file: &Path) -> Vec<[i32; 2]> {

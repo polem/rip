@@ -134,8 +134,8 @@ pub struct ExportProgress {
     pub seconds_left: Option<f64>,
 }
 
-/// The share of a track's export taken by its processing, the rest by its encoding.
-const PROCESSING: f32 = 0.8;
+/// The share of a track's export taken by measuring it, the rest by processing and encoding it.
+const MEASURING: f32 = 0.1;
 
 /// What a recording screen shows, polled a few times a second.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -1117,9 +1117,9 @@ impl Ripper {
         self.edit(album, side, |_, _, side| side.remove_track(track))
     }
 
-    /// Encodes every track into the music folder, a few in parallel, once all are processed and measured: those
-    /// normalised share the gain bringing the loudest one's peak to −1 dBFS, and each is tagged with its ReplayGain
-    /// and the album's. Albums export at once, but an album exporting is refused another export.
+    /// Encodes every track into the music folder, a few in parallel, each processed once as it is encoded, after all
+    /// are measured as `loudness::measured` does: those normalised share the gain bringing the loudest one's peak to
+    /// −1 dBFS, and each is tagged with its ReplayGain and the album's. Albums export at once, but an album exporting is refused another export.
     /// Once done, the album remembers what it exported.
     pub fn export(&self, album: &str) -> Result<Vec<Exported>> {
         let stored = self.store.album(album)?;
@@ -1168,20 +1168,21 @@ impl Ripper {
         done: &(dyn Fn(usize, f32) + Sync),
     ) -> Result<Vec<Exported>> {
         let rate = |file: &str| album.sides.iter().find(|s| s.file == file).unwrap().rate;
-        let (measured, processed): (Vec<_>, Vec<_>) = in_parallel(&exports, |track, e| {
-            let mut loudness = Loudness::new(rate(&e.file));
-            let mut frames = 0;
-            let processed = self.store.process(&album.id, e, &mut |chunk| {
-                loudness.push(chunk);
-                frames += chunk.len();
-                done(track, PROCESSING * frames as f32 / (e.end - e.start) as f32);
-            })?;
-            // An unbounded peak would normalise the album to silence without a word.
-            ensure!(loudness.peak.is_finite(), "the sound processing diverged");
-            Ok((loudness, Mutex::new(Some(processed))))
-        })?
-        .into_iter()
-        .unzip();
+        let stop = AtomicBool::new(false);
+        let measured = in_parallel(&exports, |track, e| {
+            let range = e.start..e.end;
+            let measured = loudness::measured(
+                self.store.as_ref(),
+                &album.id,
+                &e.file,
+                rate(&e.file),
+                range,
+                &e.sound,
+                &stop,
+            );
+            done(track, MEASURING);
+            measured
+        })?;
         let measures = || exports.iter().zip(&measured);
         let peak = (measures().filter(|(e, _)| e.sound.normalise))
             .fold(0f32, |peak, (_, l)| peak.max(l.peak));
@@ -1219,9 +1220,8 @@ impl Ripper {
             }
         }
         in_parallel(&exports, |track, e| {
-            let processed = processed[track].lock().unwrap().take().unwrap();
-            processed.export(e, &mut |share| {
-                done(track, PROCESSING + (1.0 - PROCESSING) * share);
+            (self.store).export(&album.id, e, &mut |share| {
+                done(track, MEASURING + (1.0 - MEASURING) * share);
             })
         })?;
         Ok(exports

@@ -3,8 +3,7 @@ use std::sync::atomic::AtomicBool;
 use std::sync::{Arc, Mutex, RwLock};
 
 use anyhow::Result;
-use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
-use rip_core::sound::Processor;
+use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
 use rip_core::{Album, Colour, Export, ExportState, Level, Ripper, Second, Side, Sound, Track};
 use rtrb::Producer;
 
@@ -103,24 +102,11 @@ impl Store for Memory {
         unreachable!()
     }
 
-    fn process<'a>(
-        &'a self,
-        album: &str,
-        export: &Export,
-        measure: &mut dyn FnMut(&[[f32; 2]]),
-    ) -> Result<Box<dyn Processed + 'a>> {
-        let mut processor = Processor::new(RATE, &export.sound);
-        let mut out = Vec::new();
-        processor.process(
-            &self.take[export.start as usize..export.end as usize],
-            &mut out,
-        );
-        processor.finish(&mut out);
-        measure(&out);
-        Ok(Box::new(Kept {
-            exported: &self.exported,
-            gate: (album == "1").then_some(&self.gate),
-        }))
+    fn export(&self, album: &str, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
+        let _open = (album == "1").then(|| self.gate.read().unwrap());
+        progress(1.0);
+        self.exported.lock().unwrap().push(export.clone());
+        Ok(())
     }
 
     fn remove_image(&self, _: &str, _: &str) -> Result<()> {
@@ -141,20 +127,6 @@ impl Store for Memory {
 
     fn save_collection(&self, _: &[rip_core::Candidate]) -> Result<()> {
         unreachable!()
-    }
-}
-
-struct Kept<'a> {
-    exported: &'a Mutex<Vec<Export>>,
-    gate: Option<&'a RwLock<()>>,
-}
-
-impl Processed for Kept<'_> {
-    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
-        let _open = self.gate.map(|gate| gate.read().unwrap());
-        progress(1.0);
-        self.exported.lock().unwrap().push(export.clone());
-        Ok(())
     }
 }
 
@@ -229,6 +201,20 @@ fn album_gain_is_the_same_for_every_track_and_puts_the_loudest_track_s_peak_at_m
 }
 
 #[test]
+fn album_gain_is_measured_without_the_repairs_so_a_click_louder_than_the_music_lowers_it() {
+    let mut clicked = sine(0.125);
+    clicked[RATE as usize][0] = 0.9;
+    let declicked = Sound {
+        declick: true,
+        ..chain(true)
+    };
+
+    let exported = export(clicked, sine(0.25), declicked);
+
+    assert!((0.9 * exported[0].gain - 10f32.powf(-1.0 / 20.0)).abs() < 1e-4);
+}
+
+#[test]
 fn quiet_tracks_keep_their_relative_level() {
     let exported = export(sine(0.125), sine(0.5), chain(true));
 
@@ -266,10 +252,10 @@ fn another_album_exports_while_one_is_exporting_but_the_same_album_is_refused() 
     let closed = store.gate.write().unwrap();
     std::thread::scope(|scope| {
         let first = scope.spawn(|| ripper.export("1"));
-        // Processed, its tracks wait at the gate to be encoded.
+        // Measured, its tracks wait at the gate to be processed and encoded.
         while ripper
             .export_progress("1")
-            .is_none_or(|p| p.tracks != [0.8, 0.8])
+            .is_none_or(|p| p.tracks != [0.1, 0.1])
         {
             std::thread::yield_now();
         }
@@ -278,7 +264,7 @@ fn another_album_exports_while_one_is_exporting_but_the_same_album_is_refused() 
         let refused = ripper.export("1").unwrap_err();
 
         assert_eq!(ripper.export_progress("2").unwrap().tracks, [1.0, 1.0]);
-        assert_eq!(ripper.export_progress("1").unwrap().tracks, [0.8, 0.8]);
+        assert_eq!(ripper.export_progress("1").unwrap().tracks, [0.1, 0.1]);
         assert_eq!(refused.to_string(), "the record is already being exported");
         drop(closed);
         first.join().unwrap().unwrap();

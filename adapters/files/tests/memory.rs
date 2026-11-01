@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rip_core::ports::Store;
 use rip_core::{Album, Export, Format, Level, Sound};
-use store_files::{Files, Host, Memory, TRACKS};
+use store_files::{Files, Host, Memory, TAKE, TRACKS};
 
 /// A browser's storage, in memory.
 #[derive(Clone, Default)]
@@ -93,8 +93,7 @@ fn tracks_streamed_one_after_another_through_the_hosts_file_are_those_exported_o
         (&files, &flac),
         (&files, &alac),
     ] {
-        let processed = store.process("1", export, &mut |_| {}).unwrap();
-        processed.export(export, &mut |_| {}).unwrap();
+        store.export("1", export, &mut |_| {}).unwrap();
     }
 
     let tracks = host.0.lock().unwrap()[TRACKS].clone();
@@ -111,8 +110,9 @@ fn tracks_streamed_one_after_another_through_the_hosts_file_are_those_exported_o
 }
 
 #[test]
-fn a_take_reads_back_once_finished_and_is_handed_to_the_host_with_its_levels() {
-    let memory = Memory::new([], Stored::default());
+fn a_take_is_written_to_the_host_s_take_file_reads_back_once_finished_and_is_moved_to_its_place() {
+    let host = Stored::default();
+    let memory = Memory::new([], host.clone());
     let frames: Vec<[f32; 2]> = (0..10_000)
         .map(|i| [(i % 100) as f32 / 1000.0, -0.25])
         .collect();
@@ -140,12 +140,11 @@ fn a_take_reads_back_once_finished_and_is_handed_to_the_host_with_its_levels() {
         .into_iter()
         .map(|(path, bytes)| (path, bytes.is_some()))
         .collect();
+    assert_eq!(changed, [("1/side-a.levels2".to_string(), true)]);
+    assert!(host.0.lock().unwrap()[TAKE].starts_with(b"fLaC"));
     assert_eq!(
-        changed,
-        [
-            ("1/side-a.flac".to_string(), true),
-            ("1/side-a.levels2".to_string(), true)
-        ]
+        memory.moved(),
+        [(TAKE.to_string(), "1/side-a.flac".to_string())]
     );
 }
 
@@ -234,7 +233,8 @@ fn a_library_written_in_a_browser_is_the_one_the_native_apps_write_and_read() {
         rms: 0.1,
         peak: 0.2,
     };
-    let memory = Memory::new([], Stored::default());
+    let host = Stored::default();
+    let memory = Memory::new([], host.clone());
     let native = tempfile::tempdir().unwrap();
     let files = Files::new(native.path(), native.path().join("Music"));
     for store in [&memory as &dyn Store, &files] {
@@ -249,7 +249,9 @@ fn a_library_written_in_a_browser_is_the_one_the_native_apps_write_and_read() {
     }
 
     let browser = tempfile::tempdir().unwrap();
-    for (path, bytes) in memory.changed() {
+    let moved = (memory.moved().into_iter())
+        .map(|(at, path)| (path, Some(host.0.lock().unwrap()[&at].clone().into())));
+    for (path, bytes) in memory.changed().into_iter().chain(moved) {
         let path = browser.path().join(path);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
         std::fs::write(path, bytes.unwrap()).unwrap();

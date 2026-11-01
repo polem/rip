@@ -32,12 +32,12 @@ function Recording() {
 
   const stop = async () => {
     if (!recorder?.recording) return
-    const frames = recorder.take()
+    recorder.recording = false
     setRecording(false)
     setSaving(true)
     try {
       const id = album === 'new' ? (await newAlbum()).id : album
-      await rip().record_side(id, recorder.rate, frames)
+      await rip().record_end(id, recorder.rate)
       await navigate({ to: '/records/$id', params: { id } })
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e))
@@ -77,6 +77,8 @@ function Recording() {
   const start = () => {
     heard.current = { music: false, silent: 0 }
     setSeconds(0)
+    void rip().record_start()
+    recorder!.onFrames = (frames) => void rip().record_frames(frames)
     recorder!.recording = true
     setRecording(true)
   }

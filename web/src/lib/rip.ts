@@ -12,6 +12,13 @@ type Ripper = Rip & {
   export_to(id: string, target: Target): string | undefined
   /** Opens the library again, as its files now are, in the folder now chosen: the index rebuilt whole if asked. */
   reopen(rebuild?: boolean): void
+  /** Makes the picked `file` a new side of the album, read as it decodes. */
+  import_file(id: string, file: File): Album
+  /** Starts a side recorded in the page: `record_frames` hands its frames as they come, interleaved stereo. */
+  record_start(): void
+  record_frames(frames: Float32Array): void
+  /** Makes the frames recorded at `rate` a new side of the album. */
+  record_end(id: string, rate: number): Album
 }
 
 let worker: Worker | undefined

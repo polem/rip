@@ -2,7 +2,7 @@ import { all, get, put, remove } from '@/lib/db'
 import { libraryFiles, libraryRoot, parent } from '@/lib/folder'
 import type { Album } from '@/lib/rip'
 
-/** Where an export keeps its files, in OPFS: swept on opening, should a worker have been stopped mid-export. */
+/** Where the worker keeps the files the ripper writes, in OPFS: swept on opening, should a worker have been stopped. */
 export const EXPORT = '.export'
 /** As the core names the Discogs collection's cache: kept in IndexedDB, never in a folder the native apps share. */
 const COLLECTION = 'collection.json'
@@ -19,8 +19,8 @@ export interface Indexed {
 /**
  * The library in its folder. The ripper's store reads synchronously, which a picked folder's files never do and
  * OPFS's do only through sync access handles: each file is read through a snapshot taken when opened, sliced by
- * `FileReaderSync` as asked, never whole, and written after each call. An export's files, written as the ripper
- * encodes, are OPFS sync access handles.
+ * `FileReaderSync` as asked, never whole, and written after each call. The files the ripper writes as it goes, an
+ * export's or a take's, are OPFS sync access handles: a take is moved into the library once written.
  */
 export class Disk {
   /** Called after each write: the ripper's bytes are a view of its memory, which calling into it may move. */
@@ -96,12 +96,43 @@ export class Disk {
   /** Opens `names` empty in the export's folder, closing and removing whatever an export left there. */
   async openExport(names: string[]) {
     await this.closeExport()
+    await this.openScratch(names)
+  }
+
+  /** Opens `names` empty in the export's folder, beside what else it holds. */
+  async openScratch(names: string[]) {
     const folder = await this.scratch.getDirectoryHandle(EXPORT, { create: true })
-    for (const name of names)
-      this.handles.set(
-        `${EXPORT}/${name}`,
-        await (await folder.getFileHandle(name, { create: true })).createSyncAccessHandle(),
-      )
+    for (const name of names) {
+      const path = `${EXPORT}/${name}`
+      if (this.handles.has(path)) this.release(path)
+      const handle = await (await folder.getFileHandle(name, { create: true })).createSyncAccessHandle()
+      handle.truncate(0)
+      this.handles.set(path, handle)
+    }
+  }
+
+  /** Reads `file` as the file at `path` until `forget`: a file the user picked, never copied whole. */
+  lend(path: string, file: Blob) {
+    this.files.set(path, file)
+  }
+
+  forget(path: string) {
+    this.files.delete(path)
+    this.block = undefined
+  }
+
+  /** Moves each file the ripper wrote at `at` in the export's folder to its `path` in the library. */
+  async move(moved: [at: string, path: string][]) {
+    for (const [at, path] of moved) {
+      this.release(at)
+      const scratch = await this.scratch.getDirectoryHandle(EXPORT)
+      const name = at.slice(EXPORT.length + 1)
+      const [folder, file] = await parent(this.root, path, true)
+      const handle = await folder.getFileHandle(file, { create: true })
+      await write(handle, await (await scratch.getFileHandle(name)).getFile())
+      this.files.set(path, await handle.getFile())
+      await scratch.removeEntry(name)
+    }
   }
 
   /** Closes the export's files and removes its folder. */
@@ -167,17 +198,20 @@ export class Disk {
   }
 }
 
-/** Writes the file whole, atomically where the browser can. */
-async function write(handle: FileSystemFileHandle, bytes: Uint8Array) {
+/** Writes the file whole, atomically where the browser can: a blob is copied a block at a time. */
+async function write(handle: FileSystemFileHandle, bytes: Uint8Array | Blob) {
   if (handle.createWritable) {
     const file = await handle.createWritable()
-    await file.write(bytes as BufferSource)
+    await file.write(bytes as BufferSource | Blob)
     return file.close()
   }
   // Safari writes OPFS files only through sync access handles before version 26.
   const file = await handle.createSyncAccessHandle()
   file.truncate(0)
-  file.write(bytes, { at: 0 })
+  if (bytes instanceof Uint8Array) file.write(bytes, { at: 0 })
+  else
+    for (let at = 0; at < bytes.size; at += BLOCK)
+      file.write(new Uint8Array(new FileReaderSync().readAsArrayBuffer(bytes.slice(at, at + BLOCK))), { at })
   file.close()
 }
 

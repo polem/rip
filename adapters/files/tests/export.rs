@@ -2,7 +2,7 @@ use std::sync::{Arc, Mutex};
 
 use anyhow::Result;
 use encode_rust::Rust;
-use rip_core::ports::{Encoder, Pcm, Store};
+use rip_core::ports::{Encoder, Output, Pcm, Store, Tag};
 use rip_core::sound::Processor;
 use rip_core::{Export, Format, Sound};
 use store_files::Files;
@@ -23,12 +23,21 @@ impl Pcm for Literal {
 }
 
 impl Encoder for Keeping {
-    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> Result<Vec<u8>> {
+    fn encode(
+        &self,
+        format: Format,
+        rate: u32,
+        frames: &mut dyn Pcm,
+        count: u64,
+        tag: Tag,
+        out: &mut dyn Output,
+    ) -> Result<()> {
         let mut kept = self.0.lock().unwrap();
         loop {
             let chunk = frames.next(4096)?;
             if chunk.is_empty() {
-                return Rust.encode(format, rate, &mut Literal(kept.clone(), 0));
+                let mut literal = Literal(kept.clone(), 0);
+                return Rust.encode(format, rate, &mut literal, count, tag, out);
             }
             kept.extend_from_slice(chunk);
         }
@@ -36,7 +45,7 @@ impl Encoder for Keeping {
 }
 
 #[test]
-fn a_track_encoded_from_its_kept_processing_is_the_same_as_one_processed_again_with_its_gain() {
+fn a_track_is_exported_as_its_take_through_its_chain_with_its_gain() {
     let library = tempfile::tempdir().unwrap();
     let music = tempfile::tempdir().unwrap();
     let encoded = Arc::new(Mutex::new(Vec::new()));
@@ -71,8 +80,7 @@ fn a_track_encoded_from_its_kept_processing_is_the_same_as_one_processed_again_w
         format: Format::Flac,
     };
 
-    let processed = files.process("1", &export, &mut |_| {}).unwrap();
-    processed.export(&export, &mut |_| {}).unwrap();
+    files.export("1", &export, &mut |_| {}).unwrap();
 
     let mut processor = Processor::new(RATE, &export.sound).with_gain(export.gain);
     let mut again = Vec::new();
@@ -87,17 +95,4 @@ fn a_track_encoded_from_its_kept_processing_is_the_same_as_one_processed_again_w
         .collect();
     assert_eq!(quantised.len() as u64, frames);
     assert!(*encoded.lock().unwrap() == quantised);
-}
-
-#[test]
-fn a_processed_track_left_by_a_killed_export_is_removed_when_the_library_is_opened_again() {
-    let library = tempfile::tempdir().unwrap();
-    std::fs::create_dir(library.path().join("1")).unwrap();
-    std::fs::write(library.path().join("1/.processed-abc"), [0; 8]).unwrap();
-    std::fs::write(library.path().join("1/album.json"), "{}").unwrap();
-
-    Files::new(library.path(), library.path().join("music"));
-
-    assert!(!library.path().join("1/.processed-abc").exists());
-    assert!(library.path().join("1/album.json").exists());
 }

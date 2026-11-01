@@ -15,7 +15,7 @@ use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use hound::{SampleFormat, WavSpec, WavWriter};
-use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Pcm, SubmissionStatus};
+use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Output, Pcm, SubmissionStatus, Tag};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
     Album, Analysis, BeatGrid, Candidate, Colour, ExportProgress, ExportState, Exported, Field,
@@ -384,7 +384,15 @@ pub trait NativeEncoder: Send + Sync {
 struct Native(Arc<dyn NativeEncoder>);
 
 impl Encoder for Native {
-    fn encode(&self, format: Format, rate: u32, frames: &mut dyn Pcm) -> anyhow::Result<Vec<u8>> {
+    fn encode(
+        &self,
+        format: Format,
+        rate: u32,
+        frames: &mut dyn Pcm,
+        _: u64,
+        tag: Tag,
+        out: &mut dyn Output,
+    ) -> anyhow::Result<()> {
         let wav = tempfile::Builder::new().suffix(".wav").tempfile()?;
         let spec = WavSpec {
             channels: 2,
@@ -403,7 +411,8 @@ impl Encoder for Native {
             }
         }
         writer.finalize()?;
-        Ok(self.0.encode(format, wav.path().display().to_string())?)
+        let encoded = self.0.encode(format, wav.path().display().to_string())?;
+        Ok(out.write_all(&tag(encoded)?)?)
     }
 }
 

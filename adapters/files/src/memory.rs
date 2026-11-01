@@ -1,19 +1,19 @@
 //! `Store` in memory, for a browser: the library's files by their path in it, laid out as `Files` lays them on disk,
 //! read from the host's storage when first asked and handed back to it once changed. Takes are read from the host
-//! as they are decoded, and exports stream through files of the host's, so that neither has to fit in memory.
+//! as they are decoded and written straight to a file of the host's, and exports stream through another, so that
+//! none has to fit in memory.
 
 use std::collections::{BTreeSet, HashMap};
 use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result, ensure};
-use rip_core::ports::{Processed, Store, TakeWriter};
-use rip_core::sound::Processor;
+use anyhow::{Context, Result};
+use rip_core::ports::{Decoding, Store, TakeWriter};
 use rip_core::{Album, Candidate, Export, Level, Second};
 use symphonia::core::io::MediaSource;
 
-use crate::{CHUNK_FRAMES, COLLECTION, Gained, flac, levels, quantise, tag, wav};
+use crate::{CHUNK_FRAMES, COLLECTION, Rendered, each, flac, levels, quantise, tag, wav};
 
 /// The host's storage, by path: the library's files, and the export's.
 pub trait Host: Send + Sync {
@@ -23,8 +23,8 @@ pub trait Host: Send + Sync {
     fn write(&self, path: &str, at: u64, bytes: &[u8]) -> Result<()>;
 }
 
-/// The host's file the export keeps each processed track in, f32, one after another.
-pub const PROCESSED: &str = ".export/processed";
+/// The host's file a take is written into, for the host to move to its place in the library: `moved` tells where.
+pub const TAKE: &str = ".export/take";
 /// The host's file the export encodes each track into, one after another: `exported` tells where.
 pub const TRACKS: &str = ".export/tracks";
 
@@ -41,6 +41,8 @@ struct Library {
     files: HashMap<String, Option<Arc<[u8]>>>,
     changed: BTreeSet<String>,
     exported: Vec<(String, u64, u64)>,
+    /// Files written to the host's storage elsewhere than at their path, by that path: where they are until moved.
+    elsewhere: HashMap<String, String>,
 }
 
 impl Library {
@@ -50,6 +52,7 @@ impl Library {
     }
 
     fn remove(&mut self, path: &str) {
+        self.elsewhere.remove(path);
         if self.files.remove(path).is_some() {
             self.changed.insert(path.to_string());
         }
@@ -87,6 +90,20 @@ impl Memory {
         std::mem::take(&mut self.library.lock().unwrap().exported)
     }
 
+    /// The files written elsewhere since last asked, as `(at, path)`: the host moves each to its path, where it is
+    /// read from then on.
+    pub fn moved(&self) -> Vec<(String, String)> {
+        let mut library = self.library.lock().unwrap();
+        (library.elsewhere.drain())
+            .map(|(path, at)| (at, path))
+            .collect()
+    }
+
+    /// The host's file at `path`, read as it is asked for.
+    pub fn host_file(&self, path: &str) -> Box<dyn MediaSource> {
+        Box::new(HostFile::new(&self.host, path, 0))
+    }
+
     /// The file at `path` in the library.
     pub fn file(&self, path: &str) -> Result<Arc<[u8]>> {
         let mut library = self.library.lock().unwrap();
@@ -111,6 +128,7 @@ impl Memory {
     /// The file at `path` in the library, read as it is asked for unless still in memory.
     fn open(&self, path: &str) -> Result<Box<dyn MediaSource>> {
         let library = self.library.lock().unwrap();
+        let at = library.elsewhere.get(path).map_or(path, String::as_str);
         Ok(
             match library
                 .files
@@ -118,7 +136,7 @@ impl Memory {
                 .with_context(|| format!("no {path}"))?
             {
                 Some(bytes) => Box::new(Cursor::new(Arc::clone(bytes))),
-                None => Box::new(HostFile::new(&self.host, path, 0)),
+                None => Box::new(HostFile::new(&self.host, at, 0)),
             },
         )
     }
@@ -132,20 +150,20 @@ impl Memory {
         flac::spec(&mut take)
     }
 
-    fn read_take(
+    /// `frames` of the take from frame `start`, `at_once` at a time as they are pulled.
+    fn take_frames(
         &self,
         album: &str,
         file: &str,
         start: u64,
         frames: u64,
         at_once: usize,
-        chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
-    ) -> Result<u64> {
+    ) -> Result<Decoding> {
         let take = self.open(&format!("{album}/{file}"))?;
         if wav::is_wav(file) {
-            return wav::read(BufReader::new(take), start, frames, at_once, chunk);
+            return wav::frames(BufReader::new(take), start, frames, at_once);
         }
-        flac::read(take, start, frames, at_once, chunk)
+        flac::frames(take, start, frames, at_once)
     }
 
     fn album_at(&self, path: &str) -> Result<Album> {
@@ -198,7 +216,7 @@ impl Store for Memory {
             library: Arc::clone(&self.library),
             take: format!("{album}/{file}"),
             levels_file: beside(album, file, "levels2"),
-            flac: flac::Writer::create(Cursor::new(Vec::new()), rate)?,
+            flac: flac::Writer::create(HostFile::new(&self.host, TAKE, 0), rate)?,
             levels: Vec::new(),
         }))
     }
@@ -219,7 +237,8 @@ impl Store for Memory {
         frames: u64,
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
-        self.read_take(album, file, start, frames, CHUNK_FRAMES, &mut |frames| {
+        let frames = self.take_frames(album, file, start, frames, CHUNK_FRAMES)?;
+        each(frames, &mut |frames| {
             chunk(frames);
             Ok(())
         })?;
@@ -233,48 +252,30 @@ impl Store for Memory {
         Ok(())
     }
 
-    fn process<'a>(
-        &'a self,
-        album: &str,
-        export: &Export,
-        measure: &mut dyn FnMut(&[[f32; 2]]),
-    ) -> Result<Box<dyn Processed + 'a>> {
+    fn export(&self, album: &str, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
         let (rate, _) = self.spec(album, &export.file)?;
-        let mut processor = Processor::new(rate, &export.sound);
-        let at = self.host.size(PROCESSED)?;
-        let mut kept = BufWriter::with_capacity(BUFFER, HostFile::new(&self.host, PROCESSED, at));
-        let mut out = Vec::new();
-        let mut keep = |out: &mut Vec<[f32; 2]>| -> Result<()> {
-            measure(out);
-            for sample in out.as_flattened() {
-                kept.write_all(&sample.to_le_bytes())?;
-            }
-            out.clear();
-            Ok(())
-        };
         let frames = export.end - export.start;
-        let read = self.read_take(
-            album,
-            &export.file,
-            export.start,
-            frames,
-            rate as usize,
-            &mut |frames| {
-                processor.process(frames, &mut out);
-                keep(&mut out)
-            },
-        )?;
-        ensure!(read == frames, "the take ends before the track");
-        processor.finish(&mut out);
-        keep(&mut out)?;
-        kept.flush()?;
-        Ok(Box::new(Kept {
-            memory: self,
-            album: album.to_string(),
-            rate,
-            at,
-            frames,
-        }))
+        let read = self.take_frames(album, &export.file, export.start, frames, rate as usize)?;
+        let mut source = Rendered::new(read, rate, export, frames, progress);
+        let cover = (export.cover.as_ref())
+            .map(|cover| self.file(&format!("{album}/{cover}")))
+            .transpose()?;
+        let tagged = |file| {
+            tag(
+                export.format,
+                file,
+                &export.tags,
+                cover.as_ref().map(|c| c.to_vec()),
+            )
+        };
+        let at = self.host.size(TRACKS)?;
+        let mut out = BufWriter::with_capacity(BUFFER, HostFile::new(&self.host, TRACKS, at));
+        encode_rust::stream(export.format, rate, &mut source, frames, &tagged, &mut out)?;
+        out.flush()?;
+        let path = format!("{}/{}", export.folder, export.name);
+        let size = self.host.size(TRACKS)? - at;
+        (self.library.lock().unwrap().exported).push((path, at, size));
+        Ok(())
     }
 
     fn save_image(&self, album: &str, file: &str, jpeg: &[u8]) -> Result<()> {
@@ -315,7 +316,7 @@ struct Take {
     library: Arc<Mutex<Library>>,
     take: String,
     levels_file: String,
-    flac: flac::Writer<Cursor<Vec<u8>>>,
+    flac: flac::Writer<HostFile>,
     levels: Vec<u8>,
 }
 
@@ -325,59 +326,17 @@ impl TakeWriter for Take {
         Ok(levels::write(&mut self.levels, levels)?)
     }
 
-    /// The take is readable once finished only: copied at each flush, it would cost as much as itself every second.
+    /// The take is readable once finished only: the host's storage holds it in `TAKE` till then.
     fn flush(&mut self) -> Result<()> {
         Ok(())
     }
 
     fn finish(self: Box<Self>) -> Result<()> {
-        let flac = self.flac.finish()?.into_inner();
+        self.flac.finish()?;
         let mut library = self.library.lock().unwrap();
         library.put(self.levels_file, self.levels);
-        library.put(self.take, flac);
-        Ok(())
-    }
-}
-
-/// A processed track, kept in `PROCESSED` from `at` until exported.
-struct Kept<'a> {
-    memory: &'a Memory,
-    album: String,
-    rate: u32,
-    at: u64,
-    frames: u64,
-}
-
-impl Processed for Kept<'_> {
-    fn export(self: Box<Self>, export: &Export, progress: &mut dyn FnMut(f32)) -> Result<()> {
-        let host = &self.memory.host;
-        let kept = BufReader::with_capacity(BUFFER, HostFile::new(host, PROCESSED, self.at));
-        let mut source = Gained::new(kept, export.gain, usize::try_from(self.frames)?, progress);
-        let cover = (export.cover.as_ref())
-            .map(|cover| self.memory.file(&format!("{}/{cover}", self.album)))
-            .transpose()?;
-        let tagged = |file| {
-            tag(
-                export.format,
-                file,
-                &export.tags,
-                cover.as_ref().map(|c| c.to_vec()),
-            )
-        };
-        let at = host.size(TRACKS)?;
-        let mut out = BufWriter::with_capacity(BUFFER, HostFile::new(host, TRACKS, at));
-        encode_rust::stream(
-            export.format,
-            self.rate,
-            &mut source,
-            self.frames,
-            &tagged,
-            &mut out,
-        )?;
-        out.flush()?;
-        let path = format!("{}/{}", export.folder, export.name);
-        let size = host.size(TRACKS)? - at;
-        (self.memory.library.lock().unwrap().exported).push((path, at, size));
+        library.files.insert(self.take.clone(), None);
+        library.elsewhere.insert(self.take, TAKE.to_string());
         Ok(())
     }
 }

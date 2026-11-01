@@ -120,9 +120,10 @@ pub fn integrated(windows: impl Iterator<Item = f64>) -> Option<f64> {
     Some(lufs(mean_above(relative_gate.max(-70.0))?))
 }
 
-/// The sound of `range` of the take `file` through `sound`'s chain, before any normalising gain: nothing more is
-/// read once `stop` is set.
-pub(crate) fn processed(
+/// The sound of `range` of the take `file` through `sound`'s chain before any normalising gain, but for its repairs:
+/// they cost most of the chain and seldom move its loudness or its peak, which only a click louder than the music
+/// leaves higher. Nothing more is read once `stop` is set.
+pub(crate) fn measured(
     store: &dyn Store,
     album: &str,
     file: &str,
@@ -131,7 +132,7 @@ pub(crate) fn processed(
     sound: &Sound,
     stop: &AtomicBool,
 ) -> Result<Loudness> {
-    let mut processor = Processor::new(rate, sound);
+    let mut processor = Processor::new(rate, &sound.unrepaired());
     let mut loudness = Loudness::new(rate);
     let mut out = Vec::new();
     let second = u64::from(rate);

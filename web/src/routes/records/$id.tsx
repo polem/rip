@@ -54,10 +54,7 @@ function Record() {
     }
   }
 
-  const importSide = (picked: File) =>
-    change(`Importing ${picked.name}…`, async () =>
-      rip().import_side(album.id, new Uint8Array(await picked.arrayBuffer()), picked.name.split('.').pop()),
-    )
+  const importSide = (picked: File) => change(`Importing ${picked.name}…`, () => rip().import_file(album.id, picked))
 
   const exportTracks = async (into: 'zip' | 'folder') => {
     const abort = new AbortController()
