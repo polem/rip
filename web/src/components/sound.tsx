@@ -4,7 +4,7 @@ import { Card } from '@/components/bits'
 import { Label } from '@/components/ui/label'
 import { Slider } from '@/components/ui/slider'
 import { Switch } from '@/components/ui/switch'
-import { type Album, type Change, type Colour, rip, type Sound } from '@/lib/rip'
+import type { Colour, Sound } from '@/lib/rip'
 import { cn } from '@/lib/utils'
 
 const COLOURS: [Colour, string][] = [
@@ -29,12 +29,9 @@ const FINE_TUNE: [Toggle, string, [Amount, (sound: Sound) => string, number, num
   ['mono_bass', 'Mono bass', ['mono_bass_hz', (s) => `Below ${s.mono_bass_hz} Hz`, 80, 150, 10]],
 ]
 
-/** The album's sound: the colours as tiles, the rest folded away. */
-export function SoundControls({ album, change }: { album: Album; change: Change }) {
+/** A sound: the colours as tiles, the rest folded away. */
+export function SoundControls({ sound, set }: { sound: Sound; set: (changed: Partial<Sound>) => unknown }) {
   const [open, setOpen] = useState(false)
-  const sound = album.sound
-  const set = (changed: Partial<Sound>) =>
-    change('Saving…', () => rip().set_sound(album.id, undefined, undefined, { ...sound, ...changed }))
 
   return (
     <Card className="flex flex-col gap-5">

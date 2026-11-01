@@ -1,7 +1,8 @@
-import { createRootRoute, HeadContent, Link, Outlet, Scripts } from '@tanstack/react-router'
-import { Disc3, Library, Mic, Music } from 'lucide-react'
-import type { ReactNode } from 'react'
+import { createRootRoute, HeadContent, Link, Outlet, Scripts, useNavigate } from '@tanstack/react-router'
+import { Disc3, Library, Mic, Music, Settings } from 'lucide-react'
+import { type ReactNode, useEffect } from 'react'
 import { PlayerProvider, Toolbar } from '@/components/player'
+import { SETTINGS_KEY, useSettings } from '@/lib/settings'
 import css from '../styles.css?url'
 
 export const Route = createRootRoute({
@@ -17,10 +18,19 @@ export const Route = createRootRoute({
   component: Layout,
 })
 
+const SYSTEM = '(prefers-color-scheme: dark)'
+const THEME = `{
+  const theme = JSON.parse(localStorage.getItem('${SETTINGS_KEY}') ?? '{}').theme
+  document.documentElement.dataset.theme =
+    theme === 'light' || theme === 'dark' ? theme : matchMedia('${SYSTEM}').matches ? 'dark' : 'light'
+}`
+
 function Shell({ children }: { children: ReactNode }) {
   return (
-    <html lang="en">
+    <html lang="en" suppressHydrationWarning>
       <head>
+        {/* Before the stylesheet paints, else a dark page flashes light. */}
+        <script dangerouslySetInnerHTML={{ __html: THEME }} />
         <HeadContent />
       </head>
       <body>
@@ -35,6 +45,26 @@ const item =
   'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm text-foreground/80 hover:bg-accent data-[status=active]:bg-primary/10 data-[status=active]:text-primary data-[status=active]:font-semibold'
 
 function Layout() {
+  const { theme } = useSettings()
+  const navigate = useNavigate()
+  useEffect(() => {
+    const dark = matchMedia(SYSTEM)
+    const apply = () =>
+      (document.documentElement.dataset.theme = theme === 'system' ? (dark.matches ? 'dark' : 'light') : theme)
+    apply()
+    dark.addEventListener('change', apply)
+    return () => dark.removeEventListener('change', apply)
+  }, [theme])
+  useEffect(() => {
+    const open = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === ',') {
+        e.preventDefault()
+        void navigate({ to: '/settings' })
+      }
+    }
+    addEventListener('keydown', open)
+    return () => removeEventListener('keydown', open)
+  }, [navigate])
   return (
     <PlayerProvider>
       <div className="flex h-dvh">
@@ -51,6 +81,9 @@ function Layout() {
           </Link>
           <Link to="/songs" className={item}>
             <Music className="size-4" /> Songs
+          </Link>
+          <Link to="/settings" className={`${item} mt-auto`} title="Settings (⌘,)">
+            <Settings className="size-4" /> Settings
           </Link>
         </nav>
         <main className="min-w-0 flex-1 overflow-y-auto">

@@ -1,7 +1,7 @@
 import { createFileRoute, useNavigate, useRouter } from '@tanstack/react-router'
 import { Download, FileAudio, FolderDown, Loader2, Trash2 } from 'lucide-react'
 import { useRef, useState } from 'react'
-import { Art } from '@/components/bits'
+import { Art, Segmented } from '@/components/bits'
 import { Details } from '@/components/details'
 import { Identify } from '@/components/identify'
 import { SideCard } from '@/components/side'
@@ -9,7 +9,8 @@ import { SoundControls } from '@/components/sound'
 import { Button } from '@/components/ui/button'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { canPickFolder, downloadZip, type Exported, writeToFolder } from '@/lib/export'
-import { type Album, albumName, type Change, coverUrl, type Format, rip } from '@/lib/rip'
+import { type Album, albumName, type Change, coverUrl, rip } from '@/lib/rip'
+import { FORMATS } from '@/lib/settings'
 
 const BUCKETS = 800
 
@@ -83,17 +84,11 @@ function Record() {
                 if (picked) void importSide(picked)
               }}
             />
-            <div className="flex rounded-md bg-secondary p-0.5 text-sm">
-              {(['Flac', 'Alac'] as Format[]).map((format) => (
-                <button
-                  key={format}
-                  className={`rounded px-2 py-1 ${album.format === format ? 'bg-card font-semibold shadow-sm' : 'text-muted-foreground'}`}
-                  onClick={() => change('Saving…', () => rip().set_format(album.id, format))}
-                >
-                  {format.toUpperCase()}
-                </button>
-              ))}
-            </div>
+            <Segmented
+              value={album.format}
+              options={FORMATS}
+              onChange={(format) => change('Saving…', () => rip().set_format(album.id, format))}
+            />
             <Button
               onClick={() => exportTracks((files) => downloadZip(files, albumName(album)))}
               disabled={!!busy || !album.sides.length}
@@ -149,7 +144,12 @@ function Record() {
           <Identify album={album} change={change} />
         </TabsContent>
         <TabsContent value="sound" className="mt-4">
-          <SoundControls album={album} change={change} />
+          <SoundControls
+            sound={album.sound}
+            set={(changed) =>
+              change('Saving…', () => rip().set_sound(album.id, undefined, undefined, { ...album.sound, ...changed }))
+            }
+          />
         </TabsContent>
       </Tabs>
     </div>

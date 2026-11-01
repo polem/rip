@@ -243,7 +243,19 @@ impl Rip {
         }
     }
 
-    /// Both catalogues' releases matching what is given, interleaved.
+    /// The catalogues searches go to, by name: `Discogs`, `MusicBrainz`.
+    pub fn set_sources(&self, sources: JsValue) -> JsResult<()> {
+        self.ripper
+            .set_sources(serde_wasm_bindgen::from_value(sources)?);
+        Ok(())
+    }
+
+    /// The sound a new album starts with.
+    pub fn default_sound(&self) -> JsResult<JsValue> {
+        to_js(&Sound::default())
+    }
+
+    /// The searched catalogues' releases matching what is given, interleaved.
     #[allow(clippy::too_many_arguments)]
     pub fn search(
         &self,

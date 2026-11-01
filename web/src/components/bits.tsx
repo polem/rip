@@ -94,3 +94,28 @@ export function duration(frames: number, rate: number) {
   const seconds = Math.round(frames / rate)
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`
 }
+
+export function Segmented<T extends string | number>({
+  value,
+  options,
+  onChange,
+}: {
+  value: T
+  options: [T, string][]
+  onChange: (value: T) => void
+}) {
+  return (
+    <div className="flex w-fit rounded-md bg-secondary p-0.5 text-sm">
+      {options.map(([option, label]) => (
+        <button
+          key={option}
+          aria-pressed={value === option}
+          className={`rounded px-2 py-1 ${value === option ? 'bg-card font-semibold shadow-sm' : 'text-muted-foreground'}`}
+          onClick={() => onChange(option)}
+        >
+          {label}
+        </button>
+      ))}
+    </div>
+  )
+}

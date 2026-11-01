@@ -1,11 +1,10 @@
-import { createFileRoute, Link, useNavigate, useRouter } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { Plus } from 'lucide-react'
-import { useState } from 'react'
 import { Art, Row } from '@/components/bits'
+import { Seed } from '@/components/seed'
 import { Button } from '@/components/ui/button'
-import { type Album, albumName, albumsWithCovers, rip } from '@/lib/rip'
-import { seed, seedFiles } from '@/lib/seed'
-import type { SeedFile } from '@/server/seed'
+import { albumName, albumsWithCovers, newAlbum } from '@/lib/rip'
+import { seedFiles } from '@/lib/seed'
 
 export const Route = createFileRoute('/records/')({
   loader: async () => {
@@ -19,7 +18,7 @@ function Records() {
   const { albums, seedFiles } = Route.useLoaderData()
   const navigate = useNavigate()
   const create = async () => {
-    const album = (await rip().create_album()) as Album
+    const album = await newAlbum()
     await navigate({ to: '/records/$id', params: { id: album.id } })
   }
   return (
@@ -33,7 +32,11 @@ function Records() {
       {albums.length === 0 && (
         <p className="text-muted-foreground">No records yet: make one, then import or record its sides.</p>
       )}
-      {seedFiles && <Seed files={seedFiles} />}
+      {seedFiles && (
+        <div className="my-4">
+          <Seed files={seedFiles} />
+        </div>
+      )}
       <ul className="divide-y rounded-xl bg-card px-4 shadow-[var(--shadow)]">
         {albums.map((album) => (
           <li key={album.id}>
@@ -49,37 +52,6 @@ function Records() {
           </li>
         ))}
       </ul>
-    </div>
-  )
-}
-
-const megabytes = (bytes: number) => Math.round(bytes / 1e6)
-
-function Seed({ files }: { files: SeedFile[] }) {
-  const router = useRouter()
-  const [copied, setCopied] = useState<[number, number]>()
-  const [error, setError] = useState<string>()
-  const load = async () => {
-    setError(undefined)
-    try {
-      await seed(files, (done, total) => setCopied([done, total]))
-      await router.invalidate()
-    } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
-      setCopied(undefined)
-    }
-  }
-  return (
-    <div className="my-4 flex items-center gap-3">
-      <Button variant="outline" onClick={load} disabled={!!copied}>
-        Load sample library
-      </Button>
-      {copied && (
-        <span className="text-sm text-muted-foreground">
-          {megabytes(copied[0])} / {megabytes(copied[1])} MB
-        </span>
-      )}
-      {error && <span className="text-sm text-destructive">{error}</span>}
     </div>
   )
 }

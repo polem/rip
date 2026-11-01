@@ -33,3 +33,5 @@ export function image(url: string) {
   if (!IMAGE_HOSTS.includes(new URL(url).hostname)) return new Response('not a catalogue image', { status: 400 })
   return forward(url)
 }
+
+export const hasDiscogsKeys = () => !!(process.env.DISCOGS_CONSUMER_KEY && process.env.DISCOGS_CONSUMER_SECRET)

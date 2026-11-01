@@ -5,9 +5,13 @@ export type Exported = [path: string, bytes: Uint8Array][]
 /** Downloads the tracks as one zip, stored: FLAC and ALAC compress no further. */
 export function downloadZip(files: Exported, name: string) {
   const zip = zipSync(Object.fromEntries(files), { level: 0 })
+  download(new Blob([zip as BlobPart], { type: 'application/zip' }), `${name}.zip`)
+}
+
+export function download(blob: Blob, name: string) {
   const link = document.createElement('a')
-  link.href = URL.createObjectURL(new Blob([zip as BlobPart], { type: 'application/zip' }))
-  link.download = `${name}.zip`
+  link.href = URL.createObjectURL(blob)
+  link.download = name
   link.click()
   URL.revokeObjectURL(link.href)
 }

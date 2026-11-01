@@ -1,15 +1,18 @@
 import worklet from './recorder.worklet.ts?worker&url'
+import { setSettings, settings } from './settings'
 
 /** Below it, a level is silence: a lead-out groove's noise, as the core judges it. */
 export const SILENCE_DB = -50
 
 export const db = (peak: number) => Math.max(20 * Math.log10(peak), -90)
 
-/** The audio inputs, named once the user allowed the microphone. */
+/** The audio inputs, named once the user allowed the microphone; the first the default when the chosen one is gone. */
 export async function inputs() {
   const stream = await navigator.mediaDevices.getUserMedia({ audio: true })
   stream.getTracks().forEach((track) => track.stop())
-  return (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'audioinput')
+  const found = (await navigator.mediaDevices.enumerateDevices()).filter((device) => device.kind === 'audioinput')
+  if (!found.some((device) => device.deviceId === settings().input)) setSettings({ input: found[0]?.deviceId ?? '' })
+  return found
 }
 
 /**
@@ -33,7 +36,13 @@ export class Recorder {
     }
   }
 
-  static async open(deviceId: string, pair: number, onBlock: (peaks: number[]) => void) {
+  /** `sampleRate` 0 for the input's own; `listen` plays the input on the output. */
+  static async open(
+    deviceId: string,
+    pair: number,
+    { sampleRate, listen }: { sampleRate: number; listen: boolean },
+    onBlock: (peaks: number[]) => void,
+  ) {
     const stream = await navigator.mediaDevices.getUserMedia({
       audio: {
         deviceId: { exact: deviceId },
@@ -41,6 +50,7 @@ export class Recorder {
         noiseSuppression: false,
         autoGainControl: false,
         channelCount: { ideal: 2 * (pair + 1) },
+        ...(sampleRate && { sampleRate: { ideal: sampleRate } }),
       },
     })
     // At the input's own rate when the browser tells it: else Chrome resamples it to the output's.
@@ -56,6 +66,7 @@ export class Recorder {
       processorOptions: { pair },
     })
     source.connect(node)
+    if (listen) source.connect(context.destination)
     return new Recorder(context, stream, channels, onBlock, node)
   }
 

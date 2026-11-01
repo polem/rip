@@ -1,15 +1,14 @@
-import { createFileRoute, useNavigate } from '@tanstack/react-router'
+import { createFileRoute, Link, useNavigate } from '@tanstack/react-router'
 import { Circle, Loader2, Mic, Square } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { Card } from '@/components/bits'
+import { InputFields, select } from '@/components/inputs'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import { Switch } from '@/components/ui/switch'
 import { db, inputs, Recorder, SILENCE_DB } from '@/lib/recorder'
-import { type Album, albumName, rip } from '@/lib/rip'
+import { type Album, albumName, newAlbum, rip } from '@/lib/rip'
+import { useSettings } from '@/lib/settings'
 
-/** Seconds of silence after music that end a recording, as the native apps' default. */
-const STOP_AFTER_SILENCE = 20
 const FLOOR_DB = -60
 
 export const Route = createFileRoute('/recording')({
@@ -17,20 +16,16 @@ export const Route = createFileRoute('/recording')({
   component: Recording,
 })
 
-const select = 'h-9 rounded-md border bg-card px-2 text-sm'
-
 function Recording() {
   const albums = Route.useLoaderData()
   const navigate = useNavigate()
   const [devices, setDevices] = useState<MediaDeviceInfo[]>()
-  const [device, setDevice] = useState('')
-  const [pair, setPair] = useState(0)
+  const { input: device, pair, sampleRate, listen, stopAfterSilence } = useSettings()
   const [album, setAlbum] = useState(albums[0]?.id ?? 'new')
   const [recorder, setRecorder] = useState<Recorder>()
   const [levels, setLevels] = useState([FLOOR_DB, FLOOR_DB])
   const [seconds, setSeconds] = useState(0)
   const [recording, setRecording] = useState(false)
-  const [autoStop, setAutoStop] = useState(true)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
   const heard = useRef({ music: false, silent: 0 })
@@ -41,7 +36,7 @@ function Recording() {
     setRecording(false)
     setSaving(true)
     try {
-      const id = album === 'new' ? ((await rip().create_album()) as Album).id : album
+      const id = album === 'new' ? (await newAlbum()).id : album
       await rip().record_side(id, recorder.rate, frames)
       await navigate({ to: '/records/$id', params: { id } })
     } catch (e) {
@@ -49,21 +44,22 @@ function Recording() {
       setSaving(false)
     }
   }
-  const latest = useRef({ stop, autoStop })
-  latest.current = { stop, autoStop }
+  const latest = useRef({ stop, stopAfterSilence })
+  latest.current = { stop, stopAfterSilence }
 
   useEffect(() => {
-    if (!device) return
+    if (!devices || !device) return
     let opened: Recorder | undefined
     let closed = false
-    Recorder.open(device, pair, (peaks) => {
+    Recorder.open(device, pair, { sampleRate, listen }, (peaks) => {
       setLevels(peaks.map(db))
       if (!opened?.recording) return
       const block = 4096 / opened.rate
       setSeconds((s) => s + block)
       if (Math.max(...peaks.map(db)) > SILENCE_DB) heard.current = { music: true, silent: 0 }
       else if (heard.current.music) heard.current.silent += block
-      if (latest.current.autoStop && heard.current.silent >= STOP_AFTER_SILENCE) void latest.current.stop()
+      const { stopAfterSilence, stop } = latest.current
+      if (stopAfterSilence && heard.current.silent >= stopAfterSilence) void stop()
     })
       .then((recorder) => {
         opened = recorder
@@ -76,7 +72,7 @@ function Recording() {
       void opened?.close()
       setRecorder(undefined)
     }
-  }, [device, pair])
+  }, [devices, device, pair, sampleRate, listen])
 
   const start = () => {
     heard.current = { music: false, silent: 0 }
@@ -94,10 +90,7 @@ function Recording() {
           <Button
             onClick={() =>
               inputs()
-                .then((found) => {
-                  setDevices(found)
-                  setDevice(found[0]?.deviceId ?? '')
-                })
+                .then(setDevices)
                 .catch((e: Error) => setError(e.message))
             }
           >
@@ -122,34 +115,7 @@ function Recording() {
                 </option>
               ))}
             </select>
-            <Label htmlFor="input">Input</Label>
-            <select
-              id="input"
-              className={select}
-              value={device}
-              onChange={(e) => setDevice(e.target.value)}
-              disabled={recording}
-            >
-              {devices.map((d) => (
-                <option key={d.deviceId} value={d.deviceId}>
-                  {d.label || 'Audio input'}
-                </option>
-              ))}
-            </select>
-            <Label htmlFor="pair">Channels</Label>
-            <select
-              id="pair"
-              className={select}
-              value={pair}
-              onChange={(e) => setPair(Number(e.target.value))}
-              disabled={recording}
-            >
-              {Array.from({ length: Math.max(1, Math.floor((recorder?.channels ?? 2) / 2)) }, (_, i) => (
-                <option key={i} value={i}>
-                  {2 * i + 1}–{2 * i + 2}
-                </option>
-              ))}
-            </select>
+            <InputFields devices={devices} channels={recorder?.channels ?? 2} disabled={recording} />
           </div>
           <p className="text-xs text-muted-foreground">
             {recorder ? `${recorder.rate / 1000} kHz, ${recorder.channels} channels` : 'Opening the input…'} · the
@@ -172,8 +138,9 @@ function Recording() {
                 : `${Math.floor(seconds / 60)}:${String(Math.floor(seconds % 60)).padStart(2, '0')}`}
             </span>
             <span className="flex-1" />
-            <Switch id="auto-stop" checked={autoStop} onCheckedChange={setAutoStop} />
-            <Label htmlFor="auto-stop">Stop after {STOP_AFTER_SILENCE} s of silence</Label>
+            <Link to="/settings" className="text-sm text-muted-foreground hover:underline">
+              {stopAfterSilence ? `Stops after ${stopAfterSilence} s of silence` : 'Never stops on silence'}
+            </Link>
           </div>
         </Card>
       )}

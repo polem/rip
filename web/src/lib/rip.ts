@@ -1,4 +1,5 @@
 import { connect, type Remote } from './bridge'
+import { settings, sources } from './settings'
 import type { Rip } from '@/wasm/rip_wasm'
 
 let worker: Worker | undefined
@@ -7,7 +8,10 @@ let remote: Remote<Rip> | undefined
 /** The ripper, in its Web Worker: started on first use, in the browser only. */
 export function rip(): Remote<Rip> {
   worker ??= new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' })
-  remote ??= connect<Rip>(worker)
+  if (!remote) {
+    remote = connect<Rip>(worker)
+    void remote.set_sources(sources(settings()))
+  }
   return remote
 }
 
@@ -87,6 +91,14 @@ export const albumName = (album: Album) => album.title || 'New record'
 
 /** Runs a call on the ripper, telling what it does meanwhile, then shows the album as it left it: whether it did. */
 export type Change = (doing: string, call: () => Promise<unknown>) => Promise<boolean>
+
+/** A new album with the settings' format and sound. */
+export async function newAlbum() {
+  const { format, sound } = settings()
+  const album = (await rip().create_album()) as Album
+  if (sound) await rip().set_sound(album.id, undefined, undefined, sound)
+  return (await rip().set_format(album.id, format)) as Album
+}
 
 const covers = new Map<string, string>()
 
