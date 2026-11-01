@@ -1,12 +1,20 @@
 import { connect, type Remote } from './bridge'
 import type { Rip } from '@/wasm/rip_wasm'
 
+let worker: Worker | undefined
 let remote: Remote<Rip> | undefined
 
 /** The ripper, in its Web Worker: started on first use, in the browser only. */
 export function rip(): Remote<Rip> {
-  remote ??= connect<Rip>(new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' }))
+  worker ??= new Worker(new URL('../worker/rip.worker.ts', import.meta.url), { type: 'module' })
+  remote ??= connect<Rip>(worker)
   return remote
+}
+
+/** Stops the ripper, letting go of the library's files: the next call starts it over whatever they are then. */
+export function stopRip() {
+  worker?.terminate()
+  worker = remote = undefined
 }
 
 export type Field = 'Artist' | 'Title' | 'Year' | 'Label' | 'CatalogueNumber' | 'Barcode'

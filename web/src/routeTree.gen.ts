@@ -14,6 +14,7 @@ import { Route as AlbumsRouteImport } from './routes/albums'
 import { Route as RecordingRouteImport } from './routes/recording'
 import { Route as SongsRouteImport } from './routes/songs'
 import { Route as ApiImageRouteImport } from './routes/api/image'
+import { Route as ApiSeedRouteImport } from './routes/api/seed'
 import { Route as RecordsIndexRouteImport } from './routes/records/index'
 import { Route as RecordsIdRouteImport } from './routes/records/$id'
 import { Route as ApiDiscogsSplatRouteImport } from './routes/api/discogs.$'
@@ -44,6 +45,11 @@ const ApiImageRoute = ApiImageRouteImport.update({
   path: '/api/image',
   getParentRoute: () => rootRouteImport,
 } as any)
+const ApiSeedRoute = ApiSeedRouteImport.update({
+  id: '/api/seed',
+  path: '/api/seed',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const RecordsIndexRoute = RecordsIndexRouteImport.update({
   id: '/records/',
   path: '/records/',
@@ -71,6 +77,7 @@ export interface FileRoutesByFullPath {
   '/recording': typeof RecordingRoute
   '/songs': typeof SongsRoute
   '/api/image': typeof ApiImageRoute
+  '/api/seed': typeof ApiSeedRoute
   '/records/$id': typeof RecordsIdRoute
   '/records/': typeof RecordsIndexRoute
   '/api/discogs/$': typeof ApiDiscogsSplatRoute
@@ -82,6 +89,7 @@ export interface FileRoutesByTo {
   '/recording': typeof RecordingRoute
   '/songs': typeof SongsRoute
   '/api/image': typeof ApiImageRoute
+  '/api/seed': typeof ApiSeedRoute
   '/records/$id': typeof RecordsIdRoute
   '/records': typeof RecordsIndexRoute
   '/api/discogs/$': typeof ApiDiscogsSplatRoute
@@ -94,6 +102,7 @@ export interface FileRoutesById {
   '/recording': typeof RecordingRoute
   '/songs': typeof SongsRoute
   '/api/image': typeof ApiImageRoute
+  '/api/seed': typeof ApiSeedRoute
   '/records/$id': typeof RecordsIdRoute
   '/records/': typeof RecordsIndexRoute
   '/api/discogs/$': typeof ApiDiscogsSplatRoute
@@ -107,6 +116,7 @@ export interface FileRouteTypes {
     | '/recording'
     | '/songs'
     | '/api/image'
+    | '/api/seed'
     | '/records/$id'
     | '/records/'
     | '/api/discogs/$'
@@ -118,6 +128,7 @@ export interface FileRouteTypes {
     | '/recording'
     | '/songs'
     | '/api/image'
+    | '/api/seed'
     | '/records/$id'
     | '/records'
     | '/api/discogs/$'
@@ -129,6 +140,7 @@ export interface FileRouteTypes {
     | '/recording'
     | '/songs'
     | '/api/image'
+    | '/api/seed'
     | '/records/$id'
     | '/records/'
     | '/api/discogs/$'
@@ -141,6 +153,7 @@ export interface RootRouteChildren {
   RecordingRoute: typeof RecordingRoute
   SongsRoute: typeof SongsRoute
   ApiImageRoute: typeof ApiImageRoute
+  ApiSeedRoute: typeof ApiSeedRoute
   RecordsIdRoute: typeof RecordsIdRoute
   RecordsIndexRoute: typeof RecordsIndexRoute
   ApiDiscogsSplatRoute: typeof ApiDiscogsSplatRoute
@@ -184,6 +197,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ApiImageRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/api/seed': {
+      id: '/api/seed'
+      path: '/api/seed'
+      fullPath: '/api/seed'
+      preLoaderRoute: typeof ApiSeedRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/records/': {
       id: '/records/'
       path: '/records'
@@ -221,6 +241,7 @@ const rootRouteChildren: RootRouteChildren = {
   RecordingRoute: RecordingRoute,
   SongsRoute: SongsRoute,
   ApiImageRoute: ApiImageRoute,
+  ApiSeedRoute: ApiSeedRoute,
   RecordsIdRoute: RecordsIdRoute,
   RecordsIndexRoute: RecordsIndexRoute,
   ApiDiscogsSplatRoute: ApiDiscogsSplatRoute,
