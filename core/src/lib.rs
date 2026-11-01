@@ -3,11 +3,11 @@
 pub mod album;
 pub mod contributions;
 pub mod inputs;
-pub mod label;
 pub mod levels;
 pub mod locked_groove;
 pub mod loudness;
 pub mod names;
+pub mod outline;
 pub mod photo;
 pub mod player;
 pub mod ports;

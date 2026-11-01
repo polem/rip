@@ -1,4 +1,4 @@
-use rip_core::label::label_corners;
+use rip_core::outline::{label_corners, sleeve_corners};
 
 const WIDTH: usize = 480;
 const HEIGHT: usize = 360;
@@ -80,4 +80,23 @@ fn a_photo_of_text_without_a_label_has_none() {
     let rgba = photo(|at| if letter(at) { 40 } else { 200 });
 
     assert_eq!(label_corners(&rgba, WIDTH, HEIGHT), None);
+}
+
+#[test]
+fn a_sleeve_photographed_at_an_angle_on_a_busy_table_is_found_with_its_corners_out_of_the_photo() {
+    let rgba = photo(|[x, y]| match x.abs().max(y.abs()) {
+        r if r < 70.0 && letter([x, y]) => 50,
+        r if r < 80.0 => 200,
+        _ if letter([x * 2.0, y * 3.0]) => 100,
+        _ => 60,
+    });
+
+    let corners = sleeve_corners(&rgba, WIDTH, HEIGHT).expect("a sleeve");
+
+    for [x, y] in corners.map(|[x, y]| on_record(x * WIDTH as f32, y * HEIGHT as f32)) {
+        assert!(
+            (x.abs() - 80.0).abs() < 5.0 && (y.abs() - 80.0).abs() < 5.0,
+            "{corners:?}"
+        );
+    }
 }

@@ -646,6 +646,45 @@ fn deleting_a_front_photo_drops_its_cover_and_frees_no_file_name_a_photo_left_ho
 }
 
 #[test]
+fn a_label_s_crop_is_kept_beside_its_photo_and_its_text_read_instead() {
+    let label = Photo {
+        kind: PhotoKind::Label { side: None },
+        ..photo(&[("CAT. NO", 0.02)])
+    };
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+    ripper.add_photo("1", label, &[0xFF, 0xD8]).unwrap();
+
+    let album = (ripper.photo_crop(
+        "1",
+        0,
+        &[0xFF, 0xD8],
+        photo(&[("Cat. No. STR 12345", 0.02)]).lines,
+    ))
+    .unwrap();
+
+    assert_eq!(album.photos[0].file.as_deref(), Some("photo-1.jpg"));
+    assert_eq!(album.photos[0].crop.as_deref(), Some("photo-1-label.jpg"));
+    assert_eq!(album.catalogue_number, "STR 12345");
+}
+
+#[test]
+fn a_photo_no_longer_of_a_label_loses_its_crop() {
+    let label = Photo {
+        kind: PhotoKind::Label { side: None },
+        ..photo(&[("Side A", 0.02)])
+    };
+    let ripper = ripper(recorded(&[&[(90, -15.0)]]), Vec::new(), None);
+    ripper.add_photo("1", label, &[0xFF, 0xD8]).unwrap();
+    ripper
+        .photo_crop("1", 0, &[0xFF, 0xD8], Vec::new())
+        .unwrap();
+
+    let album = ripper.set_photo_kind("1", 0, PhotoKind::Back).unwrap();
+
+    assert_eq!(album.photos[0].crop, None);
+}
+
+#[test]
 fn a_release_replaces_what_photos_read_and_fills_the_rest_but_keeps_what_the_user_typed() {
     let release = Release {
         title: "Release Title".to_string(),

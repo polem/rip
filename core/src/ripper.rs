@@ -23,7 +23,7 @@ use crate::levels::{
 };
 use crate::locked_groove::LockedGroove;
 use crate::loudness::{self, Loudness};
-use crate::photo::{self, Photo, PhotoKind, Reading};
+use crate::photo::{self, Line, Photo, PhotoKind, Reading};
 use crate::player::{Feed, Gains, Playhead, Playing};
 use crate::ports::{
     Capture, Catalog, Collection, FINGERPRINT_RATE, Fingerprints, Glitches, Input, Playback, Store,
@@ -438,11 +438,43 @@ impl Ripper {
         self.read_into(album, reading)
     }
 
-    /// What photo `index` shows, as the user corrects it: the album is filled anew from its photos.
+    /// What photo `index` shows, as the user corrects it: the album is filled anew from its photos. A photo no longer
+    /// of a label loses its label's crop.
     pub fn set_photo_kind(&self, album: &str, index: usize, kind: PhotoKind) -> Result<Album> {
         let _edit = self.edits.lock().unwrap();
         let mut album = self.store.album(album)?;
-        album.photos.get_mut(index).context("no such photo")?.kind = kind;
+        let photo = album.photos.get_mut(index).context("no such photo")?;
+        let crop = (photo.crop).take_if(|_| !matches!(kind, PhotoKind::Label { .. }));
+        photo.kind = kind;
+        let reading = photo::read(&album.photos);
+        let album = self.read_into(album, reading)?;
+        if let Some(crop) = crop {
+            self.store.remove_image(&album.id, &crop)?;
+        }
+        Ok(album)
+    }
+
+    /// Keeps `jpeg`, label photo `index` cropped to its label, with `lines`, the text read off it, instead of the
+    /// photo's: the album is filled anew from its photos.
+    pub fn photo_crop(
+        &self,
+        album: &str,
+        index: usize,
+        jpeg: &[u8],
+        lines: Vec<Line>,
+    ) -> Result<Album> {
+        let _edit = self.edits.lock().unwrap();
+        let mut album = self.store.album(album)?;
+        let photo = album.photos.get_mut(index).context("no such photo")?;
+        ensure!(
+            matches!(photo.kind, PhotoKind::Label { .. }),
+            "photo {index} is not a label"
+        );
+        let file = (photo.file.as_deref()).with_context(|| format!("photo {index} has no file"))?;
+        let crop = format!("{}-label.jpg", file.trim_end_matches(".jpg"));
+        self.store.save_image(&album.id, &crop, jpeg)?;
+        photo.crop = Some(crop);
+        photo.lines = lines;
         let reading = photo::read(&album.photos);
         self.read_into(album, reading)
     }
@@ -458,7 +490,7 @@ impl Ripper {
             .take_if(|c| removed.kind == PhotoKind::Front && c.as_str() != CATALOGUE_COVER);
         let reading = photo::read(&album.photos);
         let album = self.read_into(album, reading)?;
-        for file in removed.file.iter().chain(&cover) {
+        for file in removed.file.iter().chain(&removed.crop).chain(&cover) {
             self.store.remove_image(&album.id, file)?;
         }
         Ok(album)

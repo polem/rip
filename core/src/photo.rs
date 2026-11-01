@@ -53,6 +53,8 @@ pub struct Photo {
     pub kind: PhotoKind,
     /// Its JPEG in the album's folder.
     pub file: Option<String>,
+    /// A label's JPEG cropped to the label and straightened round, beside `file`.
+    pub crop: Option<String>,
 }
 
 /// What a photo shows of the record.

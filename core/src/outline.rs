@@ -1,9 +1,10 @@
-//! Where a record's label is in its photo: the round paper disc at its centre, found by its outline.
+//! Where a record's label and its sleeve are in their photos, found by their outlines: the label's round, the sleeve's
+//! square.
 
-use std::f32::consts::TAU;
+use std::f32::consts::{PI, TAU};
 use std::ops::RangeInclusive;
 
-/// The side of the image the label is looked for in, in pixels: its outline is still many pixels long.
+/// The side of the image outlines are looked for in, in pixels: they are still many pixels long.
 const SIZE: usize = 256;
 /// The label's square around it, relative to its radius.
 const MARGIN: f32 = 1.06;
@@ -25,21 +26,7 @@ struct Edge {
 /// an ellipse and its square a quadrilateral, which mapped onto a square straightens the label round: in perspective too,
 /// when a ring printed around its centre shows where that centre is seen.
 pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector; 4]> {
-    let step = width.max(height).div_ceil(SIZE);
-    let (w, h) = (width / step, height / step);
-    // A label's colour may differ from what surrounds it more than its brightness does.
-    let channels = [0, 1, 2].map(|channel| {
-        let small: Vec<f32> = (0..w * h)
-            .map(|i| {
-                let (x, y) = (i % w * step, i / w * step);
-                let block = (y..y + step)
-                    .flat_map(|y| (x..x + step).map(move |x| rgba[(y * width + x) * 4 + channel]));
-                block.map(f32::from).sum::<f32>() / (step * step) as f32
-            })
-            .collect();
-        blur(&blur(&small, w, h), w, h)
-    });
-    let edges = edges(&channels, w, h);
+    let (w, h, step, edges) = shrunk_edges(rgba, width, height);
     let short = w.min(h) as f32;
     let radii = (0.15 * short) as usize..=(0.75 * short) as usize;
     let inside =
@@ -83,13 +70,215 @@ pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector
     {
         return None;
     }
-    Some(corners.map(|(depth, u)| {
-        let [x, y] = add(seen, scale(u, 1.0 / depth));
-        [
-            (x + 0.5) * step as f32 / width as f32,
-            (y + 0.5) * step as f32 / height as f32,
-        ]
-    }))
+    Some(corners.map(|(depth, u)| relative(add(seen, scale(u, 1.0 / depth)), step, width, height)))
+}
+
+/// The sleeve filling most of the `width` × `height` RGBA image `rgba`, as the corners of the square it is seen in
+/// perspective as, ordered as `label_corners`'. Its corners may be out of the photo.
+pub fn sleeve_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector; 4]> {
+    let (w, h, step, edges) = shrunk_edges(rgba, width, height);
+    let mut normals = vec![None; w * h];
+    for edge in &edges {
+        normals[edge.at[1].round() as usize * w + edge.at[0].round() as usize] = Some(edge.normal);
+    }
+    let lines = lines(&edges, w, h);
+    let short = w.min(h) as f32;
+    let middle = [w as f32 / 2.0, h as f32 / 2.0];
+    let foot = |&(angle, distance): &(f32, f32)| {
+        let normal = [angle.cos(), angle.sin()];
+        (
+            normal,
+            add(middle, scale(normal, distance - dot(middle, normal))),
+        )
+    };
+    // Opposite sides: far apart, and parallel but for perspective.
+    let pairs: Vec<((f32, f32), (f32, f32))> = (0..lines.len())
+        .flat_map(|i| (i + 1..lines.len()).map(move |j| (i, j)))
+        .map(|(i, j)| (lines[i], lines[j]))
+        .filter(|(a, b)| {
+            let ((normal, at), (other, other_at)) = (foot(a), foot(b));
+            dot(normal, other).abs() > 0.75 && dot(sub(other_at, at), normal).abs() > 0.4 * short
+        })
+        .collect();
+    let inside = |p: Vector| (0.0..w as f32).contains(&p[0]) && (0.0..h as f32).contains(&p[1]);
+    let (_, corners) = (pairs.iter())
+        .flat_map(|a| pairs.iter().map(move |b| (a, b)))
+        .filter(|(a, b)| dot(foot(&a.0).0, foot(&b.0).0).abs() < 0.7)
+        .filter_map(|((a1, a2), (b1, b2))| {
+            let [p, q, r, s] =
+                [(a1, b1), (a1, b2), (a2, b2), (a2, b1)].map(|(a, b)| crossing(foot(a), foot(b)));
+            let mut corners = [p?, q?, r?, s?];
+            let centre = scale(corners.iter().fold([0.0, 0.0], |sum, &c| add(sum, c)), 0.25);
+            corners.sort_by(|p, q| {
+                let angle = |c: &Vector| (c[1] - centre[1]).atan2(c[0] - centre[0]);
+                angle(p).total_cmp(&angle(q))
+            });
+            let reach = |c: &Vector| {
+                (-0.25 * w as f32..1.25 * w as f32).contains(&c[0])
+                    && (-0.25 * h as f32..1.25 * h as f32).contains(&c[1])
+            };
+            let area = (0..4)
+                .map(|i| {
+                    let (p, q) = (corners[i], corners[(i + 1) % 4]);
+                    p[0] * q[1] - q[0] * p[1]
+                })
+                .sum::<f32>()
+                / 2.0;
+            // How much of each side inside the image its edges draw, when enough of it is inside.
+            let drawn = [0, 1, 2, 3].map(|i| {
+                let (from, to) = (corners[i], corners[(i + 1) % 4]);
+                let normal = normalised([from[1] - to[1], to[0] - from[0]]);
+                let samples: Vec<Vector> = (0..60)
+                    .map(|k| add(from, scale(sub(to, from), (k as f32 + 0.5) / 60.0)))
+                    .filter(|&p| inside(p))
+                    .collect();
+                let hit = (samples.iter())
+                    .filter(|p| {
+                        (-1..=1).any(|dy: isize| {
+                            (-1..=1).any(|dx: isize| {
+                                let (x, y) = (p[0] as isize + dx, p[1] as isize + dy);
+                                (0..w as isize).contains(&x)
+                                    && (0..h as isize).contains(&y)
+                                    && normals[y as usize * w + x as usize]
+                                        .is_some_and(|n| dot(n, normal).abs() > 0.9)
+                            })
+                        })
+                    })
+                    .count();
+                (samples.len() >= 18).then(|| hit as f32 / samples.len() as f32)
+            });
+            // A square seen at an angle keeps its corners within 40° of right ones.
+            let square = (0..4).all(|i| {
+                let corner = corners[i];
+                let (to, from) = (
+                    sub(corners[(i + 1) % 4], corner),
+                    sub(corners[(i + 3) % 4], corner),
+                );
+                dot(normalised(to), normalised(from)).abs() < 0.64
+            });
+            // A hand holding the sleeve hides some of a side.
+            let seen = drawn.iter().all(|d| d.is_some_and(|d| d >= 0.2));
+            let support = drawn.iter().flatten().sum::<f32>();
+            (square
+                && corners.iter().all(reach)
+                && area >= 0.3 * (w * h) as f32
+                && seen
+                && support >= 1.8)
+                .then_some((support, corners))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?;
+    Some(corners.map(|c| relative(c, step, width, height)))
+}
+
+/// The image's straightest edges, as the angle of the direction across them and their distance from its corner.
+fn lines(edges: &[Edge], w: usize, h: usize) -> Vec<(f32, f32)> {
+    const ANGLES: usize = 180;
+    let reach = (w as f32).hypot(h as f32) as usize;
+    let mut votes = vec![0.0f32; ANGLES * 2 * reach];
+    for edge in edges {
+        let across =
+            (edge.normal[1].atan2(edge.normal[0]).rem_euclid(PI) / PI * ANGLES as f32) as isize;
+        for bin in across - 3..=across + 3 {
+            let angle = bin.rem_euclid(ANGLES as isize) as usize;
+            let radians = angle as f32 * PI / ANGLES as f32;
+            let distance = edge.at[0] * radians.cos() + edge.at[1] * radians.sin();
+            votes[angle * 2 * reach + (distance + reach as f32) as usize] += 1.0;
+        }
+    }
+    let line = |i: usize| {
+        (
+            (i / (2 * reach)) as f32 * PI / ANGLES as f32,
+            (i % (2 * reach)) as f32 - reach as f32,
+        )
+    };
+    let mut order: Vec<usize> = (0..votes.len()).filter(|&i| votes[i] > 0.0).collect();
+    order.sort_by(|&a, &b| votes[b].total_cmp(&votes[a]));
+    let apart = 0.05 * w.min(h) as f32;
+    let mut found: Vec<(f32, f32)> = Vec::new();
+    for (angle, distance) in order.into_iter().map(line) {
+        let close = |&(other, at): &(f32, f32)| {
+            let turn = (angle - other).abs();
+            // A line at an angle near π is one near 0, its distance negated.
+            (turn < 0.14 && (distance - at).abs() < apart)
+                || (turn > PI - 0.14 && (distance + at).abs() < apart)
+        };
+        if !found.iter().any(close) {
+            found.push((angle, distance));
+        }
+        if found.len() == 24 {
+            break;
+        }
+    }
+    found
+        .into_iter()
+        .map(|line| straightened(edges, line))
+        .collect()
+}
+
+/// The line closest to the edges along `line`, which votes only place to within a few degrees.
+fn straightened(edges: &[Edge], (angle, distance): (f32, f32)) -> (f32, f32) {
+    let normal = [angle.cos(), angle.sin()];
+    let along: Vec<Vector> = (edges.iter())
+        .filter(|e| (dot(e.at, normal) - distance).abs() < 3.0 && dot(e.normal, normal).abs() > 0.9)
+        .map(|e| e.at)
+        .collect();
+    if along.len() < 10 {
+        return (angle, distance);
+    }
+    let mean = scale(
+        along.iter().fold([0.0, 0.0], |sum, &p| add(sum, p)),
+        1.0 / along.len() as f32,
+    );
+    let [xx, xy, yy] = along.iter().fold([0.0; 3], |[xx, xy, yy], &p| {
+        let [x, y] = sub(p, mean);
+        [xx + x * x, xy + x * y, yy + y * y]
+    });
+    let direction = (2.0 * xy).atan2(xx - yy) / 2.0;
+    let across = [-direction.sin(), direction.cos()];
+    let across = if dot(across, normal) < 0.0 {
+        scale(across, -1.0)
+    } else {
+        across
+    };
+    (across[1].atan2(across[0]), dot(mean, across))
+}
+
+/// Where the lines through `a` and `b`, each a direction across it and a point on it, cross.
+fn crossing((n, p): (Vector, Vector), (m, q): (Vector, Vector)) -> Option<Vector> {
+    let det = n[0] * m[1] - n[1] * m[0];
+    let (c, d) = (dot(n, p), dot(m, q));
+    (det.abs() > 1e-3).then(|| [(c * m[1] - d * n[1]) / det, (n[0] * d - m[0] * c) / det])
+}
+
+/// The image shrunk to about `SIZE`, its size, how many pixels each of its own covers, and its edges.
+fn shrunk_edges(rgba: &[u8], width: usize, height: usize) -> (usize, usize, usize, Vec<Edge>) {
+    let step = width.max(height).div_ceil(SIZE);
+    let (w, h) = (width / step, height / step);
+    // An outline's colour may differ from what surrounds it more than its brightness does.
+    let channels = [0, 1, 2].map(|channel| {
+        let small: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w * step, i / w * step);
+                let block = (y..y + step)
+                    .flat_map(|y| (x..x + step).map(move |x| rgba[(y * width + x) * 4 + channel]));
+                block.map(f32::from).sum::<f32>() / (step * step) as f32
+            })
+            .collect();
+        blur(&blur(&small, w, h), w, h)
+    });
+    (w, h, step, edges(&channels, w, h))
+}
+
+/// A point of the shrunk image relative to the image's size.
+fn relative([x, y]: Vector, step: usize, width: usize, height: usize) -> Vector {
+    [
+        (x + 0.5) * step as f32 / width as f32,
+        (y + 0.5) * step as f32 / height as f32,
+    ]
+}
+
+fn normalised(a: Vector) -> Vector {
+    scale(a, 1.0 / norm2(a).sqrt())
 }
 
 /// Where the label's centre is seen, from a ring printed around it: the point whose polar lines through the label's
