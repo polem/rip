@@ -831,3 +831,25 @@ fn a_quiet_low_pulse_train_is_untouched() {
 
     assert_eq!(out, frames);
 }
+
+#[test]
+fn a_pop_in_groove_noise_at_96_khz_is_repaired_and_nothing_else_whatever_the_blocks() {
+    let clean: Vec<[f32; 2]> = groove().into_iter().flat_map(|f| [f, f]).collect();
+    let mut popped = clean.clone();
+    for (k, frame) in popped[96_000..96_096].iter_mut().enumerate() {
+        let x = 0.01 * (1.0 - 1.5 * k as f32 / 95.0);
+        frame[0] += x;
+        frame[1] += 0.8 * x;
+    }
+
+    let out = decrackle_at_96_khz_in_blocks_of(4096, &popped);
+
+    let left = (96_000..96_096).map(|i| (out[i][0] - clean[i][0]).abs());
+    let worst = left.fold(0f32, f32::max);
+    assert!(worst < 0.003, "{worst} of the pop's 0.01 left");
+    let elsewhere = (0..out.len())
+        .filter(|&i| out[i] != popped[i] && !(95_800..96_300).contains(&i))
+        .count();
+    assert_eq!(elsewhere, 0, "frames changed away from the pop");
+    assert_eq!(decrackle_at_96_khz_in_blocks_of(1, &popped), out);
+}
