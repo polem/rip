@@ -1,0 +1,491 @@
+//! Where a record's label is in its photo: the round paper disc at its centre, found by its outline.
+
+use std::f32::consts::TAU;
+use std::ops::RangeInclusive;
+
+/// The side of the image the label is looked for in, in pixels: its outline is still many pixels long.
+const SIZE: usize = 256;
+/// The label's square around it, relative to its radius.
+const MARGIN: f32 = 1.06;
+
+type Vector = [f32; 2];
+/// A symmetric 2×2 matrix: `[xx, xy, yy]`.
+type Symmetric = [f32; 3];
+/// An ellipse's centre and the matrix `Q` of its points `p`: `(p - centre)ᵀ Q (p - centre) = 1`.
+type Ellipse = (Vector, Symmetric);
+
+#[derive(Clone, Copy)]
+struct Edge {
+    at: Vector,
+    normal: Vector,
+}
+
+/// The label in the `width` × `height` RGBA image `rgba`, as the corners of the square around it, top left, top right,
+/// bottom right then bottom left, relative to the image's size from its top left corner. Seen at an angle, the label is
+/// an ellipse and its square a quadrilateral, which mapped onto a square straightens the label round: in perspective too,
+/// when a ring printed around its centre shows where that centre is seen.
+pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector; 4]> {
+    let step = width.max(height).div_ceil(SIZE);
+    let (w, h) = (width / step, height / step);
+    // A label's colour may differ from what surrounds it more than its brightness does.
+    let channels = [0, 1, 2].map(|channel| {
+        let small: Vec<f32> = (0..w * h)
+            .map(|i| {
+                let (x, y) = (i % w * step, i / w * step);
+                let block = (y..y + step)
+                    .flat_map(|y| (x..x + step).map(move |x| rgba[(y * width + x) * 4 + channel]));
+                block.map(f32::from).sum::<f32>() / (step * step) as f32
+            })
+            .collect();
+        blur(&blur(&small, w, h), w, h)
+    });
+    let edges = edges(&channels, w, h);
+    let short = w.min(h) as f32;
+    let radii = (0.15 * short) as usize..=(0.75 * short) as usize;
+    let inside =
+        |p: Vector| (2.0..w as f32 - 2.0).contains(&p[0]) && (2.0..h as f32 - 2.0).contains(&p[1]);
+    let (centre, shape) = centres(&edges, w, h, &radii, |_| true)
+        .into_iter()
+        .filter_map(|centre| {
+            let (_, radius) = radius(&edges, centre, &radii, 90, inside)?;
+            let ellipse = sample(&edges, centre, radius, inside)?;
+            let ellipse = fit(&edges, ellipse, 0.04)?;
+            let (coverage, visible) = coverage(&edges, ellipse, 90, inside);
+            let [a, b] = semi_axes(ellipse.1);
+            let round = b / a >= 0.5 && radii.contains(&(a as usize)) && inside(ellipse.0);
+            (round && visible >= 0.5 && coverage >= 0.85).then_some((coverage, ellipse))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))?
+        .1;
+    let [_, b] = semi_axes(shape);
+    let seen = seen_centre(&edges, (centre, shape), w, h, inside).unwrap_or(centre);
+    // Seen in perspective, the label's centre is not its ellipse's: that seen centre's polar line is where the label's
+    // plane meets the horizon, which a homography moves to infinity, leaving an ellipse centred on the label's centre.
+    let off = sub(centre, seen);
+    let across = apply(shape, off);
+    let horizon = dot(off, across) - 1.0;
+    let tilt = scale(across, 1.0 / horizon);
+    let flat = [
+        shape[0] - across[0] * across[0] / horizon,
+        shape[1] - across[0] * across[1] / horizon,
+        shape[2] - across[1] * across[1] / horizon,
+    ]
+    .map(|v| v / -horizon);
+    let to_flat = inverse(root(flat));
+    let corners = [[-1.0, -1.0], [1.0, -1.0], [1.0, 1.0], [-1.0, 1.0]].map(|corner| {
+        let u = apply(to_flat, scale(corner, MARGIN));
+        (1.0 + dot(tilt, u), u)
+    });
+    // A square whose corners reach the horizon is seen too much from the side to be straightened.
+    if corners
+        .iter()
+        .any(|&(depth, u)| depth < 0.2 || norm2(u).sqrt() / depth > 4.0 * b)
+    {
+        return None;
+    }
+    Some(corners.map(|(depth, u)| {
+        let [x, y] = add(seen, scale(u, 1.0 / depth));
+        [
+            (x + 0.5) * step as f32 / width as f32,
+            (y + 0.5) * step as f32 / height as f32,
+        ]
+    }))
+}
+
+/// Where the label's centre is seen, from a ring printed around it: the point whose polar lines through the label's
+/// ellipse and the ring's are the same, the horizon. Not from its spindle hole: a spindle standing in it is seen off
+/// its centre.
+fn seen_centre(
+    edges: &[Edge],
+    (centre, shape): Ellipse,
+    w: usize,
+    h: usize,
+    inside: impl Fn(Vector) -> bool + Copy,
+) -> Option<Vector> {
+    let to_circle = root(shape);
+    let to_ellipse = inverse(to_circle);
+    let within: Vec<Edge> = (edges.iter())
+        .filter(|edge| norm2(apply(to_circle, sub(edge.at, centre))) < 0.9 * 0.9)
+        .copied()
+        .collect();
+    let [a, b] = semi_axes(shape);
+    let angle = (2.0 * shape[1]).atan2(shape[0] - shape[2]) / 2.0;
+    let shortest = [angle.cos(), angle.sin()];
+    // Perspective moves the label's centre off its ellipse's towards its far edge, along its shortest axis, by at most
+    // half the more it flattens it, a label being at most as wide as it is far from the camera.
+    let reach = 0.5 * (1.0 - (b / a).powi(2)).sqrt() + 0.02;
+    let near = |at: Vector| {
+        let off = sub(at, centre);
+        let distance = norm2(apply(to_circle, off)).sqrt();
+        distance < reach
+            && (distance < 0.02 || dot(off, shortest).abs() >= 0.94 * norm2(off).sqrt())
+    };
+    let radii = (0.15 * a) as usize..=(0.8 * a) as usize;
+    let (ring, ring_shape) = centres(&within, w, h, &radii, near)
+        .into_iter()
+        .filter_map(|peak| {
+            let (_, radius) = radius(&within, peak, &radii, 36, inside)?;
+            let ellipse = sample(&within, peak, radius, inside)?;
+            let ellipse = fit(&within, ellipse, 0.04)?;
+            let (coverage, _) = coverage(&within, ellipse, 36, inside);
+            (coverage >= 0.85 && near(ellipse.0)).then_some(ellipse)
+        })
+        .max_by(|a, b| semi_axes(a.1)[0].total_cmp(&semi_axes(b.1)[0]))?;
+    // Mapped onto the unit circle, the label's polar line of v is `v·x = 1`, the ring's `(x - m)ᵀ P (v - m) = 1`.
+    let m = apply(to_circle, sub(ring, centre));
+    let p = apply_both(to_ellipse, ring_shape);
+    let mut v = m;
+    for _ in 0..20 {
+        let ratio = 1.0 + dot(m, apply(p, sub(v, m)));
+        v = apply(inverse([p[0] - ratio, p[1], p[2] - ratio]), apply(p, m));
+    }
+    (v.iter().all(|c| c.is_finite()) && norm2(v).sqrt() < reach)
+        .then(|| add(centre, apply(to_ellipse, v)))
+}
+
+/// `M A M` for symmetric `M` and `A`.
+fn apply_both(m: Symmetric, a: Symmetric) -> Symmetric {
+    let column = |x: Vector| apply(m, apply(a, apply(m, x)));
+    let [xx, xy] = column([1.0, 0.0]);
+    let [_, yy] = column([0.0, 1.0]);
+    [xx, xy, yy]
+}
+
+fn blur(image: &[f32], w: usize, h: usize) -> Vec<f32> {
+    let at = |x: usize, y: usize| image[y.min(h - 1) * w + x.min(w - 1)];
+    let rows: Vec<f32> = (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            (at(x.saturating_sub(1), y) + 2.0 * at(x, y) + at(x + 1, y)) / 4.0
+        })
+        .collect();
+    let at = |x: usize, y: usize| rows[y.min(h - 1) * w + x];
+    (0..w * h)
+        .map(|i| {
+            let (x, y) = (i % w, i / w);
+            (at(x, y.saturating_sub(1)) + 2.0 * at(x, y) + at(x, y + 1)) / 4.0
+        })
+        .collect()
+}
+
+/// The crests of the image's sharpest edges, the strongest sixth in any of its `channels`, with the direction across
+/// them.
+fn edges(channels: &[Vec<f32>; 3], w: usize, h: usize) -> Vec<Edge> {
+    let gradients: Vec<(usize, usize, Vector)> = (1..h - 1)
+        .flat_map(|y| (1..w - 1).map(move |x| (x, y)))
+        .map(|(x, y)| {
+            let gradient = (channels.iter())
+                .map(|image| {
+                    let at = |x: usize, y: usize| image[y * w + x];
+                    [
+                        at(x + 1, y - 1) + 2.0 * at(x + 1, y) + at(x + 1, y + 1)
+                            - at(x - 1, y - 1)
+                            - 2.0 * at(x - 1, y)
+                            - at(x - 1, y + 1),
+                        at(x - 1, y + 1) + 2.0 * at(x, y + 1) + at(x + 1, y + 1)
+                            - at(x - 1, y - 1)
+                            - 2.0 * at(x, y - 1)
+                            - at(x + 1, y - 1),
+                    ]
+                })
+                .max_by(|a, b| norm2(*a).total_cmp(&norm2(*b)))
+                .unwrap();
+            (x, y, gradient)
+        })
+        .collect();
+    let mut magnitude = vec![0.0; w * h];
+    for &(x, y, gradient) in &gradients {
+        magnitude[y * w + x] = norm2(gradient).sqrt();
+    }
+    let mut sorted = magnitude.clone();
+    sorted.sort_by(f32::total_cmp);
+    // A flat image's noise is no edge.
+    let threshold = sorted[sorted.len() * 5 / 6].max(24.0);
+    (gradients.into_iter())
+        .filter_map(|(x, y, gradient)| {
+            let here = magnitude[y * w + x];
+            let normal = scale(gradient, 1.0 / here);
+            let [dx, dy] = normal.map(|v| v.round() as isize);
+            let along = |sign: isize| {
+                magnitude[(y as isize + sign * dy) as usize * w + (x as isize + sign * dx) as usize]
+            };
+            let (before, after) = (along(-1), along(1));
+            // The edge's crest across it, between pixels: the top of the parabola through the three magnitudes.
+            let crest = 0.5 * (before - after) / (before - 2.0 * here + after);
+            (here >= threshold && here >= before && here > after).then(|| Edge {
+                at: add([x as f32, y as f32], scale([dx as f32, dy as f32], crest)),
+                normal,
+            })
+        })
+        .collect()
+}
+
+/// The likeliest centres of round outlines that `keep` keeps, which each edge votes for at every radius across it.
+fn centres(
+    edges: &[Edge],
+    w: usize,
+    h: usize,
+    radii: &RangeInclusive<usize>,
+    keep: impl Fn(Vector) -> bool,
+) -> Vec<Vector> {
+    let mut votes = vec![0.0; w * h];
+    for edge in edges {
+        for radius in radii.clone() {
+            for sign in [-1.0, 1.0] {
+                let [x, y] = add(edge.at, scale(edge.normal, sign * radius as f32));
+                if (0.0..w as f32).contains(&x) && (0.0..h as f32).contains(&y) {
+                    votes[y as usize * w + x as usize] += 1.0;
+                }
+            }
+        }
+    }
+    let votes = blur(&blur(&votes, w, h), w, h);
+    let apart = (0.05 * w.min(h) as f32).powi(2);
+    let mut order: Vec<usize> = (0..w * h).collect();
+    order.sort_by(|&a, &b| votes[b].total_cmp(&votes[a]));
+    let mut peaks: Vec<Vector> = Vec::new();
+    for i in order {
+        let peak = [(i % w) as f32, (i / w) as f32];
+        if keep(peak) && peaks.iter().all(|&p| norm2(sub(p, peak)) > apart) {
+            peaks.push(peak);
+        }
+        if peaks.len() == 10 {
+            break;
+        }
+    }
+    peaks
+}
+
+/// The radius around `centre` whose circle the edges across it outline in the most of its `sectors` inside the image,
+/// and how many of those they do.
+fn radius(
+    edges: &[Edge],
+    centre: Vector,
+    radii: &RangeInclusive<usize>,
+    sectors: usize,
+    inside: impl Fn(Vector) -> bool,
+) -> Option<(f32, f32)> {
+    let mut drawn = vec![vec![false; sectors]; radii.end() + 2];
+    for edge in edges {
+        let offset = sub(edge.at, centre);
+        let distance = norm2(offset).sqrt();
+        let ring = distance.round() as usize;
+        if distance >= 1.0 && ring < drawn.len() && dot(edge.normal, offset).abs() > 0.9 * distance
+        {
+            drawn[ring][sector(offset, sectors)] = true;
+        }
+    }
+    (radii.clone())
+        .filter_map(|r| {
+            let visible: Vec<usize> = (0..sectors)
+                .filter(|&s| inside(add(centre, scale(direction(s, sectors), r as f32))))
+                .collect();
+            let hit = (visible.iter())
+                .filter(|&&s| (r.saturating_sub(1)..=r + 1).any(|r| drawn[r][s]))
+                .count();
+            (visible.len() >= sectors / 2).then_some((hit as f32 / visible.len() as f32, r as f32))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// Of the ellipses through five edges around the circle of `radius` at `centre`, one in each fifth of the way round
+/// where it can, the one the most edges outline: text inside a label's outline would draw a least-squares fit in.
+fn sample(
+    edges: &[Edge],
+    centre: Vector,
+    radius: f32,
+    inside: impl Fn(Vector) -> bool + Copy,
+) -> Option<Ellipse> {
+    let near: Vec<Edge> = (edges.iter())
+        .filter(|edge| {
+            let offset = sub(edge.at, centre);
+            let distance = norm2(offset).sqrt();
+            (distance / radius - 1.0).abs() < 0.35
+                && dot(edge.normal, offset).abs() > 0.7 * distance
+        })
+        .copied()
+        .collect();
+    let wedges: Vec<Vec<Vector>> = (0..5)
+        .map(|k| {
+            (near.iter())
+                .filter(|e| sector(sub(e.at, centre), 5) == k)
+                .map(|e| e.at)
+                .collect()
+        })
+        .filter(|wedge: &Vec<Vector>| !wedge.is_empty())
+        .collect();
+    if wedges.len() < 3 {
+        return None;
+    }
+    let mut seed = 0x9E37_79B9u32;
+    let mut pick = |n: usize| {
+        seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        (seed >> 8) as usize % n
+    };
+    (0..300)
+        .filter_map(|i| {
+            let points: Vec<Vector> = (0..5)
+                .map(|k| {
+                    let wedge = &wedges[(k + i) % wedges.len()];
+                    wedge[pick(wedge.len())]
+                })
+                .collect();
+            let ellipse = conic(&points)?;
+            let [a, b] = semi_axes(ellipse.1);
+            let (coverage, visible) = coverage(&near, ellipse, 90, inside);
+            (b / a >= 0.5 && a < 2.0 * radius && visible >= 0.5).then_some((coverage, ellipse))
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, ellipse)| ellipse)
+}
+
+/// The ellipse of least squares through the edges lying across `ellipse`'s outline, within `band` of its radius.
+fn fit(edges: &[Edge], (centre, shape): Ellipse, band: f32) -> Option<Ellipse> {
+    let points: Vec<Vector> = (edges.iter())
+        .filter(|edge| on_outline(edge, centre, shape, band))
+        .map(|edge| edge.at)
+        .collect();
+    if points.len() < 12 {
+        return None;
+    }
+    conic(&points)
+}
+
+/// The ellipse closest to `points`: the conic `A x² + B xy + C y² + D x + E y + F = 0` of least squares, with
+/// `A + C = 1`.
+fn conic(points: &[Vector]) -> Option<Ellipse> {
+    let count = points.len() as f32;
+    let mean = scale(
+        points.iter().fold([0.0, 0.0], |sum, &p| add(sum, p)),
+        1.0 / count,
+    );
+    let spread = (points.iter().map(|&p| norm2(sub(p, mean))).sum::<f32>() / count).sqrt();
+    let mut normal = [[0.0f64; 6]; 5];
+    for &p in points {
+        let [x, y] = scale(sub(p, mean), 1.0 / spread).map(f64::from);
+        let row = [x * x - y * y, x * y, x, y, 1.0, -y * y];
+        for (i, line) in normal.iter_mut().enumerate() {
+            for (j, cell) in line.iter_mut().enumerate() {
+                *cell += row[i] * row[j];
+            }
+        }
+    }
+    let [a, b, d, e, f] = solve(normal)?.map(|v| v as f32);
+    let conic = [a, b / 2.0, 1.0 - a];
+    let at = scale(apply(inverse(conic), [d / 2.0, e / 2.0]), -1.0);
+    let k = dot(at, apply(conic, at)) - f;
+    let shape = conic.map(|v| v / (k * spread * spread));
+    let positive = shape[0] > 0.0 && shape[0] * shape[2] - shape[1] * shape[1] > 0.0;
+    positive.then_some((add(mean, scale(at, spread)), shape))
+}
+
+/// Solves the 5 linear equations whose coefficients then right-hand side are `rows`, by Gaussian elimination.
+fn solve(mut rows: [[f64; 6]; 5]) -> Option<[f64; 5]> {
+    for i in 0..5 {
+        let pivot = (i..5).max_by(|&a, &b| rows[a][i].abs().total_cmp(&rows[b][i].abs()))?;
+        rows.swap(i, pivot);
+        if rows[i][i].abs() < 1e-9 {
+            return None;
+        }
+        let row = rows[i];
+        for below in &mut rows[i + 1..] {
+            let factor = below[i] / row[i];
+            for (cell, &above) in below.iter_mut().zip(&row).skip(i) {
+                *cell -= factor * above;
+            }
+        }
+    }
+    let mut solution = [0.0; 5];
+    for i in (0..5).rev() {
+        let known: f64 = (i + 1..5).map(|k| rows[i][k] * solution[k]).sum();
+        solution[i] = (rows[i][5] - known) / rows[i][i];
+    }
+    Some(solution)
+}
+
+/// Whether `edge` lies on the ellipse within `band` of its radius, across it.
+fn on_outline(edge: &Edge, centre: Vector, shape: Symmetric, band: f32) -> bool {
+    let offset = sub(edge.at, centre);
+    let across = apply(shape, offset);
+    (dot(offset, across).sqrt() - 1.0).abs() < band
+        && dot(edge.normal, across).abs() > 0.9 * norm2(across).sqrt()
+}
+
+/// How many of the ellipse's `sectors` inside the image its edges draw, and how many of them are inside.
+fn coverage(
+    edges: &[Edge],
+    (centre, shape): Ellipse,
+    sectors: usize,
+    inside: impl Fn(Vector) -> bool,
+) -> (f32, f32) {
+    let to_circle = root(shape);
+    let to_ellipse = inverse(to_circle);
+    let [_, b] = semi_axes(shape);
+    let mut hit = vec![false; sectors];
+    for edge in edges
+        .iter()
+        .filter(|edge| on_outline(edge, centre, shape, (2.0 / b).max(0.025)))
+    {
+        hit[sector(apply(to_circle, sub(edge.at, centre)), sectors)] = true;
+    }
+    let visible: Vec<usize> = (0..sectors)
+        .filter(|&s| inside(add(centre, apply(to_ellipse, direction(s, sectors)))))
+        .collect();
+    let drawn = visible.iter().filter(|&&s| hit[s]).count();
+    (
+        drawn as f32 / visible.len().max(1) as f32,
+        visible.len() as f32 / sectors as f32,
+    )
+}
+
+fn sector(offset: Vector, sectors: usize) -> usize {
+    let angle = offset[1].atan2(offset[0]).rem_euclid(TAU);
+    (angle / TAU * sectors as f32) as usize % sectors
+}
+
+fn direction(sector: usize, sectors: usize) -> Vector {
+    let angle = (sector as f32 + 0.5) * TAU / sectors as f32;
+    [angle.cos(), angle.sin()]
+}
+
+/// The longest then the shortest semi-axis of the ellipse `shape`.
+fn semi_axes([xx, xy, yy]: Symmetric) -> [f32; 2] {
+    let (mid, spread) = ((xx + yy) / 2.0, ((xx - yy) / 2.0).hypot(xy));
+    [1.0 / (mid - spread).sqrt(), 1.0 / (mid + spread).sqrt()]
+}
+
+/// The symmetric square root of a positive definite matrix: it maps the ellipse onto the unit circle unturned.
+fn root(m: Symmetric) -> Symmetric {
+    let det = (m[0] * m[2] - m[1] * m[1]).sqrt();
+    let t = (m[0] + m[2] + 2.0 * det).sqrt();
+    [(m[0] + det) / t, m[1] / t, (m[2] + det) / t]
+}
+
+fn inverse([xx, xy, yy]: Symmetric) -> Symmetric {
+    let det = xx * yy - xy * xy;
+    [yy / det, -xy / det, xx / det]
+}
+
+fn apply([xx, xy, yy]: Symmetric, [x, y]: Vector) -> Vector {
+    [xx * x + xy * y, xy * x + yy * y]
+}
+
+fn add(a: Vector, b: Vector) -> Vector {
+    [a[0] + b[0], a[1] + b[1]]
+}
+
+fn sub(a: Vector, b: Vector) -> Vector {
+    [a[0] - b[0], a[1] - b[1]]
+}
+
+fn scale(a: Vector, s: f32) -> Vector {
+    [a[0] * s, a[1] * s]
+}
+
+fn dot(a: Vector, b: Vector) -> f32 {
+    a[0] * b[0] + a[1] * b[1]
+}
+
+fn norm2(a: Vector) -> f32 {
+    dot(a, a)
+}

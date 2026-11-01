@@ -3,6 +3,7 @@
 pub mod album;
 pub mod contributions;
 pub mod inputs;
+pub mod label;
 pub mod levels;
 pub mod locked_groove;
 pub mod loudness;
