@@ -20,12 +20,15 @@ struct AlbumView: View {
     @State private var searching = false
     @State private var candidates: [Candidate]?
     @State private var undoable = false
-    @State private var choosingFile = false
     /// The cover, for the tracks played from their takes.
     @State private var artwork: Data?
     @Environment(\.webAuthenticationSession) private var session
     #if os(macOS)
     @State private var editing: Int?
+    /// Whose file importer the window's menu command shares: a second one on this page would not present.
+    @Environment(MacShell.self) private var shell
+    #else
+    @State private var choosingFile = false
     #endif
 
     var body: some View {
@@ -74,7 +77,9 @@ struct AlbumView: View {
                 await Task.detached { _ = try? ripper.measureGain(album: id) }.value
             }
         }
+        #if os(iOS)
         .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.audio]) { recorder.importSide($0, into: id) }
+        #endif
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {
@@ -303,7 +308,13 @@ struct AlbumView: View {
     }
 
     private var importLink: some View {
-        Button("Import side from file…", systemImage: "square.and.arrow.down.on.square") { choosingFile = true }
+        Button("Import side from file…", systemImage: "square.and.arrow.down.on.square") {
+            #if os(macOS)
+            shell.importSide()
+            #else
+            choosingFile = true
+            #endif
+        }
     }
 
     @ViewBuilder private func sides(_ album: Album) -> some View {

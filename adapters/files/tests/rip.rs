@@ -150,7 +150,7 @@ fn a_side_left_by_a_killed_app_is_found_again() {
 }
 
 #[test]
-fn an_imported_file_becomes_a_side_split_at_its_gap() {
+fn an_imported_file_becomes_a_side_split_at_its_gap_and_analysed() {
     let library = tempfile::tempdir().unwrap();
     let music = tempfile::tempdir().unwrap();
     let store = Arc::new(Files::new(library.path(), music.path()));
@@ -190,4 +190,5 @@ fn an_imported_file_becomes_a_side_split_at_its_gap() {
     let side = &album.sides[0];
     assert_eq!((side.frames, side.tracks.len()), (79 * 8000, 2));
     assert_eq!(store.levels(&id, &side.file).unwrap().len(), 79 * 20);
+    assert!(side.tracks.iter().all(|t| t.tuning_cents.is_some()));
 }

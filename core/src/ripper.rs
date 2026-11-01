@@ -18,6 +18,7 @@ use crate::album::{
     Album, BeatGrid, Export, Exported, Field, Format, LastExport, Side, SnapMode, Track,
     fingerprint, side_name,
 };
+use crate::inputs::MAX_RATE;
 use crate::levels::{
     self, LEVELS_PER_SECOND, Level, Meter, SILENCE_DB, Silence, db, quantile, window,
 };
@@ -679,8 +680,14 @@ impl Ripper {
     }
 
     /// Writes `audio` as a new side of `album`, as fast as it decodes, its levels and tracks found as a recording's:
-    /// it ends as `StopReason::EndOfFile`, and `stop` cancels it as it ends a recording.
+    /// it ends as `StopReason::EndOfFile`, and `stop` cancels it as it ends a recording. Never resampled, a file
+    /// above `MAX_RATE` is refused.
     pub fn import_side(&self, album: &str, audio: Audio) -> Result<()> {
+        ensure!(
+            audio.rate <= MAX_RATE,
+            "the file is at {} Hz, above the {MAX_RATE} Hz takes are kept at: convert it to {MAX_RATE} Hz first",
+            audio.rate
+        );
         self.open(album, None, 0, None, Some(audio))
     }
 
@@ -1243,40 +1250,7 @@ impl Ripper {
 
     /// Every track's tempo, key and tuning, in parallel, and each side's speed from them.
     pub fn analyse(&self, album: &str) -> Result<Album> {
-        let analysed = self.store.album(album)?;
-        let analyses: HashMap<_, _> = std::thread::scope(|scope| {
-            let analysers: Vec<_> = (analysed.sides.iter())
-                .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
-                .map(|(side, track)| {
-                    let analysis = scope.spawn(|| {
-                        analysis_of(
-                            self.store.as_ref(),
-                            &analysed.id,
-                            &side.file,
-                            side.rate,
-                            track,
-                        )
-                    });
-                    ((side.file.as_str(), track.start, track.end), analysis)
-                })
-                .collect();
-            (analysers.into_iter())
-                .map(|(track, analysis)| Ok((track, analysis.join().unwrap()?)))
-                .collect::<Result<_>>()
-        })?;
-        // Read again: the album may have been edited meanwhile, and only tracks left as they were are analysed.
-        let mut album = self.store.album(album)?;
-        for side in &mut album.sides {
-            for track in &mut side.tracks {
-                if let Some(analysis) = analyses.get(&(side.file.as_str(), track.start, track.end))
-                {
-                    analysed_as(track, analysis, side.rate);
-                }
-            }
-            side.speed = speed::check(side);
-        }
-        self.store.save(&album)?;
-        Ok(album)
+        analyse_sides(self.store.as_ref(), album, None)
     }
 
     /// Every searched catalogue's candidates, interleaved: one failing hides the others' only when all fail. Each
@@ -1814,6 +1788,38 @@ fn name(tracks: &mut [Track], named: &[&ReleaseTrack]) {
 }
 
 /// The tempo, key and tuning of `track` of the take `file` of `album`, at `rate`.
+/// The tempo, key and tuning of the tracks of `album`'s sides, those of the take `file` only when given, in parallel,
+/// and those sides' speed from them.
+fn analyse_sides(store: &dyn Store, album: &str, file: Option<&str>) -> Result<Album> {
+    let analysed = store.album(album)?;
+    let chosen = |side: &Side| file.is_none_or(|f| side.file == f);
+    let analyses: HashMap<_, _> = std::thread::scope(|scope| {
+        let analysers: Vec<_> = (analysed.sides.iter().filter(|s| chosen(s)))
+            .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
+            .map(|(side, track)| {
+                let analysis =
+                    scope.spawn(|| analysis_of(store, &analysed.id, &side.file, side.rate, track));
+                ((side.file.as_str(), track.start, track.end), analysis)
+            })
+            .collect();
+        (analysers.into_iter())
+            .map(|(track, analysis)| Ok((track, analysis.join().unwrap()?)))
+            .collect::<Result<_>>()
+    })?;
+    // Read again: the album may have been edited meanwhile, and only tracks left as they were are analysed.
+    let mut album = store.album(album)?;
+    for side in album.sides.iter_mut().filter(|s| chosen(s)) {
+        for track in &mut side.tracks {
+            if let Some(analysis) = analyses.get(&(side.file.as_str(), track.start, track.end)) {
+                analysed_as(track, analysis, side.rate);
+            }
+        }
+        side.speed = speed::check(side);
+    }
+    store.save(&album)?;
+    Ok(album)
+}
+
 fn analysis_of(
     store: &dyn Store,
     album: &str,
@@ -2088,7 +2094,14 @@ impl Writer {
             .and(logged)
             .context("the side is kept up to the failure")?;
         analysed.context("the side is saved, its tracks not analysed")?;
-        Ok(album)
+        match self.shared.stop_reason.get() {
+            // Decoded faster than it plays, a file is over before the live analysis reaches most of its tracks.
+            Some(StopReason::EndOfFile) => {
+                analyse_sides(self.store.as_ref(), &self.album, Some(&self.file))
+                    .context("the side is saved, its tracks not analysed")
+            }
+            _ => Ok(album),
+        }
     }
 }
 
