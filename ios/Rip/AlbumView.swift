@@ -582,7 +582,12 @@ private struct SideStrip: View {
         let playing = player.current.flatMap { songs.firstIndex(of: $0) }
         TimelineView(.animation(paused: playing == nil || !player.playing)) { _ in
             Waveform(peaks: peaks, cuts: side.tracks.dropFirst().map { Double($0.start) / Double(max(side.frames, 1)) },
-                     progress: playing.map { (Double(side.tracks[$0].start) + player.time * Double(side.rate)) / Double(max(side.frames, 1)) })
+                     played: playing.map {
+                         let (start, frames) = (Double(side.tracks[$0].start), Double(max(side.frames, 1)))
+                         // An item not ready yet has no time.
+                         let time = player.time.isFinite ? max(player.time, 0) : 0
+                         return start / frames..<(start + time * Double(side.rate)) / frames
+                     })
         }
             .frame(height: height)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = max($0, 1) }

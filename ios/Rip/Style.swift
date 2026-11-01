@@ -80,22 +80,23 @@ struct SongRow<Art: View, Trailing: View>: View {
     }
 }
 
-/// Levels as bars across the width, with a pink mark at each cut, a fraction of the width, and while it plays the
-/// part played tinted up to the playhead.
+/// Levels as bars across the width, with a pink mark at each cut, a fraction of the width, and while a track plays
+/// its part played tinted, from its start to the playhead.
 struct Waveform: View {
     let peaks: [Float]
     let cuts: [Double]
-    var progress: Double?
+    var played: Range<Double>?
 
     var body: some View {
         Canvas { context, size in
             let (mid, step) = (size.height / 2, size.width / CGFloat(max(peaks.count, 1)))
-            let playhead = progress.map { size.width * min(max($0, 0), 1) }
+            let tinted = played.map { size.width * $0.lowerBound..<size.width * min(max($0.upperBound, $0.lowerBound), 1) }
+            let playhead = tinted?.upperBound
             var (heard, played) = (Path(), Path())
             for (i, peak) in peaks.enumerated() {
                 let height = max(CGFloat(peak) * size.height, 1)
                 let bar = CGRect(x: CGFloat(i) * step, y: mid - height / 2, width: max(step - 0.5, 0.5), height: height)
-                if let playhead, bar.minX < playhead { played.addRect(bar) } else { heard.addRect(bar) }
+                if tinted?.contains(bar.minX) == true { played.addRect(bar) } else { heard.addRect(bar) }
             }
             context.fill(heard, with: .color(.primary.opacity(0.7)))
             context.fill(played, with: .color(.accentColor.opacity(0.75)))

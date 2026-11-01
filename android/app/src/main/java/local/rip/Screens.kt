@@ -584,24 +584,30 @@ private fun SideStrip(library: Library, playback: Playback, id: String, index: I
                 }
             },
         ),
-        playing?.let { (side.tracks[it].start.toFloat() + position * side.rate.toFloat() / 1000f) / side.frames.toFloat() },
+        playing?.let {
+            val start = side.tracks[it].start.toFloat() / side.frames.toFloat()
+            start to start + position * side.rate.toFloat() / 1000f / side.frames.toFloat()
+        },
     )
 }
 
-/** [peaks] as bars, with a line at each of [cuts], fractions of the width, and the part before [progress] tinted. */
+/**
+ * [peaks] as bars, with a line at each of [cuts], fractions of the width, and the part [played] of a track tinted,
+ * from its start to the playhead.
+ */
 @Composable
-private fun Waveform(peaks: List<Float>, cuts: List<Float>, bar: Color, cut: Color, cutWidth: Float, modifier: Modifier, progress: Float? = null) {
+private fun Waveform(peaks: List<Float>, cuts: List<Float>, bar: Color, cut: Color, cutWidth: Float, modifier: Modifier, played: Pair<Float, Float>? = null) {
     val playhead = MaterialTheme.colorScheme.onSurface
     Canvas(modifier) {
         val step = size.width / peaks.size
-        val played = progress?.let { size.width * it.coerceIn(0f, 1f) }
+        val tinted = played?.let { (from, to) -> size.width * from..size.width * to.coerceIn(from, 1f) }
         peaks.forEachIndexed { i, peak ->
             val height = maxOf(peak * size.height, 1f)
-            val color = if (played != null && i * step < played) cut.copy(alpha = 0.75f) else bar
+            val color = if (tinted != null && i * step in tinted) cut.copy(alpha = 0.75f) else bar
             drawRect(color, Offset(i * step, (size.height - height) / 2), Size(maxOf(step - 0.5f, 0.5f), height))
         }
         cuts.forEach { drawRect(cut, Offset(size.width * it - cutWidth / 2, 0f), Size(cutWidth, size.height)) }
-        played?.let { drawRect(playhead, Offset(it - 1f, 0f), Size(2f, size.height)) }
+        tinted?.let { drawRect(playhead, Offset(it.endInclusive - 1f, 0f), Size(2f, size.height)) }
     }
 }
 
