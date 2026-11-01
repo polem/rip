@@ -28,11 +28,11 @@ pub struct Playhead {
     pub processed: bool,
 }
 
-/// An album's normalising gain once measured, `None` when measuring failed.
+/// An album's normalising gain once measured, `None` when measuring failed: a side's take missing fails it every time.
 pub(crate) type Gain = OnceLock<Option<f32>>;
 
-/// Each album's gain by its tracks and their sounds, measuring or measured: playing again must not measure again.
-/// A failed one is let go for the next playback to measure again.
+/// Each album's gain by its tracks and their sounds, measuring or measured: the player opens a track again every
+/// few seconds, which must not measure again.
 pub(crate) type Gains = Mutex<HashMap<String, Arc<Gain>>>;
 
 pub(crate) struct Playing {
@@ -180,7 +180,7 @@ impl Feed {
 
 /// The album's normalising gain, measured as export does on a thread of its own the first time: on a phone it takes
 /// long enough that playback starts without it.
-pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Arc<Gains>) -> Arc<Gain> {
+pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Gains) -> Arc<Gain> {
     let sound = |track: &Track| track.sound.unwrap_or(album.sound);
     let tracks: Vec<_> = (album.sides.iter())
         .flat_map(|side| side.tracks.iter().map(move |track| (side, track)))
@@ -200,13 +200,8 @@ pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Arc<Gain
         return Arc::clone(gain);
     }
     let gain = Arc::new(Gain::new());
-    measured.insert(key.clone(), Arc::clone(&gain));
-    let (store, id, gains, set) = (
-        Arc::clone(store),
-        album.id.clone(),
-        Arc::clone(gains),
-        Arc::clone(&gain),
-    );
+    measured.insert(key, Arc::clone(&gain));
+    let (store, id, set) = (Arc::clone(store), album.id.clone(), Arc::clone(&gain));
     std::thread::spawn(move || {
         let peaks = std::thread::scope(|scope| {
             let measures: Vec<_> = (tracks.iter())
@@ -223,9 +218,6 @@ pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Arc<Gain
                 .collect::<Result<Vec<_>>>()
         });
         let gain = peaks.map(|p| normalising_gain(p.into_iter().fold(0.0, f32::max)));
-        if gain.is_err() {
-            gains.lock().unwrap().remove(&key);
-        }
         set.set(gain.ok()).unwrap();
     });
     gain
@@ -263,7 +255,7 @@ impl TrackWav {
         album: &Album,
         (side, track): (usize, usize),
         offset: u64,
-        gains: &Arc<Gains>,
+        gains: &Gains,
     ) -> Result<Self> {
         let side = album.sides.get(side).context("no such side")?;
         let track = side.tracks.get(track).context("no such track")?;
