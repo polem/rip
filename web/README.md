@@ -30,5 +30,7 @@ Tests: `pnpm test` (unit), `pnpm e2e` (Playwright, headless, with the installed 
   start and writes the files a call changed once it returns. IndexedDB has no synchronous reads at all.
 - Catalogues are asked through the app's server (`/api/discogs/…`, `/api/musicbrainz/…`, `/api/image`), which
   holds the keys; the worker waits on those requests, which a Web Worker may.
-- A side is kept as 24-bit FLAC; a whole album's processed tracks are held in memory while it exports, within
-  the 4 GB wasm can address.
+- A side is kept as 24-bit FLAC; a whole album's processed tracks are held in memory while it exports, as is a
+  recording until it stops. wasm addresses 4 GB: enough for a 44.1 or 48 kHz album, not for a long 96 kHz one.
+- Recording buffers the input in the page and splits the side once stopped, not as it goes.
+- One tab at a time: OPFS sync access handles are exclusive, so a second tab cannot open the library.

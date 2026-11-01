@@ -120,16 +120,20 @@ impl Rip {
 
     /// Makes `frames`, interleaved stereo at `rate`, a new side of `album`, split into tracks.
     pub fn record_side(&self, id: &str, rate: u32, frames: Vec<f32>) -> JsResult<JsValue> {
-        let frames: Vec<[f32; 2]> = frames.as_chunks::<2>().0.to_vec();
+        let length = frames.len() / 2;
+        let mut at = 0;
+        // Chunked as decoded, without copying a side that may be a gigabyte whole again.
+        let pcm = std::iter::from_fn(move || {
+            let end = (at + 2 * 4096).min(2 * length);
+            let chunk = frames[at..end].as_chunks::<2>().0.to_vec();
+            at = end;
+            (!chunk.is_empty()).then_some(Ok(chunk))
+        });
         let audio = Audio {
             rate,
-            frames: Some(frames.len() as u64),
+            frames: Some(length as u64),
             lossy: false,
-            pcm: Box::new(
-                (frames.chunks(4096).map(|c| Ok(c.to_vec())))
-                    .collect::<Vec<_>>()
-                    .into_iter(),
-            ),
+            pcm: Box::new(pcm),
         };
         self.take(id, Ok(audio))
     }

@@ -43,7 +43,8 @@ export class Recorder {
         channelCount: { ideal: 2 * (pair + 1) },
       },
     })
-    const context = new AudioContext()
+    // At the input's own rate when the browser tells it: else Chrome resamples it to the output's.
+    const context = new AudioContext({ sampleRate: stream.getAudioTracks()[0].getSettings().sampleRate })
     await context.audioWorklet.addModule(worklet)
     const source = context.createMediaStreamSource(stream)
     const channels = stream.getAudioTracks()[0].getSettings().channelCount ?? source.channelCount

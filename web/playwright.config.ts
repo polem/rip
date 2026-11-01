@@ -12,7 +12,6 @@ export default defineConfig({
     // A beeping fake microphone, allowed without asking.
     launchOptions: { args: ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream'] },
   },
-  outputDir: process.env.SCREENSHOTS ?? 'test-results',
   webServer: {
     command: `pnpm exec vite dev --port ${PORT} --strictPort`,
     port: PORT,

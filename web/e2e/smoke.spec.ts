@@ -40,7 +40,7 @@ function side() {
   return wav
 }
 
-test('a record made of an imported side splits into its tracks, exports, edits, plays and takes a sound', async ({
+test('a record made of an imported side splits into its tracks, survives a reload, exports FLAC and ALAC, edits, plays and takes a sound', async ({
   page,
 }) => {
   await page.goto('/records')
@@ -53,12 +53,23 @@ test('a record made of an imported side splits into its tracks, exports, edits, 
   await expect(page.getByText('1:19 · 2 tracks')).toBeVisible()
   await page.screenshot({ path: `${shots}/record.png`, fullPage: true })
 
+  await page.reload()
+  await expect(page.getByText('1:19 · 2 tracks')).toBeVisible({ timeout: 30_000 })
+
   const download = page.waitForEvent('download', { timeout: 120_000 })
   await page.getByRole('button', { name: 'Export', exact: true }).click()
   const zip = unzipSync(await readFile(await (await download).path()))
   const tracks = Object.keys(zip).filter((path) => path.endsWith('.flac'))
   expect(tracks).toHaveLength(2)
   expect(new TextDecoder().decode(zip[tracks[0]].subarray(0, 4))).toBe('fLaC')
+
+  await page.getByRole('button', { name: 'ALAC' }).click()
+  const alac = page.waitForEvent('download', { timeout: 120_000 })
+  await page.getByRole('button', { name: 'Export', exact: true }).click()
+  const m4a = unzipSync(await readFile(await (await alac).path()))
+  const songs = Object.keys(m4a).filter((path) => path.endsWith('.m4a'))
+  expect(songs).toHaveLength(2)
+  expect(new TextDecoder().decode(m4a[songs[0]].subarray(4, 8))).toBe('ftyp')
 
   const waveform = page.getByTestId('waveform')
   const box = (await waveform.boundingBox())!
