@@ -1,5 +1,6 @@
 #if os(macOS)
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// The window's sidebar selection and detail stack, which the menus act on too.
 @MainActor @Observable final class MacShell {
@@ -17,6 +18,9 @@ import SwiftUI
     /// In the Records list.
     var selected: String?
     var deleting: Album?
+    /// Asked by the Import Side command, for the record it was asked on.
+    var choosingFile = false
+    private(set) var importingInto: String?
 
     init(library: Library, recorder: Recorder) {
         (self.library, self.recorder) = (library, recorder)
@@ -55,6 +59,13 @@ import SwiftUI
 
     var canRecord: Bool { recorder.album != nil || record != nil }
 
+    func importSide() {
+        importingInto = record?.id
+        choosingFile = importingInto != nil
+    }
+
+    var canImport: Bool { recorder.album == nil && record != nil }
+
     func export() {
         if let record, canExport(record) { library.export(record.id) }
     }
@@ -67,6 +78,7 @@ struct MacCommands: Commands {
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
             Button("New Record") { shell.newRecord() }.keyboardShortcut("n")
+            Button("Import Side…") { shell.importSide() }.keyboardShortcut("i").disabled(!shell.canImport)
         }
         ImportFromDevicesCommands()
         CommandGroup(after: .textEditing) {
@@ -179,6 +191,9 @@ struct MacRootView: View {
             }
         } message: { _ in
             Text("Its recorded sides and photos are deleted. Exported tracks stay in your music folder.")
+        }
+        .fileImporter(isPresented: $shell.choosingFile, allowedContentTypes: [.audio]) { picked in
+            if let id = shell.importingInto { recorder.importSide(picked, into: id) }
         }
         .libraryAlerts(library)
         .task(id: library.exporting.count) { await music.load(library.musicFolders) }

@@ -255,6 +255,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val identification = remember(id) { Identification(library, context, id, scope) }
+    val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { library.recorder.importSide(id, it) } }
     var analysing by remember { mutableStateOf(false) }
     var confirmingSubmission by remember { mutableStateOf(false) }
     var submitting by remember { mutableStateOf(false) }
@@ -332,7 +333,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
                 }
             }
             when (tab) {
-                0 -> AlbumSides(library, music, playback, album, record, openSide)
+                0 -> AlbumSides(library, music, playback, album, record, { pickFile.launch(arrayOf("audio/*")) }, openSide)
                 1 -> AlbumDetails(library, album, identification)
                 else -> {
                     SoundControls(album.sound) { sound -> library.change { it.setSound(id, null, sound) } }
@@ -427,6 +428,12 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, iden
             )
             Spacer(Modifier.height(4.dp))
             when {
+                library.recorder.album == album.id && library.recorder.importing != null -> {
+                    val recorder = library.recorder
+                    Text("Importing side ${sideName(recorder.side.toUInt())}…", style = MaterialTheme.typography.bodySmall)
+                    recorder.imported?.let { LinearProgressIndicator({ it }, Modifier.fillMaxWidth()) } ?: LinearProgressIndicator(Modifier.fillMaxWidth())
+                    TextButton({ recorder.stop(cancel = true) }, enabled = !recorder.busy) { Text("Cancel") }
+                }
                 library.recorder.album != null || album.sides.isEmpty() -> Button(record) {
                     val recorder = library.recorder
                     Text(
@@ -467,7 +474,7 @@ private fun AlbumHeader(library: Library, album: Album, record: () -> Unit, iden
 }
 
 @Composable
-private fun AlbumSides(library: Library, music: Music, playback: Playback, album: Album, record: () -> Unit, openSide: (Int) -> Unit) {
+private fun AlbumSides(library: Library, music: Music, playback: Playback, album: Album, record: () -> Unit, importFile: () -> Unit, openSide: (Int) -> Unit) {
     val secondary = MaterialTheme.colorScheme.onSurfaceVariant
     val cover = remember(album.cover) { library.cover(album)?.takeIf { it.exists() }?.readBytes() }
     val items = trackItems(library, music, album, cover)
@@ -516,7 +523,10 @@ private fun AlbumSides(library: Library, music: Music, playback: Playback, album
         }
         HorizontalDivider(Modifier.padding(top = 8.dp))
     }
-    Button(record, Modifier.padding(top = 16.dp)) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+    Row(Modifier.padding(top = 16.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Button(record) { Text("Record side ${sideName(album.sides.size.toUInt())}") }
+        if (library.recorder.album == null) OutlinedButton(importFile) { Text("Import side from file…") }
+    }
 }
 
 fun exportedArtist(album: Album) = album.artist.trim().ifEmpty { "Unknown Artist" }

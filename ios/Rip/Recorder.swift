@@ -29,6 +29,10 @@ import UIKit
     private(set) var stops = 0
     /// The record screen is showing, which the banner then leaves to it.
     var onScreen = false
+    /// The audio file being imported as the side, instead of the input.
+    private(set) var importing: Import?
+    /// The picked file, readable until its import stops.
+    private var scoped: URL?
     private var classifier: MusicClassifier?
     private var polling: Task<Void, Never>?
 
@@ -183,6 +187,38 @@ import UIKit
         }
     }
 
+    /// Imports the audio file picked as the next side of `album`, as a recorded one: no sound classifier, it would
+    /// fall behind a file decoded faster than it plays.
+    func importSide(_ picked: Result<URL, any Error>, into album: String) {
+        guard !recording, !busy, let url = library.run({ try picked.get() }) else { return }
+        busy = true
+        let scoped = url.startAccessingSecurityScopedResource() ? url : nil
+        Task { [ripper = library.ripper] in
+            defer { busy = false }
+            do {
+                let side = UInt32(library.album(album)?.sides.count ?? 0)
+                let path = url.path(percentEncoded: false)
+                importing = try await Task.detached { try ripper.importSide(album: album, path: path) }.value
+                (self.album, self.side, self.scoped, peaks, drawn) = (album, side, scoped, [], 0)
+                if importing?.lossy == true {
+                    library.notice = "\(url.lastPathComponent) is MP3 or AAC: the side is not lossless"
+                }
+                recording = true
+                setIdleTimer(disabled: true)
+                polling = Task { await poll(album) }
+            } catch {
+                scoped?.stopAccessingSecurityScopedResource()
+                library.error = "\(error)"
+            }
+        }
+    }
+
+    /// The share of the file imported so far, when its length is known.
+    var imported: Double? {
+        guard let frames = importing?.frames, frames > 0, let status else { return nil }
+        return min(Double(status.frames) / Double(frames), 1)
+    }
+
     private func poll(_ album: String) async {
         while recording, !Task.isCancelled {
             let status = library.ripper.status()
@@ -225,7 +261,8 @@ import UIKit
         status = nil
     }
 
-    func stop(_ reason: StopReason? = nil) {
+    /// Ends the side; a cancelled import's is deleted.
+    func stop(_ reason: StopReason? = nil, cancel: Bool = false) {
         guard let album else { return }
         polling?.cancel()
         recording = false
@@ -233,15 +270,19 @@ import UIKit
         setIdleTimer(disabled: false)
         classifier?.finish()
         classifier = nil
-        Task {
-            await library.changeDetached { try $0.stop() }
-            AudioSession.endCapture()
-            status = nil
+        Task { [side] in
+            await library.changeDetached { ripper in
+                let stopped = try ripper.stop()
+                return cancel ? try ripper.deleteSide(album: album, side: side) : stopped
+            }
+            if importing == nil { AudioSession.endCapture() }
+            scoped?.stopAccessingSecurityScopedResource()
+            (importing, scoped, status) = (nil, nil, nil)
             switch reason {
             case .silence: library.notice = "Stopped after \(library.stopAfterSilence) s of silence"
             case .lockedGroove: library.notice = "Stopped at the run-out groove"
             case .unplugged: library.notice = "Stopped: the input was unplugged"
-            case nil: break
+            case .endOfFile, nil: break
             }
             // The new side is then named and cut after the sleeve's tracklist.
             if library.album(album)?.photos.contains(where: { !$0.lines.isEmpty }) == true {

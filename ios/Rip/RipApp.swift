@@ -124,7 +124,7 @@ private struct RootView: View {
         if let album = recorder.album, recorder.recording, !recorder.onScreen {
             Button {
                 tab = .records
-                records = [.album(album), .record(album)]
+                records = recorder.importing != nil ? [.album(album)] : [.album(album), .record(album)]
             } label: {
                 HStack(spacing: 8) {
                     if recorder.waiting {
@@ -146,6 +146,9 @@ private struct RootView: View {
 
     private var bannerText: String {
         guard let status = recorder.status, !recorder.waiting else { return "Waiting for the record…" }
+        if recorder.importing != nil {
+            return "Importing side \(sideName(index: recorder.side))" + (recorder.imported.map { " · \(Int($0 * 100))%" } ?? "")
+        }
         return "Recording side \(sideName(index: recorder.side)) · \(duration(frames: status.frames, rate: status.rate))"
     }
 }

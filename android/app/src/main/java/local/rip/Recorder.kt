@@ -1,6 +1,8 @@
 package local.rip
 
 import android.content.Context
+import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -8,6 +10,7 @@ import androidx.compose.runtime.setValue
 import kotlinx.coroutines.MainScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import uniffi.rip_ffi.Import
 import uniffi.rip_ffi.Input
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.StopReason
@@ -47,6 +50,15 @@ class Recorder(private val context: Context, private val library: Library) {
         private set
     /** Told the album whose side stopped. */
     var stopped: ((String) -> Unit)? = null
+    /** The audio file being imported as the side, instead of the input. */
+    var importing by mutableStateOf<Import?>(null)
+        private set
+    /** The picked file, read through until its import stops. */
+    private var file: ParcelFileDescriptor? = null
+
+    /** The share of the file imported so far, when its length is known. */
+    val imported: Float?
+        get() = importing?.frames?.takeIf { it > 0uL }?.let { frames -> status?.let { minOf(it.frames.toFloat() / frames.toFloat(), 1f) } }
 
     /** Nothing is taken yet. */
     val armed get() = recording && status?.armed == true
@@ -119,6 +131,29 @@ class Recorder(private val context: Context, private val library: Library) {
         }
     }
 
+    /**
+     * Imports the audio file [uri] as the next side of [id], as a recorded one. Read by its descriptor's path: a picked
+     * document's provider gives no file path.
+     */
+    fun importSide(id: String, uri: Uri) {
+        if (album != null) return
+        album = id
+        busy = true
+        side = library.album(id)?.sides?.size ?: 0
+        peaks = emptyList()
+        drawn = 0uL
+        scope.launch {
+            importing = library.background {
+                val opened = context.contentResolver.openFileDescriptor(uri, "r")!!.also { file = it }
+                it.importSide(id, "/proc/self/fd/${opened.fd}")
+            }
+            if (importing?.lossy == true) library.notice = "This file is MP3 or AAC: the side is not lossless"
+            recording = importing != null
+            busy = false
+            if (recording) poll(id) else close()
+        }
+    }
+
     private fun poll(id: String) = scope.launch {
         while (recording) {
             val s = library.ripper.status()
@@ -138,12 +173,17 @@ class Recorder(private val context: Context, private val library: Library) {
         listening = false
     }
 
-    fun stop(reason: StopReason? = null) {
+    /** Ends the side; a cancelled import's is deleted. */
+    fun stop(reason: StopReason? = null, cancel: Boolean = false) {
         val id = album ?: return
+        val side = side.toUInt()
         recording = false
         busy = true
         scope.launch {
-            library.changeInBackground { it.stop() }
+            library.changeInBackground {
+                val stopped = it.stop()
+                if (cancel) it.deleteSide(id, side) else stopped
+            }
             close()
             // The new side is then named and cut after the sleeve's tracklist.
             if (library.album(id)?.photos?.any { it.lines.isNotEmpty() } == true) library.readSleeve(id)
@@ -151,7 +191,7 @@ class Recorder(private val context: Context, private val library: Library) {
                 StopReason.SILENCE -> library.notice = "Stopped after ${library.stopAfterSilence} s of silence"
                 StopReason.LOCKED_GROOVE -> library.notice = "Stopped at the run-out groove"
                 StopReason.UNPLUGGED -> library.notice = "Stopped: the input was unplugged"
-                null -> {}
+                StopReason.END_OF_FILE, null -> {}
             }
             stopped?.invoke(id)
         }
@@ -170,6 +210,9 @@ class Recorder(private val context: Context, private val library: Library) {
 
     private fun close() {
         RecordingService.stop(context)
+        file?.close()
+        file = null
+        importing = null
         album = null
         listening = false
         status = null

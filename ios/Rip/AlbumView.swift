@@ -1,5 +1,6 @@
 import AuthenticationServices
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct AlbumView: View {
     @Environment(Library.self) private var library
@@ -19,6 +20,7 @@ struct AlbumView: View {
     @State private var searching = false
     @State private var candidates: [Candidate]?
     @State private var undoable = false
+    @State private var choosingFile = false
     /// The cover, for the tracks played from their takes.
     @State private var artwork: Data?
     @Environment(\.webAuthenticationSession) private var session
@@ -72,6 +74,7 @@ struct AlbumView: View {
                 await Task.detached { _ = try? ripper.measureGain(album: id) }.value
             }
         }
+        .fileImporter(isPresented: $choosingFile, allowedContentTypes: [.audio]) { recorder.importSide($0, into: id) }
         .sheet(isPresented: Binding(get: { candidates != nil }, set: { if !$0 { candidates = nil } })) {
             NavigationStack {
                 Form {
@@ -280,15 +283,27 @@ struct AlbumView: View {
         player.play(queue, from: queue.firstIndex(of: song)!, at: seconds)
     }
 
-    /// One side at a time: another record's recording is reached from here too.
-    private func recordLink(_ album: Album) -> some View {
+    /// One side at a time: another record's recording is reached from here too, this one's import shows how far it is.
+    @ViewBuilder private func recordLink(_ album: Album) -> some View {
         let other = recorder.album.flatMap { $0 == id ? nil : $0 }
-        return NavigationLink(value: Route.record(other ?? id)) {
-            Label(other != nil ? "Go to the recording"
-                  : recorder.album == id && recorder.recording ? "Recording side \(sideName(index: recorder.side))"
-                  : "Record side \(sideName(index: UInt32(album.sides.count)))",
-                  systemImage: "record.circle")
+        if other == nil, recorder.importing != nil {
+            HStack {
+                ProgressView(value: recorder.imported) { Text("Importing side \(sideName(index: recorder.side))…").font(.caption) }
+                    .frame(minWidth: 160)
+                Button("Cancel", role: .cancel) { recorder.stop(cancel: true) }.disabled(recorder.busy)
+            }
+        } else {
+            NavigationLink(value: Route.record(other ?? id)) {
+                Label(other != nil ? "Go to the recording"
+                      : recorder.album == id && recorder.recording ? "Recording side \(sideName(index: recorder.side))"
+                      : "Record side \(sideName(index: UInt32(album.sides.count)))",
+                      systemImage: "record.circle")
+            }
         }
+    }
+
+    private var importLink: some View {
+        Button("Import side from file…", systemImage: "square.and.arrow.down.on.square") { choosingFile = true }
     }
 
     @ViewBuilder private func sides(_ album: Album) -> some View {
@@ -339,7 +354,10 @@ struct AlbumView: View {
                 }
             }
         }
-        Section { recordLink(album) }
+        Section {
+            recordLink(album)
+            if recorder.album == nil { importLink }
+        }
     }
 
     @ViewBuilder private func details(_ album: Album) -> some View {
@@ -685,6 +703,7 @@ extension AlbumView {
         HStack(alignment: .top, spacing: 10) {
             primaryAction(album).fixedSize()
             if recorder.album == nil, !album.sides.isEmpty { recordLink(album).fixedSize() }
+            if recorder.album == nil { importLink.fixedSize() }
             if all {
                 Menu(album.format == .flac ? "FLAC" : "ALAC") {
                     Picker("Export as", selection: formatBinding(album)) {
@@ -751,7 +770,12 @@ extension AlbumView {
                 }
             }
             if recorder.album == nil, !album.sides.isEmpty {
-                recordLink(album).buttonStyle(.bordered).controlSize(.large)
+                HStack {
+                    recordLink(album)
+                    importLink
+                }
+                .buttonStyle(.bordered)
+                .controlSize(.large)
             }
         }
     }
