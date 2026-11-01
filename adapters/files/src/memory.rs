@@ -11,7 +11,7 @@ use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
 use rip_core::{Album, Candidate, Export, Level, Second};
 
-use crate::{CHUNK_FRAMES, COLLECTION, flac, levels, quantise, tag};
+use crate::{CHUNK_FRAMES, COLLECTION, flac, levels, quantise, tag, wav};
 
 type Load = Box<dyn Fn(&str) -> Result<Vec<u8>> + Send + Sync>;
 
@@ -95,6 +95,31 @@ impl Memory {
         self.library.lock().unwrap().put(path, bytes);
     }
 
+    /// The take's rate and frames.
+    fn spec(&self, album: &str, file: &str) -> Result<(u32, u64)> {
+        let take = self.file(&format!("{album}/{file}"))?;
+        if wav::is_wav(file) {
+            return wav::spec(&take[..]);
+        }
+        flac::spec(&mut &take[..])
+    }
+
+    fn read_take(
+        &self,
+        album: &str,
+        file: &str,
+        start: u64,
+        frames: u64,
+        at_once: usize,
+        chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
+    ) -> Result<u64> {
+        let take = Cursor::new(self.file(&format!("{album}/{file}"))?);
+        if wav::is_wav(file) {
+            return wav::read(take, start, frames, at_once, chunk);
+        }
+        flac::read(Box::new(take), start, frames, at_once, chunk)
+    }
+
     fn album_at(&self, path: &str) -> Result<Album> {
         serde_json::from_slice(&self.file(path)?).with_context(|| path.to_string())
     }
@@ -155,7 +180,7 @@ impl Store for Memory {
     }
 
     fn take_frames(&self, album: &str, file: &str) -> Result<u64> {
-        Ok(flac::spec(&mut &self.file(&format!("{album}/{file}"))?[..])?.1)
+        Ok(self.spec(album, file)?.1)
     }
 
     fn read(
@@ -166,8 +191,7 @@ impl Store for Memory {
         frames: u64,
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
-        let take = Cursor::new(self.file(&format!("{album}/{file}"))?);
-        flac::read(Box::new(take), start, frames, CHUNK_FRAMES, &mut |frames| {
+        self.read_take(album, file, start, frames, CHUNK_FRAMES, &mut |frames| {
             chunk(frames);
             Ok(())
         })?;
@@ -187,8 +211,7 @@ impl Store for Memory {
         export: &Export,
         measure: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<Box<dyn Processed + 'a>> {
-        let take = self.file(&format!("{album}/{}", export.file))?;
-        let (rate, _) = flac::spec(&mut &take[..])?;
+        let (rate, _) = self.spec(album, &export.file)?;
         let mut processor = Processor::new(rate, &export.sound);
         let (mut kept, mut out) = (Vec::new(), Vec::new());
         let mut keep = |out: &mut Vec<[f32; 2]>| {
@@ -196,12 +219,18 @@ impl Store for Memory {
             kept.append(out);
         };
         let frames = export.end - export.start;
-        let take = Box::new(Cursor::new(take));
-        let read = flac::read(take, export.start, frames, rate as usize, &mut |frames| {
-            processor.process(frames, &mut out);
-            keep(&mut out);
-            Ok(())
-        })?;
+        let read = self.read_take(
+            album,
+            &export.file,
+            export.start,
+            frames,
+            rate as usize,
+            &mut |frames| {
+                processor.process(frames, &mut out);
+                keep(&mut out);
+                Ok(())
+            },
+        )?;
         ensure!(read == frames, "the take ends before the track");
         processor.finish(&mut out);
         keep(&mut out);

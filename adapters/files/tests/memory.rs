@@ -57,3 +57,35 @@ fn an_album_the_host_stored_is_read_from_it_when_first_asked_and_its_deletion_ha
     assert!(memory.albums().unwrap().is_empty());
     assert_eq!(memory.changed(), vec![("7/album.json".to_string(), None)]);
 }
+
+#[test]
+fn a_wav_take_the_host_stored_reads() {
+    let mut wav = std::io::Cursor::new(Vec::new());
+    let spec = hound::WavSpec {
+        channels: 2,
+        sample_rate: 48_000,
+        bits_per_sample: 24,
+        sample_format: hound::SampleFormat::Int,
+    };
+    let mut writer = hound::WavWriter::new(&mut wav, spec).unwrap();
+    for i in 0..1000 {
+        writer.write_sample(i * 1000).unwrap();
+        writer.write_sample(-4_194_304).unwrap();
+    }
+    writer.finalize().unwrap();
+    let bytes = wav.into_inner();
+    let memory = Memory::new(["1/side-a.wav".to_string()], move |_| Ok(bytes.clone()));
+
+    assert_eq!(memory.take_frames("1", "side-a.wav").unwrap(), 1000);
+    let mut read = Vec::new();
+    memory
+        .read("1", "side-a.wav", 10, 990, &mut |f| {
+            read.extend_from_slice(f)
+        })
+        .unwrap();
+    assert_eq!(read.len(), 990);
+    assert_eq!(
+        read[0],
+        [10_000.0 / 8_388_607.0, -4_194_304.0 / 8_388_607.0]
+    );
+}

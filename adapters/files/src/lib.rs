@@ -8,6 +8,7 @@ mod flac;
 mod levels;
 mod memory;
 mod tags;
+mod wav;
 
 pub use audio::decode_audio;
 #[cfg(feature = "disk")]

@@ -7,14 +7,13 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
-use hound::WavReader;
 use rip_core::levels::Meter;
 use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
 use rip_core::{Album, Candidate, Export, Level, Second};
 use tempfile::NamedTempFile;
 
-use crate::{COLLECTION, FULL_SCALE, flac, levels, quantise, tag};
+use crate::{COLLECTION, flac, levels, quantise, tag, wav};
 
 /// The prefix of the temporary files holding processed tracks until they are exported.
 const PROCESSED: &str = ".processed-";
@@ -249,16 +248,15 @@ impl TakeWriter for Take {
 }
 
 fn is_wav(take: &Path) -> bool {
-    take.extension().is_some_and(|e| e == "wav")
+    wav::is_wav(&take.to_string_lossy())
 }
 
 /// The take's rate and readable frames.
 fn spec(take: &Path) -> Result<(u32, u64)> {
-    if !is_wav(take) {
-        return flac::spec(&mut File::open(take)?).with_context(|| take.display().to_string());
+    if is_wav(take) {
+        return wav::spec(BufReader::new(File::open(take)?));
     }
-    let wav = WavReader::open(take)?;
-    Ok((wav.spec().sample_rate, wav.duration().into()))
+    flac::spec(&mut File::open(take)?).with_context(|| take.display().to_string())
 }
 
 /// Hands `frames` of `take` from frame `start` to `chunk`, `at_once` at a time: how many there were.
@@ -269,27 +267,17 @@ fn read_take(
     at_once: usize,
     chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<u64> {
-    if !is_wav(take) {
-        return flac::read(Box::new(File::open(take)?), start, frames, at_once, chunk)
-            .with_context(|| take.display().to_string());
+    if is_wav(take) {
+        return wav::read(
+            BufReader::new(File::open(take)?),
+            start,
+            frames,
+            at_once,
+            chunk,
+        );
     }
-    let mut reader = WavReader::open(take)?;
-    reader.seek(u32::try_from(start)?)?;
-    let mut samples = reader.samples::<i32>().take(2 * usize::try_from(frames)?);
-    let mut buffer = Vec::with_capacity(2 * at_once);
-    let mut read = 0;
-    loop {
-        buffer.clear();
-        for sample in samples.by_ref().take(2 * at_once) {
-            buffer.push(sample? as f32 / FULL_SCALE);
-        }
-        if buffer.is_empty() {
-            return Ok(read);
-        }
-        let frames = buffer.as_chunks::<2>().0;
-        read += frames.len() as u64;
-        chunk(frames)?;
-    }
+    flac::read(Box::new(File::open(take)?), start, frames, at_once, chunk)
+        .with_context(|| take.display().to_string())
 }
 
 /// A processed track, kept in a temporary file of the album's folder until exported.
