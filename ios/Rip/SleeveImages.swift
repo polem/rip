@@ -59,6 +59,14 @@ struct PhotoStrip: View {
         } message: { _ in
             Text("The photo is removed from the album.")
         }
+        // Labels photographed before they were cropped get their crop the first time they are shown.
+        .task(id: album.id) {
+            for (index, photo) in album.photos.enumerated() {
+                guard case .label = photo.kind, photo.crop == nil, let file = photo.file else { continue }
+                let url = library.file(album, file)
+                await crop(UInt32(index), of: photo.kind, in: album.id, library: library) { CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) }
+            }
+        }
         #if os(iOS)
         .fullScreenCover(isPresented: Binding(get: { viewing != nil }, set: { if !$0 { viewing = nil } })) {
             PhotoViewer(id: album.id, index: $viewing, kinds: kinds, set: set, delete: delete)
@@ -81,7 +89,7 @@ struct PhotoStrip: View {
         guard let file = album.photos[index].file else { return changed() }
         let url = library.file(album, file)
         Task { [id = album.id] in
-            await crop(UInt32(index), of: kind, in: id, library: library) { CIImage(contentsOf: url) }
+            await crop(UInt32(index), of: kind, in: id, library: library) { CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) }
             changed()
         }
     }
