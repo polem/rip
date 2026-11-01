@@ -13,7 +13,7 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
     let library = tempfile::tempdir().unwrap();
     let music = tempfile::tempdir().unwrap();
     let files = Files::new(library.path(), music.path());
-    let mut take = files.record("1", "side-a.wav", 8000).unwrap();
+    let mut take = files.record("1", "side-a.flac", 8000).unwrap();
     take.write(&vec![[0.1, 0.1]; 8000], &[]).unwrap();
     take.finish().unwrap();
     files
@@ -21,7 +21,7 @@ fn the_album_s_cover_is_embedded_in_each_exported_track_as_its_front_cover() {
         .unwrap();
 
     let export = Export {
-        file: "side-a.wav".to_string(),
+        file: "side-a.flac".to_string(),
         start: 0,
         end: 8000,
         folder: "Artist/Record".to_string(),
@@ -47,7 +47,7 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
     let library = tempfile::tempdir().unwrap();
     let music = tempfile::tempdir().unwrap();
     let files = Files::new(library.path(), music.path());
-    let mut take = files.record("1", "side-a.wav", 8000).unwrap();
+    let mut take = files.record("1", "side-a.flac", 8000).unwrap();
     take.write(&vec![[0.1, 0.1]; 8000], &[]).unwrap();
     take.finish().unwrap();
     files
@@ -55,7 +55,7 @@ fn the_album_s_cover_is_embedded_in_each_alac_track_as_its_artwork() {
         .unwrap();
 
     let export = Export {
-        file: "side-a.wav".to_string(),
+        file: "side-a.flac".to_string(),
         start: 0,
         end: 8000,
         folder: "Artist/Record".to_string(),

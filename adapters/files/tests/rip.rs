@@ -144,6 +144,7 @@ fn a_side_left_by_a_killed_app_is_found_again() {
     let albums = ripper.albums().unwrap();
 
     let side = &albums[0].sides[0];
-    assert_eq!(side.frames, 79 * 8000);
+    // Up to the last whole FLAC block.
+    assert_eq!(side.frames, 79 * 8000 / 4096 * 4096);
     assert_eq!(side.tracks.len(), 2);
 }

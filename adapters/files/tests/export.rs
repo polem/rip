@@ -55,11 +55,11 @@ fn a_track_encoded_from_its_kept_processing_is_the_same_as_one_processed_again_w
             [music + noise + click, music - noise]
         })
         .collect();
-    let mut writer = files.record("1", "side-a.wav", RATE).unwrap();
+    let mut writer = files.record("1", "side-a.flac", RATE).unwrap();
     writer.write(&take, &[]).unwrap();
     writer.finish().unwrap();
     let export = Export {
-        file: "side-a.wav".to_string(),
+        file: "side-a.flac".to_string(),
         start: 1000,
         end: u64::from(RATE) - 1000,
         folder: "Band/Record".to_string(),
@@ -77,7 +77,7 @@ fn a_track_encoded_from_its_kept_processing_is_the_same_as_one_processed_again_w
     let mut processor = Processor::new(RATE, &export.sound).with_gain(export.gain);
     let mut again = Vec::new();
     let frames = export.end - export.start;
-    (files.read("1", "side-a.wav", export.start, frames, &mut |f| {
+    (files.read("1", "side-a.flac", export.start, frames, &mut |f| {
         processor.process(f, &mut again)
     }))
     .unwrap();

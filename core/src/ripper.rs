@@ -708,8 +708,15 @@ impl Ripper {
         ensure!(recording.is_none(), "already recording");
         let record = self.store.album(album)?;
         let file = (0..SIDES)
-            .map(|i| format!("side-{}.wav", side_name(i).to_lowercase()))
-            .find(|f| record.sides.iter().all(|s| s.file != *f))
+            .map(|i| format!("side-{}", side_name(i).to_lowercase()))
+            // Beside its levels and log, named after its stem: the stem of a WAV take recorded before #82 is taken.
+            .find(|stem| {
+                record
+                    .sides
+                    .iter()
+                    .all(|s| s.file.split('.').next() != Some(stem.as_str()))
+            })
+            .map(|stem| format!("{stem}.flac"))
             .with_context(|| format!("a record has at most {SIDES} sides"))?;
 
         let (producer, consumer) = RingBuffer::new(BUFFER_FRAMES);

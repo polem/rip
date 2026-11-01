@@ -5,8 +5,8 @@ use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Processed, Store, TakeWriter};
 use rip_core::{
-    Album, Export, Level, LevelAdvice, Reading, ReleaseTrack, Ripper, Second, Status, StopReason,
-    Track,
+    Album, Export, Level, LevelAdvice, Reading, ReleaseTrack, Ripper, Second, Side, Status,
+    StopReason, Track,
 };
 use rtrb::Producer;
 
@@ -630,6 +630,25 @@ fn three_songs() -> Vec<[f32; 6]> {
         groove(30.0),
     ]
     .concat()
+}
+
+#[test]
+fn a_new_side_takes_the_next_letter_after_a_wav_side() {
+    let album = Album {
+        sides: vec![Side {
+            file: "side-a.wav".to_string(),
+            rate: RATE,
+            frames: 1,
+            tracks: Vec::new(),
+            speed: None,
+            music: Vec::new(),
+        }],
+        ..Album::default()
+    };
+
+    let (_, album) = record_live(three_songs(), album, 3);
+
+    assert_eq!(album.sides[1].file, "side-b.flac");
 }
 
 #[test]

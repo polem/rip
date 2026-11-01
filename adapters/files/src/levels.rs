@@ -1,11 +1,10 @@
-//! A take's levels beside it: `side-a.levels2` for `side-a.wav`, 8 bytes each, its RMS then its peak.
+//! A take's levels beside it: `side-a.levels2` for `side-a.flac`, 8 bytes each, its RMS then its peak.
 
 use std::fs;
 use std::io::{self, ErrorKind, Write};
 use std::path::{Path, PathBuf};
 
 use anyhow::Result;
-use hound::WavReader;
 use rip_core::Level;
 use rip_core::levels::Meter;
 use rip_core::ports::Store;
@@ -57,7 +56,7 @@ fn measure(files: &Files, album: &str, file: &str, take: &Path) -> Result<Vec<Le
     if let Ok(bytes) = fs::read(path(take)) {
         return Ok(parse(&bytes));
     }
-    let mut meter = Meter::new(WavReader::open(take)?.spec().sample_rate);
+    let mut meter = Meter::new(crate::spec(take)?.0);
     let mut levels = Vec::new();
     let frames = files.take_frames(album, file)?;
     files.read(album, file, 0, frames, &mut |chunk| {

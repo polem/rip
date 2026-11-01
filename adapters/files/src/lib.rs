@@ -1,6 +1,7 @@
-//! `Store` on disk: `<library>/<album>/album.json` beside its sides' takes, 24-bit WAV each with its levels, and
-//! tracks exported as tagged FLAC or ALAC into the music folder.
+//! `Store` on disk: `<library>/<album>/album.json` beside its sides' takes, 24-bit FLAC each with its levels (WAV
+//! for those recorded before #82), and tracks exported as tagged FLAC or ALAC into the music folder.
 
+mod flac;
 mod levels;
 mod tags;
 
@@ -10,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use anyhow::{Context, Result, ensure};
-use hound::{SampleFormat, WavReader, WavSpec, WavWriter};
+use hound::WavReader;
 use rip_core::ports::{Encoder, Pcm, Processed, Store, TakeWriter};
 use rip_core::sound::Processor;
 use rip_core::{Album, Candidate, Export, Level, Second};
@@ -111,14 +112,8 @@ impl Store for Files {
         let folder = self.folder(album)?;
         fs::create_dir_all(&folder)?;
         let path = folder.join(file);
-        let spec = WavSpec {
-            channels: 2,
-            sample_rate: rate,
-            bits_per_sample: BITS,
-            sample_format: SampleFormat::Int,
-        };
         Ok(Box::new(Take {
-            wav: WavWriter::create(&path, spec)?,
+            flac: flac::Writer::create(&path, rate)?,
             levels: BufWriter::new(File::create(levels::path(&path))?),
         }))
     }
@@ -128,9 +123,7 @@ impl Store for Files {
     }
 
     fn take_frames(&self, album: &str, file: &str) -> Result<u64> {
-        Ok(WavReader::open(self.folder(album)?.join(file))?
-            .duration()
-            .into())
+        Ok(spec(&self.folder(album)?.join(file))?.1)
     }
 
     fn read(
@@ -168,7 +161,7 @@ impl Store for Files {
     ) -> Result<Box<dyn Processed + 'a>> {
         let folder = self.folder(album)?;
         let take = folder.join(&export.file);
-        let rate = WavReader::open(&take)?.spec().sample_rate;
+        let (rate, _) = spec(&take)?;
         let mut processor = Processor::new(rate, &export.sound);
         // As the chain leaves them, f32: times the gain later, they are to the bit what the chain with it gives.
         let mut kept = BufWriter::new(
@@ -241,27 +234,38 @@ impl Store for Files {
 }
 
 struct Take {
-    wav: WavWriter<BufWriter<File>>,
+    flac: flac::Writer,
     levels: BufWriter<File>,
 }
 
 impl TakeWriter for Take {
     fn write(&mut self, frames: &[[f32; 2]], levels: &[Level]) -> Result<()> {
-        for sample in frames.as_flattened() {
-            self.wav.write_sample(quantise(*sample))?;
-        }
+        (self.flac).write(frames.as_flattened().iter().map(|s| quantise(*s)))?;
         Ok(levels::write(&mut self.levels, levels)?)
     }
 
     fn flush(&mut self) -> Result<()> {
-        self.wav.flush()?;
+        self.flac.flush()?;
         Ok(self.levels.flush()?)
     }
 
     fn finish(mut self: Box<Self>) -> Result<()> {
         self.levels.flush()?;
-        Ok(self.wav.finalize()?)
+        self.flac.finish()
     }
+}
+
+fn is_wav(take: &Path) -> bool {
+    take.extension().is_some_and(|e| e == "wav")
+}
+
+/// The take's rate and readable frames.
+fn spec(take: &Path) -> Result<(u32, u64)> {
+    if !is_wav(take) {
+        return flac::spec(take);
+    }
+    let wav = WavReader::open(take)?;
+    Ok((wav.spec().sample_rate, wav.duration().into()))
 }
 
 /// Hands `frames` of `take` from frame `start` to `chunk`, `at_once` at a time: how many there were.
@@ -272,6 +276,9 @@ fn read_take(
     at_once: usize,
     chunk: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
 ) -> Result<u64> {
+    if !is_wav(take) {
+        return flac::read(take, start, frames, at_once, chunk);
+    }
     let mut reader = WavReader::open(take)?;
     reader.seek(u32::try_from(start)?)?;
     let mut samples = reader.samples::<i32>().take(2 * usize::try_from(frames)?);

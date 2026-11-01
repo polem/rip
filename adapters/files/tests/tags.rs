@@ -13,7 +13,7 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
     let library = tempfile::tempdir().unwrap();
     let music = tempfile::tempdir().unwrap();
     let files = Files::new(library.path(), music.path());
-    let mut take = files.record("1", "side-a.wav", 8000).unwrap();
+    let mut take = files.record("1", "side-a.flac", 8000).unwrap();
     take.write(&vec![[0.1, 0.1]; 8000], &[]).unwrap();
     take.finish().unwrap();
     let tags = [
@@ -37,7 +37,7 @@ fn an_alac_track_carries_its_tags_as_itunes_and_picard_atoms() {
     ];
 
     let export = Export {
-        file: "side-a.wav".to_string(),
+        file: "side-a.flac".to_string(),
         start: 0,
         end: 8000,
         folder: "Band/Record".to_string(),

@@ -17,7 +17,7 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 - `adapters/capture-cpal` — `Capture` on the system's inputs, at the rate chosen in Settings (48 kHz by default, or
   the device's best ≤ 96 kHz), else the nearest the device has, never resampled.
   `Playback` on its output, at the take's rate when the device plays it, else converted linearly for listening.
-- `adapters/files` — `Store`: `album.json`, 24-bit WAV takes flushed every second, their levels, FLAC export.
+- `adapters/files` — `Store`: `album.json`, 24-bit FLAC takes flushed every second (WAV before #82, still read), their levels, FLAC export.
 - `hosts/ffi` — the ripper through UniFFI.
 - `ios`, `android` — thin apps.
 

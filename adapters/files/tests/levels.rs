@@ -21,19 +21,19 @@ fn an_old_format_levels_file_is_detected_and_recomputed_from_the_take_producing_
         .collect();
     let mut recorded = Vec::new();
     Meter::new(RATE).push(&frames, &mut recorded);
-    let mut take = files.record("1", "side-a.wav", RATE).unwrap();
+    let mut take = files.record("1", "side-a.flac", RATE).unwrap();
     take.write(&frames, &recorded).unwrap();
     take.finish().unwrap();
     let folder = library.path().join("1");
     fs::remove_file(folder.join("side-a.levels2")).unwrap();
     fs::write(folder.join("side-a.levels"), [0u8; 8 * 60]).unwrap();
 
-    let levels = files.levels("1", "side-a.wav").unwrap();
+    let levels = files.levels("1", "side-a.flac").unwrap();
 
     assert_eq!(levels.len(), 60);
     assert_eq!(levels, recorded);
     assert!(!folder.join("side-a.levels").exists());
-    assert_eq!(files.levels("1", "side-a.wav").unwrap(), recorded);
+    assert_eq!(files.levels("1", "side-a.flac").unwrap(), recorded);
 }
 
 #[test]
@@ -48,7 +48,7 @@ fn new_format_levels_files_are_read_as_is() {
     fs::write(folder.join("side-a.levels2"), bytes).unwrap();
 
     let levels = Files::new(library.path(), library.path())
-        .levels("1", "side-a.wav")
+        .levels("1", "side-a.flac")
         .unwrap();
 
     assert_eq!(
