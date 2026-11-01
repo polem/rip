@@ -13,6 +13,7 @@ struct SleevePhotos: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var camera = false
+    @State private var fromIPhone = false
     @State private var reading = 0
     @State private var pending: [PendingPhoto] = []
 
@@ -36,12 +37,15 @@ struct SleevePhotos: View {
                     Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
                     #if os(macOS)
                     Section("iPhone") {
-                        IPhoneButton()
+                        Button("Take Photo with iPhone…", systemImage: "iphone") { fromIPhone = true }
                     }
                     #endif
                 } label: {
                     Label(title ?? "Add a photo", systemImage: "plus")
                 }
+                #if os(macOS)
+                .background(IPhoneImport(active: $fromIPhone) { data in add { data } })
+                #endif
             }
         }
         .disabled(busy)
@@ -65,7 +69,7 @@ struct SleevePhotos: View {
                 .disabled(busy)
         }
         #if os(macOS)
-        if prominent { IPhoneButton().disabled(busy) }
+        if prominent { IPhoneButton { data in add { data } }.disabled(busy) }
         #endif
         if !photos.isEmpty {
             Button("Read the photos again", systemImage: "arrow.clockwise") { readSleeve() }
@@ -234,7 +238,7 @@ struct LabelPhoto: View {
                         }
                 }
                 #else
-                IPhoneButton()
+                IPhoneButton { data in add { data } }
                 #endif
                 Button("Skip", systemImage: "forward") { skipped = true }
             } header: {
@@ -467,15 +471,55 @@ extension View {
     }
 }
 
-/// Opens the system's Import from iPhone menu, filled with the nearby iPhones' cameras, at the pointer.
+/// Opens the system's Import from iPhone menu, filled with the nearby iPhones' cameras, handing `taken` the photo.
 struct IPhoneButton: View {
+    let taken: (Data) -> Void
+    @State private var active = false
+
     var body: some View {
-        Button("Take Photo or Scan…", systemImage: "iphone") {
+        Button("Take Photo with iPhone…", systemImage: "iphone") { active = true }
+            .background(IPhoneImport(active: $active, taken: taken))
+    }
+}
+
+/// Pops up the Import from iPhone menu when `active`. Continuity Camera only fills that menu, and only sends its photo,
+/// for a services requestor in the responder chain: this view, made first responder for it.
+struct IPhoneImport: NSViewRepresentable {
+    @Binding var active: Bool
+    let taken: (Data) -> Void
+
+    func makeNSView(context: Context) -> Requestor { Requestor() }
+
+    func updateNSView(_ view: Requestor, context: Context) {
+        view.taken = taken
+        guard active else { return }
+        DispatchQueue.main.async {
+            active = false
+            view.window?.makeFirstResponder(view)
             let item = NSMenuItem(title: "Import from iPhone", action: nil, keyEquivalent: "")
             item.identifier = NSMenuItem.importFromDeviceIdentifier
             let menu = NSMenu()
             menu.addItem(item)
-            menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+            menu.popUp(positioning: nil, at: NSPoint(x: 0, y: view.bounds.height), in: view)
+        }
+    }
+
+    final class Requestor: NSView, @preconcurrency NSServicesMenuRequestor {
+        var taken: (Data) -> Void = { _ in }
+
+        override var acceptsFirstResponder: Bool { true }
+
+        override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
+            if sendType == nil, let returnType, NSImage.imageTypes.contains(returnType.rawValue) { return self }
+            return super.validRequestor(forSendType: sendType, returnType: returnType)
+        }
+
+        func readSelection(from pasteboard: NSPasteboard) -> Bool {
+            guard let tiff = NSImage(pasteboard: pasteboard)?.tiffRepresentation,
+                  let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
+            else { return false }
+            taken(jpeg)
+            return true
         }
     }
 }
