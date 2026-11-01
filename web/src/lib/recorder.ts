@@ -21,7 +21,7 @@ export async function inputs() {
  */
 export class Recorder {
   private chunks: Float32Array[] = []
-  recording = false
+  private on = false
 
   private constructor(
     private readonly context: AudioContext,
@@ -29,14 +29,24 @@ export class Recorder {
     readonly channels: number,
     onBlock: (peaks: number[]) => void,
     node: AudioWorkletNode,
+    private readonly monitor?: GainNode,
   ) {
     node.port.onmessage = ({ data }: MessageEvent<{ frames: Float32Array; peaks: number[] }>) => {
-      if (this.recording) this.chunks.push(data.frames)
+      if (this.on) this.chunks.push(data.frames)
       onBlock(data.peaks)
     }
   }
 
-  /** `sampleRate` 0 for the input's own; `listen` plays the input on the output. */
+  get recording() {
+    return this.on
+  }
+
+  set recording(on: boolean) {
+    this.on = on
+    this.monitor?.gain.setValueAtTime(on ? 1 : 0, this.context.currentTime)
+  }
+
+  /** `sampleRate` 0 for the input's own; `listen` plays the input on the output while recording. */
   static async open(
     deviceId: string,
     pair: number,
@@ -66,8 +76,9 @@ export class Recorder {
       processorOptions: { pair },
     })
     source.connect(node)
-    if (listen) source.connect(context.destination)
-    return new Recorder(context, stream, channels, onBlock, node)
+    const monitor = listen ? new GainNode(context, { gain: 0 }) : undefined
+    if (monitor) source.connect(monitor).connect(context.destination)
+    return new Recorder(context, stream, channels, onBlock, node, monitor)
   }
 
   get rate() {
