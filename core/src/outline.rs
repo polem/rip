@@ -53,9 +53,13 @@ pub fn label_corners(rgba: &[u8], width: usize, height: usize) -> Option<[Vector
     let hole = hole(&colours, width, height, found);
     let [a, b] = semi_axes(found.1);
     let around = |hole: Vector| (hole, [1.0, 0.0, 1.0].map(|v| v / (a * b)));
-    let (seen, (centre, shape)) = match hole
-        .and_then(|hole| outline(&colours, width, height, around(hole), 6).map(|e| (hole, e)))
-    {
+    // Seen at an angle, the label is an ellipse which a circle around its hole only nears: it is looked for again
+    // around what that finds.
+    let refined =
+        |ellipse: Ellipse| outline(&colours, width, height, ellipse, 3).unwrap_or(ellipse);
+    let (seen, (centre, shape)) = match hole.and_then(|hole| {
+        outline(&colours, width, height, around(hole), 6).map(|ellipse| (hole, refined(ellipse)))
+    }) {
         Some((hole, ellipse)) => (Some(hole), ellipse),
         None => (ring.map(unshrunk), found),
     };
