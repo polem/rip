@@ -221,17 +221,21 @@ private struct ZoomedPhoto: View {
 /// Crops photo `index` of album `id` as what it shows: a sleeve's front to the album's cover, a label to its label.
 @MainActor func crop(_ index: UInt32, of kind: PhotoKind, in id: String, library: Library,
                      image: @escaping @Sendable () -> CIImage?) async {
-    switch kind {
-    case .front:
-        if let cover = try? await Task.detached(operation: { try sleeveCover(image()) }).value {
-            library.change { try $0.photoCover(album: id, photo: index, jpeg: cover) }
+    do {
+        switch kind {
+        case .front:
+            if let cover = try await Task.detached(operation: { try sleeveCover(image()) }).value {
+                library.change { try $0.photoCover(album: id, photo: index, jpeg: cover) }
+            }
+        case .label:
+            if let label = try await Task.detached(operation: { try labelCrop(image()) }).value {
+                library.change { try $0.photoCrop(album: id, photo: index, jpeg: label) }
+            }
+        case .back, .runout, .other:
+            break
         }
-    case .label:
-        if let label = try? await Task.detached(operation: { try labelCrop(image()) }).value {
-            library.change { try $0.photoCrop(album: id, photo: index, jpeg: label) }
-        }
-    case .back, .runout, .other:
-        break
+    } catch {
+        library.error = "\(error)"
     }
 }
 

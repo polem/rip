@@ -35,20 +35,25 @@ struct MusicAlbum: Identifiable, Sendable {
 @MainActor @Observable final class Music {
     private(set) var albums: [MusicAlbum] = []
 
-    func load(_ folders: [URL]) async {
-        albums = await Self.read(folders)
+    func load(_ library: Library) async {
+        let failed: [String]
+        (albums, failed) = await Self.read(library.musicFolders)
+        // Tracks being exported are written in place, unreadable until done.
+        if !failed.isEmpty, library.exporting.isEmpty { library.error = "Unreadable: \(failed.joined(separator: ", "))" }
     }
 
-    private nonisolated static func read(_ folders: [URL]) async -> [MusicAlbum] {
+    /// The albums, and the files whose tags could not be read.
+    private nonisolated static func read(_ folders: [URL]) async -> ([MusicAlbum], [String]) {
         let files = folders.flatMap { folder in
             (FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? [])
                 .filter { ["flac", "m4a"].contains($0.pathExtension.lowercased()) }
         }
         var tagged: [(song: Song, albumArtist: String, year: String, added: Date)] = []
+        var failed: [String] = []
         for file in files {
-            if let read = try? await read(file) { tagged.append(read) }
+            do { tagged.append(try await read(file)) } catch { failed.append("\(file.lastPathComponent) (\(error.localizedDescription))") }
         }
-        return Dictionary(grouping: tagged) { "\($0.albumArtist)\n\($0.song.album)" }.values
+        let albums = Dictionary(grouping: tagged) { "\($0.albumArtist)\n\($0.song.album)" }.values
             .map { group in
                 // "A1 - Title" sorts in the record's order when a track has no number.
                 let songs = group.map(\.song).sorted { ($0.disc, $0.number, $0.url.lastPathComponent) < ($1.disc, $1.number, $1.url.lastPathComponent) }
@@ -57,6 +62,7 @@ struct MusicAlbum: Identifiable, Sendable {
                                   artwork: artwork, cover: artwork.flatMap(Image.init(data:)), added: group.map(\.added).max() ?? .distantPast)
             }
             .sorted { ($0.artist.lowercased(), $0.title.lowercased()) < ($1.artist.lowercased(), $1.title.lowercased()) }
+        return (albums, failed)
     }
 
     /// FLAC's Vorbis comments, else the M4A's iTunes atoms.
@@ -92,13 +98,18 @@ struct MusicAlbum: Identifiable, Sendable {
     }
 }
 
+#if os(iOS)
+typealias PlatformImage = UIImage
+#else
+typealias PlatformImage = NSImage
+#endif
+
 extension Image {
     init?(data: Data) {
+        guard let image = PlatformImage(data: data) else { return nil }
         #if os(iOS)
-        guard let image = UIImage(data: data) else { return nil }
         self.init(uiImage: image)
         #else
-        guard let image = NSImage(data: data) else { return nil }
         self.init(nsImage: image)
         #endif
     }

@@ -196,7 +196,7 @@ struct MacRootView: View {
             if let id = shell.importingInto { recorder.importSide(picked, into: id) }
         }
         .libraryAlerts(library)
-        .task(id: library.exporting.count) { await music.load(library.musicFolders) }
+        .task(id: library.exporting.count) { await music.load(library) }
     }
 
     @ViewBuilder private var content: some View {

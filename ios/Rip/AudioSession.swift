@@ -18,17 +18,17 @@ struct MicrophoneDenied: LocalizedError {
 @MainActor enum AudioSession {
     /// A side is being recorded or waited for: the session is the recording's.
     private(set) static var capturing = false
-    /// Rip's music player has a song: the session stays active for it.
+    /// Rip's music player is playing: the session stays active for it.
     static var playing = false
 
-    static func inputs(_ ripper: Ripper) -> [InputChoice] {
+    static func inputs(_ ripper: Ripper) throws -> [InputChoice] {
         #if os(iOS)
         // iOS has one input, the session's route: the interface is chosen there, not in cpal.
         let session = AVAudioSession.sharedInstance()
-        try? record(session)
+        try record(session)
         return (session.availableInputs ?? []).map { InputChoice(id: $0.uid, name: $0.portName, channels: 0) }
         #else
-        return ((try? ripper.inputs()) ?? []).map { InputChoice(id: $0.id, name: $0.name, channels: Int($0.channels)) }
+        return try ripper.inputs().map { InputChoice(id: $0.id, name: $0.name, channels: Int($0.channels)) }
             .filter { !bluetooth($0) }
         #endif
     }
@@ -140,31 +140,32 @@ struct MicrophoneDenied: LocalizedError {
     }
 
     /// Readies the system for the music player, leaving a recording's session as it is.
-    static func preparePlayer() {
-        playing = true
+    static func preparePlayer() throws {
         #if os(iOS)
-        guard !capturing else { return }
-        let session = AVAudioSession.sharedInstance()
-        try? session.setCategory(.playback)
-        try? session.setActive(true)
+        if !capturing {
+            let session = AVAudioSession.sharedInstance()
+            try session.setCategory(.playback)
+            try session.setActive(true)
+        }
         #endif
+        playing = true
     }
 
     /// The input is closed.
-    static func endCapture() {
+    static func endCapture() throws {
         capturing = false
-        end()
+        try end()
     }
 
     /// Releases the session unless a recording or the music player holds it: the player's goes back to playback.
-    static func end() {
+    static func end() throws {
         #if os(iOS)
         guard !capturing else { return }
         let session = AVAudioSession.sharedInstance()
         if playing {
-            try? session.setCategory(.playback)
+            try session.setCategory(.playback)
         } else {
-            try? session.setActive(false, options: .notifyOthersOnDeactivation)
+            try session.setActive(false, options: .notifyOthersOnDeactivation)
         }
         #endif
     }

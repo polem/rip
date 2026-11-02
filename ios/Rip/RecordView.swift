@@ -6,6 +6,7 @@ struct RecordView: View {
     @Environment(\.dismiss) private var dismiss
     let id: String
     @State private var readingLabel = false
+    @State private var nextSideListed: Bool?
     @AppStorage("checklistHidden") private var checklistHidden = false
     @State private var checklistDone = false
     @State private var renaming = false
@@ -74,7 +75,7 @@ struct RecordView: View {
                 Text("Waits for the record: recording starts when the needle drops, with the 10 s before it.")
             }
             if recorder.status?.armed != false || readingLabel, let album = library.album(id) {
-                LabelPhoto(id: id, side: sideName(index: UInt32(album.sides.count)), reading: $readingLabel)
+                LabelPhoto(id: id, side: sideName(index: UInt32(album.sides.count)), listed: nextSideListed, reading: $readingLabel)
             }
             if let status = recorder.status, status.armed {
                 if status.noSignal {
@@ -108,6 +109,7 @@ struct RecordView: View {
             }
         }
         .safeAreaInset(edge: .bottom) { dock }
+        .task(id: library.album(id)) { nextSideListed = library.run { try library.ripper.nextSideListed(album: id) } }
         #if os(iOS)
         .toolbar {
             if recorder.recording {

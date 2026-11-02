@@ -91,7 +91,15 @@ import Observation
     init() {
         let (recordings, exports) = (Self.resolve(.recordings), Self.resolve(.exports))
         (self.recordings, self.exports) = (recordings, exports)
-        ripper = try! Self.ripper(recordings, exports)
+        do {
+            ripper = try Self.ripper(recordings, exports)
+        } catch {
+            // A chosen folder gone bad, on a drive unplugged or full: the app's own keep Rip usable meanwhile.
+            let (recordings, exports) = (Folder.recordings.standard, Folder.exports.standard)
+            (self.recordings, self.exports) = (recordings, exports)
+            ripper = try! Self.ripper(recordings, exports)
+            self.error = "\(error): Rip uses its own folders until the chosen ones are readable."
+        }
         acoustidKey = Keychain.read("acoustid")
         configure()
         Task { albums = await detached { try $0.albums() } ?? [] }
@@ -341,8 +349,7 @@ import Observation
 }
 
 func duration(frames: UInt64, rate: UInt32) -> String {
-    let seconds = Duration.seconds(frames / UInt64(max(rate, 1)))
-    return seconds.formatted(.time(pattern: seconds < .seconds(3600) ? .minuteSecond : .hourMinuteSecond))
+    minutes(Double(frames / UInt64(max(rate, 1))))
 }
 
 /// Why side `index` may not sound as cut, when it is worth saying.

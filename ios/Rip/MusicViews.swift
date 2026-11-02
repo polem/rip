@@ -54,7 +54,7 @@ struct LibraryView: View {
                 ContentUnavailableView("No music yet", systemImage: "music.note", description: Text("Exported records show here."))
             }
         }
-        .task { await music.load(library.musicFolders) }
+        .task { await music.load(library) }
     }
 
     @ViewBuilder private var home: some View {

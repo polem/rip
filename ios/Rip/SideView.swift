@@ -70,7 +70,7 @@ struct SideView: View {
         .onDisappear {
             library.run { try library.ripper.stopPlayback() }
             playhead = nil
-            AudioSession.end()
+            library.run { try AudioSession.end() }
         }
         .onChange(of: processed) {
             if playing, let playhead { play(side, from: playhead.frame, until: playUntil) }

@@ -72,7 +72,7 @@ import UIKit
         onScreen = true
         guard !recording, !busy else { return }
         self.album = album
-        inputs = AudioSession.inputs(library.ripper)
+        inputs = library.run { try AudioSession.inputs(library.ripper) } ?? []
         if let remembered = UserDefaults.standard.string(forKey: Self.inputKey), inputs.contains(where: { $0.id == remembered }) {
             input = remembered
             choosePair()
@@ -88,12 +88,12 @@ import UIKit
             busy = true
             Task {
                 await closeArmed()
-                AudioSession.endCapture()
+                library.run { try AudioSession.endCapture() }
                 album = nil
                 busy = false
             }
         } else if !recording {
-            AudioSession.endCapture()
+            library.run { try AudioSession.endCapture() }
             album = nil
         }
     }
@@ -176,12 +176,14 @@ import UIKit
                     try listening ? ripper.listen(album: album, input: device, pair: UInt16(pair)) : ripper.start(album: album, input: device, pair: UInt16(pair))
                 }.value
                 self.listening = listening
-                classifier = MusicClassifier(ripper: ripper)
+                classifier = MusicClassifier(ripper: ripper) { [library] error in
+                    Task { @MainActor in library.notice = "No sound classifier: \(error.localizedDescription)" }
+                }
                 recording = true
                 setIdleTimer(disabled: true)
                 polling = Task { await poll(album) }
             } catch {
-                AudioSession.endCapture()
+                library.run { try AudioSession.endCapture() }
                 library.error = "\(error)"
             }
         }
@@ -220,13 +222,17 @@ import UIKit
     }
 
     private func poll(_ album: String) async {
+        var drawing = true
         while recording, !Task.isCancelled {
             let status = library.ripper.status()
             self.status = status
             classifier?.feed()
-            if !status.armed, status.frames >= drawn + UInt64(status.rate) {
-                peaks = (try? library.ripper.overview(album: album, side: side, from: 0, to: status.frames, buckets: 300)) ?? peaks
-                drawn = status.frames
+            if drawing, !status.armed, status.frames >= drawn + UInt64(status.rate) {
+                if let peaks = library.run({ try library.ripper.overview(album: album, side: side, from: 0, to: status.frames, buckets: 300) }) {
+                    (self.peaks, drawn) = (peaks, status.frames)
+                } else {
+                    drawing = false
+                }
             }
             if !status.recording {
                 stop(status.stopReason)
@@ -275,7 +281,7 @@ import UIKit
                 let stopped = try ripper.stop()
                 return cancel ? try ripper.deleteSide(album: album, side: side) : stopped
             }
-            if importing == nil { AudioSession.endCapture() }
+            if importing == nil { library.run { try AudioSession.endCapture() } }
             scoped?.stopAccessingSecurityScopedResource()
             (importing, scoped, status) = (nil, nil, nil)
             switch reason {
@@ -301,8 +307,13 @@ import UIKit
         if began {
             library.ripper.note(note: "gap: interrupted")
         } else {
-            try? AVAudioSession.sharedInstance().setActive(true)
-            library.ripper.note(note: "resumed")
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+                library.ripper.note(note: "resumed")
+            } catch {
+                library.ripper.note(note: "not resumed: \(error)")
+                library.error = "The recording could not resume after the interruption: \(error)"
+            }
         }
     }
 
@@ -317,7 +328,12 @@ import UIKit
         }
         if let input, session.currentRoute.inputs.first?.uid != input,
            let port = session.availableInputs?.first(where: { $0.uid == input }) {
-            try? session.setPreferredInput(port)
+            do {
+                try session.setPreferredInput(port)
+            } catch {
+                library.ripper.note(note: "input not restored: \(error)")
+                library.error = "The recording could not go back to \(port.portName): \(error)"
+            }
         }
         let route = session.currentRoute
         let names = { (ports: [AVAudioSessionPortDescription]) in ports.map(\.portName).joined(separator: ", ") }

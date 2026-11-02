@@ -5,13 +5,15 @@ import SoundAnalysis
 /// music in each second to the ripper, which then ends the recording on its lead-out and confirms its gaps.
 final class MusicClassifier: NSObject, SNResultsObserving, @unchecked Sendable {
     private let ripper: Ripper
+    private let failed: @Sendable (any Error) -> Void
     /// The analyzer is used on this queue only.
     private let queue = DispatchQueue(label: "dev.rip.music")
     private var analyzer: SNAudioStreamAnalyzer?
     private var started = false
 
-    init(ripper: Ripper) {
-        self.ripper = ripper
+    /// `failed` without the classifier: the ripper then stops and splits on its levels alone, as on Android.
+    init(ripper: Ripper, failed: @escaping @Sendable (any Error) -> Void) {
+        (self.ripper, self.failed) = (ripper, failed)
     }
 
     /// Classifies the sound recorded since last called, off the caller's thread.
@@ -51,8 +53,7 @@ final class MusicClassifier: NSObject, SNResultsObserving, @unchecked Sendable {
             try analyzer.add(request, withObserver: self)
             return analyzer
         } catch {
-            // Without the classifier the ripper stops and splits on its levels alone, as on Android.
-            print("No sound classifier: \(error)")
+            failed(error)
             return nil
         }
     }

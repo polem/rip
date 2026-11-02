@@ -13,7 +13,6 @@ struct SleevePhotos: View {
     @State private var picked: [PhotosPickerItem] = []
     @State private var choosing = false
     @State private var camera = false
-    @State private var fromIPhone = false
     @State private var reading = 0
     @State private var pending: [PendingPhoto] = []
 
@@ -32,7 +31,7 @@ struct SleevePhotos: View {
                 .buttonStyle(.borderedProminent)
                 .controlSize(.large)
                 #if os(macOS)
-                IPhoneButton { fromIPhone = true }
+                IPhoneButton()
                 #endif
             } else {
                 Menu {
@@ -40,7 +39,7 @@ struct SleevePhotos: View {
                     Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
                     #if os(macOS)
                     Section("iPhone") {
-                        IPhoneButton { fromIPhone = true }
+                        IPhoneButton()
                     }
                     #endif
                 } label: {
@@ -63,7 +62,6 @@ struct SleevePhotos: View {
         }
         #else
         .importingFromIPhone { data in add { data } }
-        .takingPhotoWithIPhone($fromIPhone) { data in add { data } }
         #endif
         if prominent && hasCamera {
             Button("Choose from library", systemImage: "photo.on.rectangle") { choosing = true }
@@ -162,7 +160,7 @@ private struct ConfirmPhoto: View {
     var body: some View {
         NavigationStack {
             Form {
-                picture.resizable().scaledToFit().frame(maxHeight: 280).frame(maxWidth: .infinity)
+                (Image(data: pending.jpeg) ?? Image(systemName: "photo")).resizable().scaledToFit().frame(maxHeight: 280).frame(maxWidth: .infinity)
                 Picker("Shows", selection: $kind) {
                     ForEach(Kind.allCases, id: \.self) { Text($0.rawValue) }
                 }
@@ -193,14 +191,6 @@ private struct ConfirmPhoto: View {
             }
         }
     }
-
-    private var picture: Image {
-        #if os(iOS)
-        UIImage(data: pending.jpeg).map(Image.init(uiImage:)) ?? Image(systemName: "photo")
-        #else
-        NSImage(data: pending.jpeg).map(Image.init(nsImage:)) ?? Image(systemName: "photo")
-        #endif
-    }
 }
 
 /// Before side `side` is recorded, a photo of its label, unless the tracklist places tracks on it already: read at once
@@ -209,17 +199,17 @@ struct LabelPhoto: View {
     @Environment(Library.self) private var library
     let id: String
     let side: String
+    /// Whether the tracklist places tracks on the next side already, nil until known: the photo is asked for only when not.
+    let listed: Bool?
     @Binding var reading: Bool
     @State private var picked: PhotosPickerItem?
     @State private var camera = false
-    @State private var fromIPhone = false
     @State private var skipped = false
     @State private var pending: [PendingPhoto] = []
     @State private var saving = false
 
     var body: some View {
-        if !skipped, let album = library.album(id), !album.photos.contains(where: { $0.kind == .label(side: side) }),
-           (try? library.ripper.nextSideListed(album: id)) == false {
+        if !skipped, let album = library.album(id), !album.photos.contains(where: { $0.kind == .label(side: side) }), listed == false {
             // Read here: the picker's label is built off the main actor.
             let pick = reading ? "Reading…" : "Pick a photo"
             Section {
@@ -238,7 +228,7 @@ struct LabelPhoto: View {
                         }
                 }
                 #else
-                IPhoneButton { fromIPhone = true }
+                IPhoneButton()
                 #endif
                 Button("Skip", systemImage: "forward") { skipped = true }
             } header: {
@@ -250,7 +240,6 @@ struct LabelPhoto: View {
             .confirmingPhotos($pending) { save($0) }
             #if os(macOS)
             .importingFromIPhone { data in add { data } }
-            .takingPhotoWithIPhone($fromIPhone) { data in add { data } }
             #endif
             .onChange(of: pending.isEmpty) { if pending.isEmpty, reading, !saving { reading = false } }
         }
@@ -472,71 +461,24 @@ extension View {
     }
 }
 
+/// Runs the menu bar's Import from iPhone ▸ Take Photo, the one menu Continuity Camera fills: its photo comes back
+/// through `importingFromIPhone`.
 struct IPhoneButton: View {
-    let action: () -> Void
+    @Environment(Library.self) private var library
 
     var body: some View {
-        Button("Take Photo with iPhone…", systemImage: "iphone", action: action)
-    }
-}
-
-extension View {
-    /// Takes a photo with a nearby iPhone when `active`, handing it to `taken`.
-    func takingPhotoWithIPhone(_ active: Binding<Bool>, taken: @escaping (Data) -> Void) -> some View {
-        background(IPhoneCamera(active: active, taken: taken))
-    }
-}
-
-/// Runs the menu bar's Import from iPhone ▸ Take Photo, the one menu Continuity Camera fills, as the services requestor
-/// its photo comes back to.
-private struct IPhoneCamera: NSViewRepresentable {
-    @Binding var active: Bool
-    let taken: (Data) -> Void
-
-    func makeNSView(context: Context) -> Requestor { Requestor() }
-
-    func updateNSView(_ view: Requestor, context: Context) {
-        view.taken = taken
-        guard active else { return }
-        DispatchQueue.main.async {
-            active = false
+        Button("Take Photo with iPhone…", systemImage: "iphone") {
             guard let devices = NSApp.mainMenu?.items.compactMap(\.submenu).flatMap(\.items)
                 .first(where: { $0.identifier == NSMenuItem.importFromDeviceIdentifier })?.submenu
-            else { return }
-            view.waiting = true
+            else { return library.error = "The menu bar has no Import from iPhone menu." }
             // Continuity Camera picks the requestor from the focus as it stood before this turn of the run loop.
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
                 devices.update()
                 // Each device's header item has an action too; its first camera action is Take Photo.
                 guard let take = devices.items.firstIndex(where: { $0.action == NSSelectorFromString("importFromDevice:") })
-                else { return }
+                else { return library.error = "No nearby iPhone can take a photo." }
                 devices.performActionForItem(at: take)
             }
-        }
-    }
-
-    final class Requestor: NSView, @preconcurrency NSServicesMenuRequestor {
-        var taken: (Data) -> Void = { _ in }
-        /// Until the photo comes back, which goes to the first responder then: focus must not move away meanwhile.
-        var waiting = false {
-            didSet { if waiting { DispatchQueue.main.asyncAfter(deadline: .now() + 120) { [weak self] in self?.waiting = false } } }
-        }
-
-        override var acceptsFirstResponder: Bool { true }
-        override func resignFirstResponder() -> Bool { !waiting }
-
-        override func validRequestor(forSendType sendType: NSPasteboard.PasteboardType?, returnType: NSPasteboard.PasteboardType?) -> Any? {
-            if waiting, sendType == nil, let returnType, NSImage.imageTypes.contains(returnType.rawValue) { return self }
-            return super.validRequestor(forSendType: sendType, returnType: returnType)
-        }
-
-        func readSelection(from pasteboard: NSPasteboard) -> Bool {
-            waiting = false
-            guard let tiff = NSImage(pasteboard: pasteboard)?.tiffRepresentation,
-                  let jpeg = NSBitmapImageRep(data: tiff)?.representation(using: .jpeg, properties: [.compressionFactor: 0.9])
-            else { return false }
-            taken(jpeg)
-            return true
         }
     }
 }

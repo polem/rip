@@ -66,12 +66,12 @@ struct AlbumView: View {
         }
         #endif
         .sensoryFeedback(.success, trigger: album.lastExport?.at)
-        .task(id: album.cover) { artwork = library.cover(album).flatMap { try? Data(contentsOf: $0) } }
+        .task(id: album.cover) { artwork = library.cover(album).flatMap { url in library.run { try Data(contentsOf: url) } } }
         // Measured ahead, a track played from its take is normalised from its start: a take that cannot be measured
         // fails as it plays.
         .task(id: album.lastExport?.at) {
             if case .current = exportState(album: album) {
-                if exported(album) == nil { await music.load(library.musicFolders) }
+                if exported(album) == nil { await music.load(library) }
             } else if album.sides.contains(where: { hasTake(album, $0) }) {
                 let (ripper, id) = (library.ripper, id)
                 await Task.detached { _ = try? ripper.measureGain(album: id) }.value
@@ -250,7 +250,7 @@ struct AlbumView: View {
     /// The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
     private func play(_ album: Album) {
         Task {
-            await music.load(library.musicFolders)
+            await music.load(library)
             if let exported = exported(album) { player.play(exported.songs) }
         }
     }

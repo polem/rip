@@ -5,6 +5,7 @@ import AppKit
 import MediaPlayer
 import UniformTypeIdentifiers
 import Observation
+import Synchronization
 
 /// The music player: a queue of songs on an `AVQueuePlayer` holding the current one and the next, gapless as the
 /// record played, shown on the lock screen and driven by its controls and the AirPods'.
@@ -30,6 +31,7 @@ import Observation
     private let player = AVQueuePlayer()
     /// Seeks not yet done: the time observed meanwhile is the one left behind.
     private var seeks = 0
+    private let library: Library
     private let takes: TakeLoader
 
     var current: Song? { index.map { queue[$0] } }
@@ -38,12 +40,14 @@ import Observation
     var time: Double { seeks == 0 ? player.currentTime().seconds : elapsed }
 
     init(library: Library) {
-        takes = TakeLoader(library: library)
+        self.library = library
+        takes = TakeLoader(ripper: library.ripper)
         player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] time in
             MainActor.assumeIsolated { if self?.seeks == 0 { self?.elapsed = time.seconds } }
         }
-        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated { self?.ended() }
+        NotificationCenter.default.addObserver(forName: AVPlayerItem.didPlayToEndTimeNotification, object: nil, queue: .main) { [weak self] note in
+            let item = note.object as? AVPlayerItem
+            MainActor.assumeIsolated { if let self, (item?.asset as? AVURLAsset)?.url == self.current?.url { self.ended() } }
         }
         #if os(iOS)
         // The player stops by itself when the headphones go, as Apple Music does: shown paused too.
@@ -103,8 +107,7 @@ import Observation
     func toggle() { playing ? pause() : resume() }
 
     func resume() {
-        guard current != nil else { return }
-        AudioSession.preparePlayer()
+        guard current != nil, library.run({ try AudioSession.preparePlayer() }) != nil else { return }
         player.play()
         playing = true
         inform()
@@ -113,6 +116,7 @@ import Observation
     func pause() {
         player.pause()
         playing = false
+        AudioSession.playing = false
         inform()
     }
 
@@ -188,7 +192,10 @@ import Observation
 
     private func item(_ song: Song) -> AVPlayerItem {
         let asset = AVURLAsset(url: song.url)
-        if song.url.scheme == TakeLoader.scheme { asset.resourceLoader.setDelegate(takes, queue: .main) }
+        if song.url.scheme == TakeLoader.scheme {
+            takes.ripper.withLock { $0 = library.ripper }
+            asset.resourceLoader.setDelegate(takes, queue: DispatchQueue(label: "dev.rip.take"))
+        }
         return AVPlayerItem(asset: asset)
     }
 
@@ -247,11 +254,7 @@ import Observation
 
     /// Made off the main actor: the system asks for the image on a queue of its own.
     private nonisolated static func artwork(_ data: Data) -> MPMediaItemArtwork? {
-        #if os(iOS)
-        guard let image = UIImage(data: data) else { return nil }
-        #else
-        guard let image = NSImage(data: data) else { return nil }
-        #endif
+        guard let image = PlatformImage(data: data) else { return nil }
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }
     }
 }
@@ -260,10 +263,11 @@ import Observation
 /// it plays as an exported file does, queued, gapless and on the lock screen.
 final class TakeLoader: NSObject, AVAssetResourceLoaderDelegate, Sendable {
     static let scheme = "rip-take"
-    let library: Library
+    /// The library's, which changes with its folders: set as each take is queued.
+    let ripper: Mutex<Ripper>
 
-    init(library: Library) {
-        self.library = library
+    init(ripper: Ripper) {
+        self.ripper = Mutex(ripper)
     }
 
     static func url(album: String, side: Int, track: Int) -> URL {
@@ -274,12 +278,8 @@ final class TakeLoader: NSObject, AVAssetResourceLoaderDelegate, Sendable {
                         shouldWaitForLoadingOfRequestedResource loadingRequest: AVAssetResourceLoadingRequest) -> Bool {
         guard let url = loadingRequest.request.url, case let parts = url.pathComponents.dropFirst(), parts.count == 3,
               let side = UInt32(parts[2]), let track = UInt32(parts[3]) else { return false }
-        let album = parts[1]
-        let ripper = MainActor.assumeIsolated { library.ripper }
-        nonisolated(unsafe) let request = loadingRequest
-        DispatchQueue.global(qos: .userInitiated).async {
-            Self.serve(request, ripper, album, side, track)
-        }
+        // Answered on the asset's own delegate queue: the request may not leave it, and the asset's next one waits.
+        Self.serve(loadingRequest, ripper.withLock { $0 }, parts[1], side, track)
         return true
     }
 
