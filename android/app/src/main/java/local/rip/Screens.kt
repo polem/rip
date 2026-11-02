@@ -81,7 +81,9 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.core.content.ContextCompat
@@ -257,6 +259,7 @@ private fun AlbumsScreen(library: Library, settings: () -> Unit, collection: () 
 private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: String, record: () -> Unit, back: () -> Unit, openSide: (Int) -> Unit) {
     val album = library.album(id) ?: return
     val context = LocalContext.current
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
     val identification = remember(id) { Identification(library, context, id, scope) }
     val pickFile = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocument()) { uri -> uri?.let { library.recorder.importSide(id, it) } }
@@ -269,6 +272,11 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
     var menu by remember { mutableStateOf(false) }
     var tab by rememberSaveable(id) { mutableIntStateOf(if (album.sides.isEmpty() && album.discogsId == null && album.musicbrainzId == null) 1 else 0) }
     val busy = library.recorder.album == id
+    var exportedAt by remember(id) { mutableStateOf(album.lastExport?.at) }
+    LaunchedEffect(album.lastExport?.at) {
+        if (album.lastExport?.at != exportedAt) haptic.performHapticFeedback(HapticFeedbackType.Confirm)
+        exportedAt = album.lastExport?.at
+    }
     // Measured ahead, a track played from its take is normalised from its start: a take that cannot be measured fails
     // as it plays.
     LaunchedEffect(id, album.lastExport?.at) {
