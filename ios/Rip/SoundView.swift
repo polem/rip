@@ -20,6 +20,8 @@ struct SoundControls: View {
         Section {
             DisclosureGroup("Fine-tune") {
                 Toggle("Remove clicks", isOn: bind(\.declick))
+                LabeledContent("Click sensitivity") { Slider(value: bind(\.declickSensitivity), in: 0...1) }
+                    .disabled(!sound.declick)
                 Toggle("Remove crackle", isOn: bind(\.decrackle))
                 LabeledContent("Crackle sensitivity") { Slider(value: bind(\.decrackleSensitivity), in: 0...1) }
                     .disabled(!sound.decrackle)
@@ -105,7 +107,10 @@ extension SoundControls {
             DisclosureGroup("Fine-tune") {
                 Grid(alignment: .topLeading, horizontalSpacing: 40, verticalSpacing: 14) {
                     GridRow {
-                        Toggle("Remove clicks", isOn: bind(\.declick))
+                        VStack(alignment: .leading) {
+                            Toggle("Remove clicks", isOn: bind(\.declick))
+                            LabeledContent("Sensitivity") { Slider(value: bind(\.declickSensitivity), in: 0...1) }.disabled(!sound.declick)
+                        }
                         Toggle("Even out loudness", isOn: bind(\.normalise))
                     }
                     GridRow {

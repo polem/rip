@@ -10,7 +10,7 @@ struct SideView: View {
     @State private var identifying: Int?
     @State private var soundOf: Int?
     @State private var playhead: Playhead?
-    @State private var processed = true
+    @State private var listening = Listening.processed
     /// Where "Play around" pauses.
     @State private var playUntil: UInt64?
 
@@ -37,9 +37,10 @@ struct SideView: View {
                             }
                         }
                         .labelStyle(.iconOnly)
-                        Picker("Sound", selection: $processed) {
-                            Text("Raw").tag(false)
-                            Text("Processed").tag(true)
+                        Picker("Sound", selection: $listening) {
+                            Text("Raw").tag(Listening.raw)
+                            Text("Processed").tag(Listening.processed)
+                            Text("Clicks").tag(Listening.clicks)
                         }
                         .pickerStyle(.segmented)
                     }
@@ -47,7 +48,7 @@ struct SideView: View {
                         if playing {
                             play(side, from: frame)
                         } else {
-                            playhead = Playhead(frame: frame, playing: false, processed: processed)
+                            playhead = Playhead(frame: frame, playing: false, processed: listening != .raw)
                         }
                     } playAround: { frame in
                         let reach = 3 * UInt64(side.rate)
@@ -72,7 +73,7 @@ struct SideView: View {
             playhead = nil
             library.run { try AudioSession.end() }
         }
-        .onChange(of: processed) {
+        .onChange(of: listening) {
             if playing, let playhead { play(side, from: playhead.frame, until: playUntil) }
         }
         .task(id: playing) {
@@ -152,7 +153,7 @@ struct SideView: View {
         player.pause()
         library.run {
             try AudioSession.preparePlayback(rate: side.rate)
-            try library.ripper.play(album: id, side: UInt32(index), from: frame, processed: processed)
+            try library.ripper.play(album: id, side: UInt32(index), from: frame, processed: listening != .raw, clicks: listening == .clicks)
         }
         playhead = library.ripper.position()
     }
@@ -162,6 +163,10 @@ struct SideView: View {
         library.run { try library.ripper.pause() }
         playhead = library.ripper.position()
     }
+}
+
+private enum Listening {
+    case raw, processed, clicks
 }
 
 /// A side's waveform, zoomed and scrolled, with its tracks shaded between their cuts, their beats and bars, and

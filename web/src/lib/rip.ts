@@ -68,6 +68,7 @@ export type Source = 'Discogs' | 'MusicBrainz'
 
 export interface Sound {
   learned_declick: boolean
+  declick_sensitivity: number
   decrackle: boolean
   decrackle_sensitivity: number
   rumble: boolean

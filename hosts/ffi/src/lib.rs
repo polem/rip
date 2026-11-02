@@ -153,6 +153,7 @@ pub enum SubmissionState {
 #[uniffi::remote(Record)]
 pub struct Sound {
     pub declick: bool,
+    pub declick_sensitivity: f32,
     pub decrackle: bool,
     pub decrackle_sensitivity: f32,
     pub rumble: bool,
@@ -672,8 +673,15 @@ impl Ripper {
             .overview(&album, side as usize, from, to, buckets as usize)?)
     }
 
-    pub fn play(&self, album: String, side: u32, from: u64, processed: bool) -> Result<()> {
-        Ok(self.ripper.play(&album, side as usize, from, processed)?)
+    pub fn play(
+        &self,
+        album: String,
+        side: u32,
+        from: u64,
+        processed: bool,
+        clicks: bool,
+    ) -> Result<()> {
+        Ok((self.ripper).play(&album, side as usize, from, processed, clicks)?)
     }
 
     pub fn pause(&self) -> Result<()> {

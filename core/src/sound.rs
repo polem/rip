@@ -1,12 +1,13 @@
 //! The processing chain from a take to a track: DC and rumble removal, mono bass, declick, decrackle, de-essing,
 //! colour, then the normalising gain or, without it, a ceiling at −1 dBTP, the same for preview and export.
 
+use std::collections::VecDeque;
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use serde::{Deserialize, Serialize};
 
 use ceiling::Ceiling;
-use declick::{CLICKS, Declicker, crackle};
+use declick::{Declicker, clicks, crackle};
 use deess::Deesser;
 use punch::Punch;
 
@@ -35,6 +36,8 @@ pub struct Sound {
     /// off, take this one's default.
     #[serde(rename = "learned_declick")]
     pub declick: bool,
+    /// 0 to 1: more of the faintest clicks found, and more of the music's transients taken for them.
+    pub declick_sensitivity: f32,
     /// Crackle too low for the declicker, after it.
     pub decrackle: bool,
     /// 0 to 1: more of the quietest crackle found, and more of the music's transients taken for it.
@@ -61,6 +64,7 @@ impl Default for Sound {
     fn default() -> Self {
         Self {
             declick: true,
+            declick_sensitivity: 0.5,
             decrackle: true,
             decrackle_sensitivity: 0.5,
             rumble: true,
@@ -111,6 +115,8 @@ pub struct Processor {
     wide: Option<Wide>,
     gain: f32,
     ceiling: Option<Ceiling>,
+    /// The declicker's input not yet answered, when only what it removes is heard.
+    removed: Option<VecDeque<[f32; 2]>>,
 }
 
 impl Processor {
@@ -152,7 +158,8 @@ impl Processor {
                 .then(|| stereo(Biquad::high_pass(rate, rumble_hz, FRAC_1_SQRT_2))),
             mono_bass: (sound.mono_bass)
                 .then(|| [(); 2].map(|_| Crossover::new(rate, mono_bass_hz))),
-            declicker: sound.declick.then(|| Declicker::new(rate, &CLICKS)),
+            declicker: (sound.declick)
+                .then(|| Declicker::new(rate, &clicks(sound.declick_sensitivity))),
             decrackler: (sound.decrackle)
                 .then(|| Declicker::new(rate, &crackle(sound.decrackle_sensitivity))),
             deesser: sound
@@ -164,6 +171,23 @@ impl Processor {
             wide,
             gain: 1.0,
             ceiling: (!sound.normalise).then(|| Ceiling::new(rate)),
+            removed: None,
+        }
+    }
+
+    /// Only what declick takes out of `sound`'s chain, declick on or off: the clicks, to listen to, never exported.
+    pub fn removed_clicks(rate: u32, sound: &Sound) -> Self {
+        let sound = Sound {
+            declick: true,
+            decrackle: false,
+            deess: false,
+            normalise: true,
+            colour: Colour::Neutral,
+            ..*sound
+        };
+        Self {
+            removed: Some(VecDeque::new()),
+            ..Self::new(rate, &sound)
         }
     }
 
@@ -201,9 +225,18 @@ impl Processor {
             .flatten()
         {
             let input = out.split_off(from);
+            if let Some(removed) = &mut self.removed {
+                removed.extend(&input);
+            }
             declicker.push(&input, out);
             if finish {
                 declicker.finish(out);
+            }
+        }
+        if let Some(removed) = &mut self.removed {
+            for frame in &mut out[from..] {
+                let input = removed.pop_front().unwrap();
+                *frame = [0, 1].map(|c| input[c] - frame[c]);
             }
         }
         if let Some(deesser) = &mut self.deesser {

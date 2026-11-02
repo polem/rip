@@ -77,14 +77,14 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
     val side = album.sides.getOrNull(index) ?: return
     var count by remember(side.tracks.size) { mutableIntStateOf(side.tracks.size) }
     var playhead by remember { mutableStateOf<Playhead?>(null) }
-    var processed by remember { mutableStateOf(true) }
+    var listening by remember { mutableStateOf("Processed") }
     // Where "Play around" pauses.
     var playUntil by remember { mutableStateOf<ULong?>(null) }
     var soundOf by remember { mutableStateOf<Int?>(null) }
     val playing = playhead?.playing == true
     fun play(from: ULong, until: ULong? = null) {
         playUntil = until
-        library.run { library.ripper.play(id, index.toUInt(), from, processed) }
+        library.run { library.ripper.play(id, index.toUInt(), from, listening != "Raw", listening == "Clicks") }
         playhead = library.ripper.position()
     }
     fun pause() {
@@ -110,16 +110,16 @@ fun SideScreen(library: Library, id: String, index: Int, identify: (Int) -> Unit
                         Button({ if (playing) pause() else play(playhead?.frame?.takeIf { it < side.frames } ?: 0uL) }) {
                             Text(if (playing) "Pause" else "Play")
                         }
-                        listOf(false to "Raw", true to "Processed").forEach { (mode, label) ->
-                            FilterChip(processed == mode, {
-                                processed = mode
+                        listOf("Raw", "Processed", "Clicks").forEach { mode ->
+                            FilterChip(listening == mode, {
+                                listening = mode
                                 playhead?.takeIf { it.playing }?.let { play(it.frame, playUntil) }
-                            }, { Text(label) })
+                            }, { Text(mode) })
                         }
                     }
                     CutEditor(
                         library, id, index, side, playhead?.frame, playing,
-                        moveHead = { frame -> if (playing) play(frame) else playhead = Playhead(frame, false, processed) },
+                        moveHead = { frame -> if (playing) play(frame) else playhead = Playhead(frame, false, listening != "Raw") },
                         playAround = { frame -> play(frame - minOf(frame, 3uL * side.rate), frame + 3uL * side.rate) },
                     )
                 }

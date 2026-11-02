@@ -12,6 +12,7 @@ const RATE: u32 = 1000;
 
 const NORMALISED: Sound = Sound {
     declick: false,
+    declick_sensitivity: 0.5,
     decrackle: false,
     decrackle_sensitivity: 0.0,
     rumble: false,
@@ -192,7 +193,7 @@ fn album(tracks: Vec<Track>) -> Album {
 }
 
 fn play_to_the_end(ripper: &Ripper, from: u64, processed: bool) {
-    ripper.play("1", 0, from, processed).unwrap();
+    ripper.play("1", 0, from, processed, false).unwrap();
     while ripper.position().unwrap().playing {
         std::thread::sleep(Duration::from_millis(1));
     }

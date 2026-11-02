@@ -911,9 +911,16 @@ impl Ripper {
         recording.map_or(Ok(()), |r| r.close().map(drop))
     }
 
-    /// Plays side `side` from frame `from`, through its tracks' sound when `processed`: switching between raw and
-    /// processed is playing again from the playhead.
-    pub fn play(&self, album: &str, side: usize, from: u64, processed: bool) -> Result<()> {
+    /// Plays side `side` from frame `from`, through its tracks' sound when `processed`, only what its declick removes
+    /// when `clicks` too: switching between them is playing again from the playhead.
+    pub fn play(
+        &self,
+        album: &str,
+        side: usize,
+        from: u64,
+        processed: bool,
+        clicks: bool,
+    ) -> Result<()> {
         let playback = self.playback.as_ref().context("no audio output")?;
         let recording = self.recording.lock().unwrap();
         ensure!(
@@ -932,6 +939,7 @@ impl Ripper {
             side,
             from,
             processed,
+            clicks,
             gains: Arc::clone(&self.gains),
         };
         *self.playing.lock().unwrap() =

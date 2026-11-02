@@ -104,13 +104,15 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   recording. Before an album's first side, a dismissible turntable checklist: record, stylus, tracking force and
   anti-skate, speed, input level.
 - **Sound**, in this order: DC removal (5 Hz) and rumble high-pass (20–30 Hz), mono bass (left and right summed below
-  80–150 Hz), declick, decrackle (with a sensitivity), de-essing (off by default), a "colour" preset (Neutral, Warm,
-  Bright, Club, Punch, Wide) with an intensity, then one normalising gain per album (its loudest peak to −1 dBFS,
-  measured over every normalised track through the chain but its repairs, both channels linked: a tenth of the
+  80–150 Hz), declick and decrackle (each with a sensitivity), de-essing (off by default), a "colour" preset (Neutral,
+  Warm, Bright, Club, Punch, Wide) with an intensity, then one normalising gain per album (its loudest peak to
+  −1 dBFS, measured over every normalised track through the chain but its repairs, both channels linked: a tenth of the
   chain's cost, the same peak unless a click louder than the music outlasts them, which leaves the album quieter);
   without normalising, a ceiling turns true peaks over −1 dBTP down from 2 ms ahead and leaves a track never over it
   untouched. Settings per album or per track. One Rust chain for preview and export; the raw take is kept.
-- **Player** in the app: before/after comparison, playback around each cut.
+- **Player** in the app: before/after comparison, playback around each cut, and a side's removed clicks alone
+  (what declick takes out of its chain, declick on or off) to tune its sensitivity by ear: playback only, never
+  exported.
 - **Recording across the app**: a side records or waits for the record whatever screen is shown, a red banner
   leading back to it; only Stop ends it, leaving closes an input opened only to listen. On iOS the session is
   `.playAndRecord`, `.measurement`, with A2DP and mixed with others while the input is open: music plays on AirPods

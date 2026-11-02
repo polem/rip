@@ -8,6 +8,7 @@ const RATE: u32 = 44_100;
 
 const NOTHING: Sound = Sound {
     declick: false,
+    declick_sensitivity: 0.5,
     decrackle: false,
     decrackle_sensitivity: 0.0,
     rumble: false,
@@ -237,6 +238,52 @@ fn a_drum_hit_is_left_untouched() {
 
     assert_eq!(clicks, 0);
     assert_eq!(out, drum);
+}
+
+#[test]
+fn a_higher_declick_sensitivity_repairs_fainter_clicks() {
+    let mut clicked = sine(400.0, 0.2, 2.0);
+    for (k, frame) in clicked.iter_mut().skip(2205).step_by(4410).enumerate() {
+        frame[0] += 0.01 * (k + 1) as f32;
+        frame[1] += 0.01 * (k + 1) as f32;
+    }
+    let at = |declick_sensitivity| {
+        let sound = Sound {
+            declick: true,
+            declick_sensitivity,
+            ..NOTHING
+        };
+        process(&sound, &clicked).1
+    };
+
+    let (low, default, high) = (at(0.0), at(0.5), at(1.0));
+
+    assert!(low < default && default < high, "{low} {default} {high}");
+}
+
+#[test]
+fn removed_clicks_are_the_input_minus_the_declicked_output() {
+    let mut clicked = sine(400.0, 0.2, 2.0);
+    for frame in clicked.iter_mut().skip(2205).step_by(4410) {
+        frame[0] += 0.3;
+        frame[1] += 0.3;
+    }
+    let declick = Sound {
+        declick: true,
+        ..NOTHING
+    };
+    let (declicked, _) = process(&declick, &clicked);
+    let mut processor = Processor::removed_clicks(RATE, &NOTHING);
+    let mut removed = Vec::new();
+    for block in clicked.chunks(1000) {
+        processor.process(block, &mut removed);
+    }
+    processor.finish(&mut removed);
+
+    let difference: Vec<_> = (clicked.iter().zip(&declicked))
+        .map(|(i, o)| [i[0] - o[0], i[1] - o[1]])
+        .collect();
+    assert_eq!(removed, difference);
 }
 
 #[test]

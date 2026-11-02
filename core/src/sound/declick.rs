@@ -226,15 +226,18 @@ pub(super) struct QuietPops {
     pub(super) seconds: f64,
 }
 
-pub(super) const CLICKS: Model = Model {
-    weights: include_bytes!("declick.bin"),
-    channels: 8,
-    threshold: 0.0,
-    seconds: 0.002,
-    hold: 8,
-    crackle: false,
-    quiet: None,
-};
+/// Clicks up to 2 ms, `sensitivity` from 0 to 1 lowering the logit they need from 3 to −3.
+pub(super) fn clicks(sensitivity: f32) -> Model {
+    Model {
+        weights: include_bytes!("declick.bin"),
+        channels: 8,
+        threshold: 3.0 - 6.0 * sensitivity.clamp(0.0, 1.0),
+        seconds: 0.002,
+        hold: 8,
+        crackle: false,
+        quiet: None,
+    }
+}
 
 /// Crackle under the clicks: impulses up to 0.5 ms repaired, `sensitivity` from 0 to 1 lowering the logit they need
 /// from 6 to 1.
@@ -677,7 +680,7 @@ mod tests {
                     + click
             })
             .collect();
-        for model in [CLICKS, crackle(0.5)] {
+        for model in [clicks(0.5), crackle(0.5)] {
             let logits = Detector::new(model.weights, model.channels).run(&x);
             assert_eq!(logits.len(), LOGITS);
             assert_eq!(logits, plain(&model, &x));

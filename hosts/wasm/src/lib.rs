@@ -249,10 +249,11 @@ impl Rip {
         self.ripper.export_progress(id).map(|p| p.tracks)
     }
 
-    /// Starts playing the track through its sound: `play_read` hands its frames.
-    pub fn play(&self, id: &str, side: usize, track: usize) -> JsResult<()> {
+    /// Starts playing the track through its sound, or only what its declick removes when `clicks`: `play_read`
+    /// hands its frames.
+    pub fn play(&self, id: &str, side: usize, track: usize, clicks: bool) -> JsResult<()> {
         let wav = (self.ripper.track_wav(id, side, track, TrackWav::HEADER)).map_err(fail)?;
-        *self.playing.borrow_mut() = Some(wav);
+        *self.playing.borrow_mut() = Some(if clicks { wav.removed_clicks() } else { wav });
         Ok(())
     }
 

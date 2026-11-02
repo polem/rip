@@ -14,7 +14,7 @@ use rtrb::Producer;
 use crate::album::{Album, Track};
 use crate::loudness;
 use crate::ports::Store;
-use crate::sound::{Processor, normalising_gain};
+use crate::sound::{Processor, Sound, normalising_gain};
 use crate::threads::{self, JoinHandle};
 
 /// Read from the take a tenth of a second at a time.
@@ -94,6 +94,8 @@ pub(crate) struct Feed {
     pub side: usize,
     pub from: u64,
     pub processed: bool,
+    /// Processed, only what declick removes.
+    pub clicks: bool,
     pub gains: Arc<Gains>,
 }
 
@@ -252,6 +254,7 @@ pub struct TrackWav {
     album: String,
     file: String,
     rate: u32,
+    sound: Sound,
     /// The take's next frame to read, and the track's end.
     next: u64,
     end: u64,
@@ -307,6 +310,7 @@ impl TrackWav {
             album: album.id.clone(),
             file: side.file.clone(),
             rate: side.rate,
+            sound,
             next,
             end: track.end,
             processor: Processor::new(side.rate, &sound),
@@ -314,6 +318,15 @@ impl TrackWav {
             skip: usize::try_from((at - next) * FRAME_BYTES + asked % FRAME_BYTES)?,
             length: Self::HEADER + data,
         })
+    }
+
+    /// Only what declick removes from the track, before any of it is read.
+    pub fn removed_clicks(self) -> Self {
+        Self {
+            processor: Processor::removed_clicks(self.rate, &self.sound),
+            gain: None,
+            ..self
+        }
     }
 
     /// The whole file's, wherever reading started.
@@ -369,13 +382,17 @@ impl Reader {
         let stop = Arc::clone(&self.stop);
         let stretches = feed.stretches();
         let sound = |track: Option<&Track>| track.and_then(|t| t.sound).unwrap_or(feed.album.sound);
-        let normalised =
-            |track: Option<&Track>| feed.processed && track.is_some() && sound(track).normalise;
+        let normalised = |track: Option<&Track>| {
+            feed.processed && !feed.clicks && track.is_some() && sound(track).normalise
+        };
         let gain = (stretches.iter().any(|&(_, track)| normalised(track)))
             .then(|| album_gain(&feed.store, &feed.album, &feed.gains));
         for (range, track) in &stretches {
             let gain = gain.as_deref().filter(|_| normalised(*track));
-            let mut processor = (feed.processed).then(|| Processor::new(rate, &sound(*track)));
+            let mut processor = (feed.processed).then(|| match feed.clicks {
+                true => Processor::removed_clicks(rate, &sound(*track)),
+                false => Processor::new(rate, &sound(*track)),
+            });
             let mut out = Vec::new();
             feed.read(range.clone(), &stop, &mut |frames| match &mut processor {
                 Some(processor) => {

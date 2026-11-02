@@ -21,7 +21,7 @@ type Amount = { [K in keyof Sound]: Sound[K] extends number ? K : never }[keyof 
 
 /** What each toggle fine-tunes, with the amount it then takes: its label, range and step. */
 const FINE_TUNE: [Toggle, string, [Amount, (sound: Sound) => string, number, number, number]?][] = [
-  ['learned_declick', 'Remove clicks'],
+  ['learned_declick', 'Remove clicks', ['declick_sensitivity', () => 'Sensitivity', 0, 1, 0.01]],
   ['normalise', 'Even out loudness'],
   ['decrackle', 'Remove crackle', ['decrackle_sensitivity', () => 'Sensitivity', 0, 1, 0.01]],
   ['deess', 'Soften sibilance', ['deess_intensity', () => 'Depth', 0, 1, 0.01]],

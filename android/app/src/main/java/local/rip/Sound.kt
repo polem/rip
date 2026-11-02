@@ -63,6 +63,14 @@ fun SoundControls(sound: Sound, set: (Sound) -> Unit) {
     }
     if (!fine) return
     Toggle("Declick", sound.declick) { set(sound.copy(declick = it)) }
+    var clickSensitivity by remember(sound.declickSensitivity) { mutableFloatStateOf(sound.declickSensitivity) }
+    Text("Declick sensitivity")
+    Slider(
+        clickSensitivity,
+        { clickSensitivity = it },
+        enabled = sound.declick,
+        onValueChangeFinished = { set(sound.copy(declickSensitivity = clickSensitivity)) },
+    )
     Toggle("Decrackle", sound.decrackle) { set(sound.copy(decrackle = it)) }
     var sensitivity by remember(sound.decrackleSensitivity) { mutableFloatStateOf(sound.decrackleSensitivity) }
     Text("Decrackle sensitivity")

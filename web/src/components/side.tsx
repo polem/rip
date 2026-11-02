@@ -1,8 +1,11 @@
 import { Pause, Play, Scissors, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 import { Card, duration, Tempo } from '@/components/bits'
 import { usePlayer } from '@/components/player'
 import { type Handle, Waveform } from '@/components/waveform'
 import { Button } from '@/components/ui/button'
+import { Label } from '@/components/ui/label'
+import { Switch } from '@/components/ui/switch'
 import { type Album, type Change, rip, sideName } from '@/lib/rip'
 
 export function SideCard({
@@ -21,6 +24,7 @@ export function SideCard({
   const playing =
     player.playing?.album.id === album.id && player.playing.side === index ? player.playing.track : undefined
   const playingTrack = playing === undefined ? undefined : side.tracks[playing]
+  const [clicks, setClicks] = useState(false)
   const move = ({ track, edge }: Handle, frame: number) =>
     change('Moving the cut…', () => {
       const next = side.tracks[track + 1]
@@ -40,6 +44,17 @@ export function SideCard({
           {side.rate / 1000} kHz
         </span>
         <span className="flex-1" />
+        <div className="flex items-center gap-2 px-2">
+          <Switch
+            id={`clicks-${index}`}
+            checked={clicks}
+            onCheckedChange={(on) => {
+              setClicks(on)
+              if (playing !== undefined) void player.play(album, index, playing, on)
+            }}
+          />
+          <Label htmlFor={`clicks-${index}`}>Removed clicks</Label>
+        </div>
         <Button variant="ghost" size="sm" onClick={() => change('Splitting…', () => rip().auto_split(album.id, index))}>
           <Scissors /> Auto split
         </Button>
@@ -67,7 +82,7 @@ export function SideCard({
             <button
               className="group -my-2 flex h-11 w-8 shrink-0 items-center justify-end text-sm text-muted-foreground md:my-0 md:h-auto md:w-6"
               aria-label={playing === t && !player.paused ? `Pause track ${t + 1}` : `Play track ${t + 1}`}
-              onClick={() => (playing === t ? player.toggle() : player.play(album, index, t))}
+              onClick={() => (playing === t ? player.toggle() : player.play(album, index, t, clicks))}
             >
               {playing === t && !player.paused ? (
                 <Pause className="size-4 text-primary" />

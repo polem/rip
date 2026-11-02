@@ -12,7 +12,8 @@ interface Player {
   frame: number
   paused: boolean
   loading: boolean
-  play(album: Album, side: number, track: number): Promise<void>
+  /** Only what declick removes when `clicks`. */
+  play(album: Album, side: number, track: number, clicks: boolean): Promise<void>
   toggle(): void
 }
 
@@ -47,7 +48,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     return () => cancelAnimationFrame(frame)
   }, [])
 
-  const play = async (album: Album, side: number, track: number) => {
+  const play = async (album: Album, side: number, track: number, clicks: boolean) => {
     setLoading(true)
     void context.current?.close()
     const rate = album.sides[side].rate
@@ -56,7 +57,7 @@ export function PlayerProvider({ children }: { children: ReactNode }) {
     playback.onstatechange = () => setPaused(playback.state !== 'running')
     start.current = Infinity
     try {
-      await rip().play(album.id, side, track)
+      await rip().play(album.id, side, track, clicks)
       setPlaying({ album, side, track })
       let at = 0
       while (context.current === playback) {
