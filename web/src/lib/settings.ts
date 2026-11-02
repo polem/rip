@@ -61,11 +61,23 @@ export function loadSettings() {
 
 export const settings = () => current
 
+let failure: string | undefined
+const notify = () => listeners.forEach((listener) => listener())
+
+/** Tells why the settings could not be saved, until they next are. */
+export function unsaved(e: Error) {
+  failure = `Settings could not be saved: ${e.message}`
+  notify()
+}
+
 export function setSettings(changed: Partial<Settings>) {
   current = { ...current, ...changed }
-  void put('kv', 'settings', current)
+  put('kv', 'settings', current).then(() => {
+    failure = undefined
+    notify()
+  }, unsaved)
   localStorage.setItem(THEME_KEY, current.theme)
-  listeners.forEach((listener) => listener())
+  notify()
 }
 
 const subscribe = (listener: () => void) => {
@@ -74,6 +86,13 @@ const subscribe = (listener: () => void) => {
 }
 
 export const useSettings = () => useSyncExternalStore(subscribe, settings, () => DEFAULTS)
+
+export const useUnsaved = () =>
+  useSyncExternalStore(
+    subscribe,
+    () => failure,
+    () => undefined,
+  )
 
 export const sources = ({ searchDiscogs, searchMusicBrainz }: Settings): Source[] => [
   ...(searchDiscogs ? (['Discogs'] as const) : []),

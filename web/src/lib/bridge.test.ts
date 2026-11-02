@@ -26,6 +26,18 @@ test('a call the worker fails rejects with its message', async () => {
   await expect(remote.album('42')).rejects.toThrow('no album 42')
 })
 
+test('a call pending when the connection closes rejects with its reason', async () => {
+  const [page, worker] = channel()
+  expose(worker, () => new Promise(() => {}))
+  const closed = new AbortController()
+  const remote = connect<{ export(): void }>(page, closed.signal)
+
+  const call = remote.export()
+  closed.abort(new Error('the worker was stopped'))
+
+  await expect(call).rejects.toThrow('the worker was stopped')
+})
+
 test('calls run one after another, in the order they were made', async () => {
   const [page, worker] = channel()
   const ran: string[] = []

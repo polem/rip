@@ -23,28 +23,40 @@ export class Recorder {
   /** Takes the frames recorded, interleaved stereo, a block at a time. */
   onFrames?: (frames: Float32Array) => void
   private on = false
+  private flushed?: () => void
 
   private constructor(
     private readonly context: AudioContext,
     private readonly stream: MediaStream,
     readonly channels: number,
     onBlock: (peaks: number[]) => void,
-    node: AudioWorkletNode,
+    private readonly node: AudioWorkletNode,
     private readonly monitor?: GainNode,
   ) {
-    node.port.onmessage = ({ data }: MessageEvent<{ frames: Float32Array; peaks: number[] }>) => {
+    node.port.onmessage = ({ data }: MessageEvent<{ frames: Float32Array; peaks: number[]; flushed: boolean }>) => {
       if (this.on) this.onFrames?.(data.frames)
-      onBlock(data.peaks)
+      if (data.flushed) this.flushed?.()
+      else onBlock(data.peaks)
     }
   }
 
   get recording() {
-    return this.on
+    return this.on && !this.flushed
   }
 
   set recording(on: boolean) {
     this.on = on
     this.monitor?.gain.setValueAtTime(on ? 1 : 0, this.context.currentTime)
+  }
+
+  /** Stops recording once the worklet handed the frames it still held. */
+  async stop() {
+    await new Promise<void>((resolve) => {
+      this.flushed = resolve
+      this.node.port.postMessage('flush')
+    })
+    this.flushed = undefined
+    this.recording = false
   }
 
   /** `sampleRate` 0 for the input's own; `listen` plays the input on the output while recording. */
@@ -87,6 +99,7 @@ export class Recorder {
   }
 
   async close() {
+    this.flushed?.()
     this.stream.getTracks().forEach((track) => track.stop())
     await this.context.close()
   }

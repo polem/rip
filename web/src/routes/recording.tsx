@@ -29,19 +29,26 @@ function Recording() {
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
   const heard = useRef({ music: false, silent: 0 })
+  /** Settled once the frames handed so far are written: rejected as soon as any is not. */
+  const written = useRef<Promise<unknown>>(Promise.resolve())
+
+  const show = (e: unknown) => setError(e instanceof Error ? e.message : String(e))
+  const cancel = () => rip().record_cancel().catch(show)
 
   const stop = async () => {
     if (!recorder?.recording) return
-    recorder.recording = false
     setRecording(false)
     setSaving(true)
     try {
+      await recorder.stop()
+      await written.current
       const id = album === 'new' ? (await newAlbum()).id : album
       await rip().record_end(id, recorder.rate)
       await navigate({ to: '/records/$id', params: { id } })
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e))
+      show(e)
       setSaving(false)
+      await cancel()
     }
   }
   const latest = useRef({ stop, stopAfterSilence })
@@ -69,17 +76,31 @@ function Recording() {
       .catch((e: Error) => setError(e.message))
     return () => {
       closed = true
+      if (opened?.recording) void cancel()
       void opened?.close()
       setRecorder(undefined)
     }
   }, [devices, device, pair, sampleRate, listen])
 
   const start = () => {
+    const taking = recorder!
     heard.current = { music: false, silent: 0 }
     setSeconds(0)
-    void rip().record_start()
-    recorder!.onFrames = (frames) => void rip().record_frames(frames)
-    recorder!.recording = true
+    setError(undefined)
+    const write = (call: Promise<void>) => {
+      written.current = Promise.all([written.current, call]).then(() => undefined)
+      written.current.catch((e) => {
+        if (!taking.recording) return
+        taking.recording = false
+        setRecording(false)
+        show(e)
+        void cancel()
+      })
+    }
+    written.current = Promise.resolve()
+    write(rip().record_start())
+    taking.onFrames = (frames) => write(rip().record_frames(frames))
+    taking.recording = true
     setRecording(true)
   }
 

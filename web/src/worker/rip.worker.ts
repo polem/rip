@@ -14,8 +14,8 @@ const PICKED = `${EXPORT}/picked`
 const loaded = init()
 /** Handed to each ripper opened, as the page sets them once. */
 let sources: unknown
-/** Bytes of the side being recorded so far. */
-let recorded = 0
+/** Bytes of the side being recorded so far: none between recordings. */
+let recorded: number | undefined
 
 async function open() {
   await loaded
@@ -52,8 +52,8 @@ async function call(disk: Disk, rip: Rip, method: string, args: unknown[]) {
       return
     case 'record_frames': {
       const frames = args[0] as Float32Array
-      disk.write(RECORDED, recorded, new Uint8Array(frames.buffer, frames.byteOffset, frames.byteLength))
-      recorded += frames.byteLength
+      disk.write(RECORDED, recorded!, new Uint8Array(frames.buffer, frames.byteOffset, frames.byteLength))
+      recorded! += frames.byteLength
       return
     }
     case 'record_end': {
@@ -61,9 +61,14 @@ async function call(disk: Disk, rip: Rip, method: string, args: unknown[]) {
       try {
         return rip.record_side(args[0] as string, args[1] as number, RECORDED)
       } finally {
+        recorded = undefined
         await disk.remove(RECORDED)
       }
     }
+    case 'record_cancel':
+      if (recorded === undefined) return
+      recorded = undefined
+      return disk.remove(RECORDED)
     default:
       return (rip as unknown as Record<string, (...args: unknown[]) => unknown>)[method].apply(rip, args)
   }
@@ -72,6 +77,8 @@ async function call(disk: Disk, rip: Rip, method: string, args: unknown[]) {
 expose(self, async (method, args) => {
   if (method === 'reopen') {
     // Opened again only when changed: a new ripper forgets what it held, as the release a record had before.
+    // Opening sweeps the export's folder, which holds the side being recorded.
+    if (recorded !== undefined) return
     const opened = await library.catch(() => undefined)
     if (args[0]) await clear('albums')
     else if (opened && !(await opened.disk.changed())) return
@@ -79,10 +86,16 @@ expose(self, async (method, args) => {
     await library
     return
   }
-  const { disk, rip } = await library
   if (method === 'set_sources') sources = args[0]
-  const result = await call(disk, rip, method, args)
-  await disk.store(rip.changed())
-  await disk.move(rip.moved())
-  return result
+  const { disk, rip } = await library
+  try {
+    return await call(disk, rip, method, args)
+  } finally {
+    try {
+      await disk.store(rip.changed())
+    } finally {
+      // Left in the take's file, a take would be emptied by the next one's.
+      await disk.move(rip.moved())
+    }
+  }
 })

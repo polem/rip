@@ -17,7 +17,7 @@ import { backUp, restore } from '@/lib/library'
 import { inputs } from '@/lib/recorder'
 import { albums, rip, type Sound } from '@/lib/rip'
 import { seedFiles } from '@/lib/seed'
-import { FORMATS, setSettings, type Settings, sources, useSettings } from '@/lib/settings'
+import { FORMATS, setSettings, type Settings, sources, unsaved, useSettings } from '@/lib/settings'
 import { hasDiscogsKeys } from '@/server/catalog'
 
 const discogsKeys = createServerFn().handler(() => hasDiscogsKeys())
@@ -79,7 +79,9 @@ function SettingsPage() {
   }
   const search = (changed: Partial<Settings>) => {
     setSettings(changed)
-    void rip().set_sources(sources({ ...settings, ...changed }))
+    rip()
+      .set_sources(sources({ ...settings, ...changed }))
+      .catch(unsaved)
   }
 
   return (

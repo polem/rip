@@ -8,7 +8,8 @@ export function download(blob: Blob, name: string) {
   link.href = URL.createObjectURL(blob)
   link.download = name
   link.click()
-  URL.revokeObjectURL(link.href)
+  // Revoked at once, the URL cancels the download in Firefox.
+  setTimeout(() => URL.revokeObjectURL(link.href), 60_000)
 }
 
 interface Pickers {
@@ -54,9 +55,10 @@ export async function exportAlbum(
     signal.addEventListener(
       'abort',
       () => {
+        // First, else the export's call rejects as stopped before it.
+        reject(signal.reason)
         stopRip()
         rip()
-        reject(signal.reason)
       },
       { once: true },
     ),

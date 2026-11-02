@@ -31,9 +31,14 @@ export function expose(port: Port, invoke: (method: string, args: unknown[]) => 
   })
 }
 
-export function connect<T>(port: Port): Remote<T> {
+/** Each call rejects with `closed`'s reason once it aborts, as a terminated worker never replies. */
+export function connect<T>(port: Port, closed?: AbortSignal): Remote<T> {
   const pending = new Map<number, { resolve: (value: unknown) => void; reject: (error: Error) => void }>()
   let next = 0
+  closed?.addEventListener('abort', () => {
+    pending.forEach((call) => call.reject(closed.reason))
+    pending.clear()
+  })
   port.addEventListener('message', ({ data }: MessageEvent<Reply>) => {
     const call = pending.get(data.id)
     pending.delete(data.id)
@@ -45,6 +50,7 @@ export function connect<T>(port: Port): Remote<T> {
       (_, method: string) =>
       (...args: unknown[]) =>
         new Promise((resolve, reject) => {
+          if (closed?.aborted) return reject(closed.reason)
           const id = next++
           pending.set(id, { resolve, reject })
           port.postMessage({ id, method, args } satisfies Call)

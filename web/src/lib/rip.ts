@@ -1,7 +1,7 @@
 import { connect, type Remote } from './bridge'
 import { all } from './db'
 import { fileAt, libraryRoot } from './folder'
-import { settings, sources } from './settings'
+import { settings, sources, unsaved } from './settings'
 import type { Rip } from '@/wasm/rip_wasm'
 import type { Indexed } from '@/worker/disk'
 import type { Target } from '@/worker/export'
@@ -17,12 +17,15 @@ type Ripper = Rip & {
   /** Starts a side recorded in the page: `record_frames` hands its frames as they come, interleaved stereo. */
   record_start(): void
   record_frames(frames: Float32Array): void
+  /** Drops the side being recorded. */
+  record_cancel(): void
   /** Makes the frames recorded at `rate` a new side of the album. */
   record_end(id: string, rate: number): Album
 }
 
 let worker: Worker | undefined
 let remote: Remote<Ripper> | undefined
+let stopped = new AbortController()
 let reindexed = () => {}
 
 /** Calls `listener` whenever the worker finds the library's files changed under its index. */
@@ -35,8 +38,9 @@ export function rip(): Remote<Ripper> {
     worker.addEventListener('message', ({ data }) => data?.reindexed && reindexed())
   }
   if (!remote) {
-    remote = connect<Ripper>(worker)
-    void remote.set_sources(sources(settings()))
+    stopped = new AbortController()
+    remote = connect<Ripper>(worker, stopped.signal)
+    remote.set_sources(sources(settings())).catch(unsaved)
   }
   return remote
 }
@@ -50,6 +54,7 @@ export function ripWorker(): Worker {
 /** Stops the ripper, letting go of the library's files: the next call starts it over whatever they are then. */
 export function stopRip() {
   worker?.terminate()
+  stopped.abort(new Error('The ripper was stopped'))
   worker = remote = undefined
 }
 

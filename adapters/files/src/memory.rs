@@ -8,7 +8,7 @@ use std::io::{self, BufReader, BufWriter, Cursor, Read, Seek, SeekFrom, Write};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, ensure};
 use rip_core::ports::{Decoding, Store, TakeWriter};
 use rip_core::{Album, Candidate, Export, Level, Second};
 use symphonia::core::io::MediaSource;
@@ -24,6 +24,7 @@ pub trait Host: Send + Sync {
 }
 
 /// The host's file a take is written into, for the host to move to its place in the library: `moved` tells where.
+/// Empty when a take starts: the host empties it once moved.
 pub const TAKE: &str = ".export/take";
 /// The host's file the export encodes each track into, one after another: `exported` tells where.
 pub const TRACKS: &str = ".export/tracks";
@@ -212,6 +213,10 @@ impl Store for Memory {
     }
 
     fn record(&self, album: &str, file: &str, rate: u32) -> Result<Box<dyn TakeWriter>> {
+        ensure!(
+            self.host.size(TAKE)? == 0,
+            "the host's take file still holds a take"
+        );
         Ok(Box::new(Take {
             library: Arc::clone(&self.library),
             take: format!("{album}/{file}"),

@@ -149,6 +149,24 @@ fn a_take_is_written_to_the_host_s_take_file_reads_back_once_finished_and_is_mov
 }
 
 #[test]
+fn a_second_take_is_refused_while_the_host_s_take_file_still_holds_the_first() {
+    let host = Stored::default();
+    let memory = Memory::new([], host.clone());
+    let mut first = memory.record("1", "side-a.flac", 44_100).unwrap();
+    first.write(&[[0.5, -0.5]; 10_000], &[]).unwrap();
+    first.finish().unwrap();
+    let written = host.0.lock().unwrap()[TAKE].clone();
+
+    assert!(memory.record("1", "side-b.flac", 44_100).is_err());
+
+    assert!(host.0.lock().unwrap()[TAKE] == written);
+    assert_eq!(
+        memory.moved(),
+        [(TAKE.to_string(), "1/side-a.flac".to_string())]
+    );
+}
+
+#[test]
 fn an_album_the_host_stored_is_read_from_it_when_first_asked_and_its_deletion_handed_back() {
     let stored = Album {
         id: "7".to_string(),

@@ -4,7 +4,7 @@ import { type ReactNode, useEffect } from 'react'
 import { PlayerProvider, Toolbar } from '@/components/player'
 import { pickedFolder } from '@/lib/folder'
 import { rip } from '@/lib/rip'
-import { loadSettings, THEME_KEY, useSettings } from '@/lib/settings'
+import { loadSettings, THEME_KEY, useSettings, useUnsaved } from '@/lib/settings'
 import css from '../styles.css?url'
 
 export const Route = createRootRoute({
@@ -55,6 +55,7 @@ const icon = 'size-6 md:size-4'
 
 function Layout() {
   const { theme } = useSettings()
+  const unsaved = useUnsaved()
   const navigate = useNavigate()
   useEffect(() => {
     // Back from another app, as the Mac's, which may have changed the library's files.
@@ -103,6 +104,11 @@ function Layout() {
         </nav>
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto pt-[env(safe-area-inset-top)] md:pt-0">
           <Toolbar className="sticky top-3 mx-auto mt-3 hidden w-[min(36rem,calc(100%-2rem))] md:flex" />
+          {unsaved && (
+            <p className="mx-auto max-w-2xl px-4 pt-4 text-sm text-destructive md:px-8" role="alert">
+              {unsaved}
+            </p>
+          )}
           <Outlet />
         </main>
         <Toolbar className="mx-3 mb-2 md:hidden" />
