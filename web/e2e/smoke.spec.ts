@@ -92,7 +92,7 @@ test('a record made of an imported side splits into its tracks, survives a reloa
 
   await page.getByRole('button', { name: 'Play track 1' }).click()
   await expect(page.getByRole('button', { name: 'Pause', exact: true })).toBeVisible({ timeout: 60_000 })
-  await expect(page.getByTestId('played')).toHaveText(/^0:0[2-9] /)
+  await expect(page.getByTestId('played').filter({ visible: true })).toHaveText(/^0:0[2-9] /)
   await page.screenshot({ path: `${shots}/playing.png`, fullPage: true })
 
   await page.getByRole('tab', { name: 'Sound' }).click()
