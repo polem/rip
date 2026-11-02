@@ -1,14 +1,16 @@
 //! The processing chain from a take to a track: DC and rumble removal, mono bass, declick, decrackle, de-essing,
-//! colour, then the normalising gain, the same for preview and export.
+//! colour, then the normalising gain or, without it, a ceiling at −1 dBTP, the same for preview and export.
 
 use std::f64::consts::{FRAC_1_SQRT_2, TAU};
 
 use serde::{Deserialize, Serialize};
 
+use ceiling::Ceiling;
 use declick::{CLICKS, Declicker, crackle};
 use deess::Deesser;
 use punch::Punch;
 
+mod ceiling;
 mod declick;
 mod deess;
 mod punch;
@@ -108,6 +110,7 @@ pub struct Processor {
     punch: Option<Punch>,
     wide: Option<Wide>,
     gain: f32,
+    ceiling: Option<Ceiling>,
 }
 
 impl Processor {
@@ -160,6 +163,7 @@ impl Processor {
             punch,
             wide,
             gain: 1.0,
+            ceiling: (!sound.normalise).then(|| Ceiling::new(rate)),
         }
     }
 
@@ -177,7 +181,7 @@ impl Processor {
         self.declicker.as_ref().map_or(0, |d| d.clicks)
     }
 
-    /// Appends to `out` the processed frames of `frames`, the declickers' and de-esser's lookahead later.
+    /// Appends to `out` the processed frames of `frames`, the declickers', de-esser's and ceiling's lookahead later.
     pub fn process(&mut self, frames: &[[f32; 2]], out: &mut Vec<[f32; 2]>) {
         let from = out.len();
         out.extend(frames.iter().map(|&frame| self.filter(frame)));
@@ -210,6 +214,13 @@ impl Processor {
             }
         }
         self.colour_and_gain(from, out);
+        if let Some(ceiling) = &mut self.ceiling {
+            let input = out.split_off(from);
+            ceiling.push(&input, out);
+            if finish {
+                ceiling.finish(out);
+            }
+        }
     }
 
     fn filter(&mut self, frame: [f32; 2]) -> [f32; 2] {

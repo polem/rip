@@ -78,8 +78,9 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 - **Sound**: declick, rumble high-pass (~20 Hz), DC removal, one normalising gain per album (its loudest
   peak to −1 dBFS, measured over every track through the chain but its repairs, both channels linked: a tenth of
   the chain's cost, the same peak unless a click louder than the music outlasts them, which leaves the album quieter), then a "colour"
-  preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track. One Rust chain for preview and
-  export; the raw take is kept.
+  preset (Neutral, Warm, Bright, Club) with an intensity, per album or per track; without normalising, a ceiling
+  turns true peaks over −1 dBTP down from 2 ms ahead and leaves a track never over it untouched. One Rust chain for
+  preview and export; the raw take is kept.
 - **Player** in the app: before/after comparison, playback around each cut.
 - **Recording across the app**: a side records or waits for the record whatever screen is shown, a red banner
   leading back to it; only Stop ends it, leaving closes an input opened only to listen. On iOS the session is

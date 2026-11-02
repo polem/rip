@@ -14,7 +14,7 @@ const NOTHING: Sound = Sound {
     rumble_hz: 20.0,
     mono_bass: false,
     mono_bass_hz: 100.0,
-    normalise: false,
+    normalise: true,
     colour: Colour::Neutral,
     intensity: 1.0,
     deess: false,
@@ -324,6 +324,24 @@ fn punch_raises_a_quiet_passage_after_loud_music_by_at_most_1_db_once_normalised
         normalised_quiet_db(&PUNCH, &loud, &quiet) - normalised_quiet_db(&NOTHING, &loud, &quiet);
 
     assert!((0.0..=1.0).contains(&raised), "{raised}");
+}
+
+#[test]
+fn punch_without_normalising_keeps_a_track_peaking_at_full_scale_under_minus_1_dbfs() {
+    let house = [house(1.0), house(1.0)].concat();
+    let peak = (house.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    let loud: Vec<_> = (house.iter()).map(|f| f.map(|x| x * 0.99 / peak)).collect();
+
+    let sound = Sound {
+        normalise: false,
+        ..PUNCH
+    };
+
+    let (out, _) = process_at_96_khz(&sound, &loud, 1.0);
+
+    let peak = (out.as_flattened().iter()).fold(0f32, |p, x| p.max(x.abs()));
+    assert_eq!(out.len(), loud.len());
+    assert!(peak <= 10f32.powf(-1.0 / 20.0), "{peak}");
 }
 
 const WIDE: Sound = Sound {
