@@ -23,15 +23,12 @@ pub fn stream(
     write(&first)?;
     let mut bytes = 0;
     let (total, sizes, cookie) = encode_packets(rate, frames, &mut |packet| {
-        bytes += packet.len();
+        bytes += packet.len() as u64;
         write(packet)
     })?;
     ensure!(total == count, "{total} frames encoded of {count}");
     let mut last = tag(mp4::m4a(rate, total, &cookie, &sizes)?)?;
-    // The tagged file still ends with its empty `mdat`'s header, which the packets follow.
-    let mdat = last.len() - 8;
-    ensure!(&last[mdat + 4..] == b"mdat", "the tags moved the audio");
-    last[mdat..mdat + 4].copy_from_slice(&u32::try_from(8 + bytes)?.to_be_bytes());
+    mp4::size_mdat(&mut last, bytes)?;
     Ok((first.len(), last))
 }
 

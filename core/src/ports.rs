@@ -156,10 +156,15 @@ pub struct Submission {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SubmissionStatus {
     pub id: u64,
-    /// `pending` or `imported`.
-    pub status: String,
+    pub status: SubmissionState,
     /// The AcoustID it was imported into.
     pub acoustid: Option<String>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SubmissionState {
+    Pending,
+    Imported,
 }
 
 /// What fingerprints are taken at: Chromaprint's own rate, so the adapter resamples nothing.

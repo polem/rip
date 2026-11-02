@@ -1,3 +1,4 @@
+use std::io;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -44,7 +45,7 @@ impl Capture for NoCapture {
     }
 }
 
-/// One album whose every side plays `take`.
+/// One album whose side A plays `take`, its other sides without a take.
 struct Memory {
     album: Mutex<Album>,
     take: Vec<[f32; 2]>,
@@ -83,11 +84,14 @@ impl Store for Memory {
     fn read(
         &self,
         _: &str,
-        _: &str,
+        file: &str,
         start: u64,
         frames: u64,
         chunk: &mut dyn FnMut(&[[f32; 2]]),
     ) -> Result<()> {
+        if file != "side-a.wav" {
+            return Err(io::Error::from(io::ErrorKind::NotFound).into());
+        }
         chunk(&self.take[start as usize..(start + frames) as usize]);
         Ok(())
     }
@@ -234,6 +238,26 @@ fn processed_playback_normalises_each_track_by_its_own_sound() {
     assert_eq!(heard.len(), 750);
     assert!((heard[0][0] - 10f32.powf(-1.0 / 20.0)).abs() < 1e-6);
     assert_eq!(heard[300], [0.25; 2]);
+}
+
+#[test]
+fn a_side_without_a_take_leaves_the_others_normalised() {
+    let mut album = album(vec![Track {
+        start: 0,
+        end: 1000,
+        ..Track::default()
+    }]);
+    album.sides.push(Side {
+        file: "side-b.flac".to_string(),
+        ..album.sides[0].clone()
+    });
+    album.sound = NORMALISED;
+    let (ripper, heard) = ripper(album, vec![[0.25; 2]; 1000], None);
+    ripper.measure_gain("1").unwrap();
+
+    play_to_the_end(&ripper, 0, true);
+
+    assert!((heard.lock().unwrap()[0][0] - 10f32.powf(-1.0 / 20.0)).abs() < 1e-6);
 }
 
 #[test]

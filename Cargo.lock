@@ -522,7 +522,10 @@ dependencies = [
  "alac-encoder",
  "anyhow",
  "flacenc",
+ "metaflac",
+ "mp4ameta",
  "rip-core",
+ "store-files",
 ]
 
 [[package]]
@@ -1386,6 +1389,7 @@ dependencies = [
  "capture-cpal",
  "catalog-discogs",
  "catalog-musicbrainz",
+ "encode-rust",
  "fingerprints-acoustid",
  "hound",
  "jni-sys 0.4.1",

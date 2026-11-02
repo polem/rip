@@ -9,7 +9,9 @@ use std::time::{Duration, Instant};
 use anyhow::{Context, Result, bail};
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use rip_core::ports::{FINGERPRINT_RATE, Fingerprints, Submission, SubmissionStatus};
+use rip_core::ports::{
+    FINGERPRINT_RATE, Fingerprints, Submission, SubmissionState, SubmissionStatus,
+};
 use rip_core::{Candidate, Source};
 use rusty_chromaprint::{Configuration, FingerprintCompressor, Fingerprinter};
 use serde_json::Value;
@@ -136,7 +138,11 @@ fn statuses(response: &Value) -> Result<Vec<SubmissionStatus>> {
                 id: s["id"]
                     .as_u64()
                     .context("AcoustID: a submission without an id")?,
-                status: text(&s["status"]),
+                status: match s["status"].as_str() {
+                    Some("pending") => SubmissionState::Pending,
+                    Some("imported") => SubmissionState::Imported,
+                    _ => bail!("AcoustID: a submission of status {}", s["status"]),
+                },
                 acoustid: s["result"]["id"].as_str().map(str::to_string),
             })
         })
@@ -348,12 +354,12 @@ mod tests {
             vec![
                 SubmissionStatus {
                     id: 123456789,
-                    status: "imported".to_string(),
+                    status: SubmissionState::Imported,
                     acoustid: Some("9ff43b6a-4f16-427c-93c2-92307ca505e0".to_string()),
                 },
                 SubmissionStatus {
                     id: 123456790,
-                    status: "pending".to_string(),
+                    status: SubmissionState::Pending,
                     acoustid: None,
                 },
             ]

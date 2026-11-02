@@ -1,7 +1,10 @@
 //! Just enough MP4 for one ALAC track, all its packets in one chunk, `moov` before `mdat`: players start without
 //! seeking to the end.
 
-use anyhow::Result;
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
+
+use anyhow::{Context, Result, bail, ensure};
 
 pub const FRAMES_PER_PACKET: u32 = 4096;
 
@@ -18,6 +21,78 @@ pub fn m4a(rate: u32, frames: u64, cookie: &[u8], sizes: &[u32]) -> Result<Vec<u
     file.extend(8u32.to_be_bytes());
     file.extend(b"mdat");
     Ok(file)
+}
+
+/// Sets the size of the empty `mdat` the tagged `file` ends with, as the `bytes` of audio that follow it.
+pub fn size_mdat(file: &mut [u8], bytes: u64) -> Result<()> {
+    let mdat = file.len() - 8;
+    ensure!(&file[mdat + 4..] == b"mdat", "the tags moved the audio");
+    file[mdat..mdat + 4].copy_from_slice(&u32::try_from(8 + bytes)?.to_be_bytes());
+    Ok(())
+}
+
+/// The `ftyp` and `moov` of an MP4 file followed by an empty `mdat`, `moov` pointing after it, and where the
+/// audio is: AudioToolbox writes `moov` after `mdat` once it outgrows the room it keeps for it ahead, which tags
+/// would then move.
+pub fn header(file: &mut (impl Read + Seek)) -> Result<(Vec<u8>, Range<u64>)> {
+    let (mut ftyp, mut moov, mut audio) = (Vec::new(), Vec::new(), None);
+    let end = file.seek(SeekFrom::End(0))?;
+    let mut at = 0;
+    while at < end {
+        let mut atom = vec![0; 8];
+        file.seek(SeekFrom::Start(at))?;
+        file.read_exact(&mut atom)?;
+        let size = u64::from(u32::from_be_bytes([atom[0], atom[1], atom[2], atom[3]]));
+        ensure!(size >= 8, "an MP4 atom of {size} bytes");
+        let kept = match &atom[4..] {
+            b"mdat" => {
+                audio = Some(at + 8..at + size);
+                None
+            }
+            b"ftyp" => Some(&mut ftyp),
+            b"moov" => Some(&mut moov),
+            _ => None,
+        };
+        if let Some(kept) = kept {
+            Read::by_ref(file).take(size - 8).read_to_end(&mut atom)?;
+            *kept = atom;
+        }
+        at += size;
+    }
+    let audio = audio.context("no audio in the MP4 file")?;
+    let start = (ftyp.len() + moov.len() + 8) as i64;
+    rebase(&mut moov, start - audio.start as i64)?;
+    Ok((
+        [ftyp, moov, vec![0, 0, 0, 8], b"mdat".to_vec()].concat(),
+        audio,
+    ))
+}
+
+/// Moves the chunk offsets of the MP4 `atoms` by `by`.
+fn rebase(atoms: &mut [u8], by: i64) -> Result<()> {
+    let mut at = 0;
+    while at < atoms.len() {
+        let size = u32::from_be_bytes(atoms[at..at + 4].try_into()?) as usize;
+        ensure!(
+            size >= 8 && at + size <= atoms.len(),
+            "an MP4 atom of {size} bytes"
+        );
+        let kind: [u8; 4] = atoms[at + 4..at + 8].try_into()?;
+        let content = &mut atoms[at + 8..at + size];
+        match &kind {
+            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => rebase(content, by)?,
+            b"stco" => {
+                for offset in content[8..].as_chunks_mut::<4>().0 {
+                    let moved = i64::from(u32::from_be_bytes(*offset)) + by;
+                    *offset = u32::try_from(moved)?.to_be_bytes();
+                }
+            }
+            b"co64" => bail!("64-bit chunk offsets"),
+            _ => {}
+        }
+        at += size;
+    }
+    Ok(())
 }
 
 fn moov(rate: u32, duration: u32, cookie: &[u8], sizes: &[u32], offset: u32) -> Vec<u8> {

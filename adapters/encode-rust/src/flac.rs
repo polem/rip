@@ -1,4 +1,7 @@
-use anyhow::{Result, anyhow};
+use std::io::{Read, Seek, SeekFrom};
+use std::ops::Range;
+
+use anyhow::{Result, anyhow, ensure};
 use flacenc::bitsink::ByteSink;
 use flacenc::component::{BitRepr, Stream, StreamInfo};
 use flacenc::error::{SourceError, Verify};
@@ -42,6 +45,25 @@ pub fn stream(rate: u32, frames: &mut dyn Pcm, tag: Tag, write: Sink) -> Result<
     // stream for a variable-blocksize one, and Apple's refuse it.
     (info.set_block_sizes(block, block)).map_err(|e| anyhow!("{e}"))?;
     Ok((first.len(), header(&info)?))
+}
+
+/// The metadata blocks of a FLAC file, and where its frames are.
+pub fn header(file: &mut (impl Read + Seek)) -> Result<(Vec<u8>, Range<u64>)> {
+    let mut header = vec![0; 4];
+    file.read_exact(&mut header)?;
+    ensure!(header == b"fLaC", "not a FLAC file");
+    loop {
+        let at = header.len();
+        header.resize(at + 4, 0);
+        file.read_exact(&mut header[at..])?;
+        let length = u32::from_be_bytes([0, header[at + 1], header[at + 2], header[at + 3]]);
+        header.resize(at + 4 + length as usize, 0);
+        file.read_exact(&mut header[at + 4..])?;
+        if header[at] & 0x80 != 0 {
+            let start = header.len() as u64;
+            return Ok((header, start..file.seek(SeekFrom::End(0))?));
+        }
+    }
 }
 
 struct Frames<'a> {

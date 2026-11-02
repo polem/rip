@@ -644,7 +644,7 @@ impl Ripper {
                 Field::Year => candidate.year,
                 Field::Label => candidate.label,
                 Field::CatalogueNumber => candidate.catalogue_number,
-                Field::Barcode => continue,
+                Field::Barcode => candidate.barcode,
             };
             if value.to_lowercase().contains(&typed)
                 && !suggestions.contains(&value)
@@ -719,8 +719,9 @@ impl Ripper {
         let mut recording = self.recording.lock().unwrap();
         self.stop_playback()?;
         if let Some(ended) = recording.take_if(|r| r.writer.is_finished()) {
-            // Ended by a failure or its silence, which no `stop` came for: its side is saved already.
-            let _ = ended.writer.join();
+            // Ended by a failure or its silence, which no `stop` came for: its side is saved already, its failure
+            // returned here.
+            ended.close().context("the last take failed")?;
         }
         ensure!(recording.is_none(), "already recording");
         let record = self.store.album(album)?;
@@ -793,8 +794,8 @@ impl Ripper {
             },
             // A file plays to its end, past its silences and run-out groove.
             stop_after_silence: match import {
-                Some(_) => 0,
-                None => self.stop_after_silence.load(Ordering::Relaxed),
+                Some(_) => None,
+                None => Some(self.stop_after_silence.load(Ordering::Relaxed)),
             },
             import,
             shared: Arc::clone(&shared),
@@ -980,8 +981,9 @@ impl Ripper {
     pub fn measure_gain(&self, album: &str) -> Result<()> {
         let album = self.store.album(album)?;
         let gain = album_gain(&self.store, &album, &self.gains);
-        gain.wait()
+        (gain.wait().clone())
             .map(drop)
+            .map_err(anyhow::Error::msg)
             .context("the album's gain could not be measured")
     }
 
@@ -1788,7 +1790,6 @@ fn name(tracks: &mut [Track], named: &[&ReleaseTrack]) {
     }
 }
 
-/// The tempo, key and tuning of `track` of the take `file` of `album`, at `rate`.
 /// The tempo, key and tuning of the tracks of `album`'s sides, those of the take `file` only when given, in parallel,
 /// and those sides' speed from them.
 fn analyse_sides(store: &dyn Store, album: &str, file: Option<&str>) -> Result<Album> {
@@ -1901,8 +1902,9 @@ struct Writer {
     file: String,
     rate: u32,
     mono: Mono,
-    /// Seconds of silence after music that end the recording, 0 for never.
-    stop_after_silence: u32,
+    /// Seconds of silence after music that end the recording, 0 for never: `None` ends it on neither silence nor
+    /// a locked groove, as an imported file.
+    stop_after_silence: Option<u32>,
     shared: Arc<Shared>,
     log: Log,
 }
@@ -2470,7 +2472,7 @@ impl Recorded {
         &mut self,
         part: &[[f32; 2]],
         shared: &Shared,
-        stop_after_silence: u32,
+        stop_after_silence: Option<u32>,
     ) -> Result<Option<(StopReason, String)>> {
         let from = self.levels.len();
         let peaks = measure(&mut self.meter, part, &mut self.levels, shared);
@@ -2498,18 +2500,18 @@ impl Recorded {
                 music: music.to_vec(),
             });
         }
-        let reason = match groove {
-            Some(start) => Some((
+        Ok(match (stop_after_silence, groove) {
+            (None, _) | (Some(0), None) => None,
+            (Some(_), Some(start)) => Some((
                 StopReason::LockedGroove,
                 format!(
                     "stop: locked groove since {:.1} s into the take",
                     start as f32 / LEVELS_PER_SECOND as f32
                 ),
             )),
-            None => ended(music, stop_after_silence, silent, self.levels.len())
+            (Some(seconds), None) => ended(music, seconds, silent, self.levels.len())
                 .map(|why| (StopReason::Silence, why)),
-        };
-        Ok(reason.filter(|_| stop_after_silence > 0))
+        })
     }
 }
 

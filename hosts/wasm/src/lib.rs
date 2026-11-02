@@ -251,8 +251,7 @@ impl Rip {
 
     /// Starts playing the track through its sound: `play_read` hands its frames.
     pub fn play(&self, id: &str, side: usize, track: usize) -> JsResult<()> {
-        // From past the WAV's header: its frames only.
-        let wav = self.ripper.track_wav(id, side, track, 44).map_err(fail)?;
+        let wav = (self.ripper.track_wav(id, side, track, TrackWav::HEADER)).map_err(fail)?;
         *self.playing.borrow_mut() = Some(wav);
         Ok(())
     }

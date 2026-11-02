@@ -9,3 +9,8 @@ alac-encoder = { path = "../../vendor/alac-encoder" }
 anyhow = "1.0.104"
 flacenc = "0.5.1"
 rip-core = { path = "../../core" }
+
+[dev-dependencies]
+metaflac = "0.2.8"
+mp4ameta = "0.13.0"
+store-files = { path = "../files" }

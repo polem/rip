@@ -17,6 +17,7 @@ anyhow = "1.0.104"
 capture-cpal = { path = "../../adapters/capture-cpal" }
 catalog-discogs = { path = "../../adapters/discogs" }
 catalog-musicbrainz = { path = "../../adapters/musicbrainz" }
+encode-rust = { path = "../../adapters/encode-rust" }
 fingerprints-acoustid = { path = "../../adapters/acoustid" }
 hound = "3.5.1"
 rip-core = { path = "../../core" }

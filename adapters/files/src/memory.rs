@@ -133,7 +133,7 @@ impl Memory {
             match library
                 .files
                 .get(path)
-                .with_context(|| format!("no {path}"))?
+                .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, format!("no {path}")))?
             {
                 Some(bytes) => Box::new(Cursor::new(Arc::clone(bytes))),
                 None => Box::new(HostFile::new(&self.host, at, 0)),

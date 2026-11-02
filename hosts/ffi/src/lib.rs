@@ -4,21 +4,20 @@
 mod android;
 
 use std::collections::HashMap;
-use std::fs::File;
-use std::io::{self, Read, Seek, SeekFrom, Write};
+use std::io::{Read, Write};
 use std::net::{Ipv4Addr, TcpListener, TcpStream};
-use std::ops::Range;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::ensure;
 use capture_cpal::Cpal;
 use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use hound::{SampleFormat, WavSpec, WavWriter};
-use rip_core::ports::{Catalog, Encoder, Fingerprints, Input, Output, Pcm, SubmissionStatus, Tag};
+use rip_core::ports::{
+    Catalog, Encoder, Fingerprints, Input, Output, Pcm, SubmissionState, SubmissionStatus, Tag,
+};
 use rip_core::speed::SpeedCheck;
 use rip_core::{
     Album, Analysis, BeatGrid, Candidate, Colour, ExportProgress, ExportState, Exported, Field,
@@ -141,8 +140,14 @@ pub enum Format {
 #[uniffi::remote(Record)]
 pub struct SubmissionStatus {
     pub id: u64,
-    pub status: String,
+    pub status: SubmissionState,
     pub acoustid: Option<String>,
+}
+
+#[uniffi::remote(Enum)]
+pub enum SubmissionState {
+    Pending,
+    Imported,
 }
 
 #[uniffi::remote(Record)]
@@ -419,104 +424,8 @@ impl Encoder for Native {
         let path = |file: &tempfile::NamedTempFile| file.path().display().to_string();
         self.0.encode(format, path(&wav), path(&encoded))?;
         drop(wav);
-        let mut file = encoded.reopen()?;
-        let (header, audio) = match format {
-            Format::Flac => flac_header(&mut file)?,
-            Format::Alac => m4a_header(&mut file)?,
-        };
-        let length = audio.end - audio.start;
-        let mut tagged = tag(header)?;
-        if format == Format::Alac {
-            let mdat = tagged.len() - 8;
-            ensure!(&tagged[mdat + 4..] == b"mdat", "the tags moved the audio");
-            tagged[mdat..mdat + 4].copy_from_slice(&u32::try_from(8 + length)?.to_be_bytes());
-        }
-        out.write_all(&tagged)?;
-        file.seek(SeekFrom::Start(audio.start))?;
-        let copied = io::copy(&mut Read::by_ref(&mut file).take(length), out)?;
-        ensure!(copied == length, "the encoded file was cut short");
-        Ok(())
+        encode_rust::tag_file(format, &mut encoded.reopen()?, tag, out)
     }
-}
-
-/// The metadata blocks of a FLAC file, and where its frames are.
-fn flac_header(file: &mut File) -> anyhow::Result<(Vec<u8>, Range<u64>)> {
-    let mut header = vec![0; 4];
-    file.read_exact(&mut header)?;
-    loop {
-        let at = header.len();
-        header.resize(at + 4, 0);
-        file.read_exact(&mut header[at..])?;
-        let length = u32::from_be_bytes([0, header[at + 1], header[at + 2], header[at + 3]]);
-        file.take(u64::from(length)).read_to_end(&mut header)?;
-        if header[at] & 0x80 != 0 {
-            let start = header.len() as u64;
-            return Ok((header, start..file.metadata()?.len()));
-        }
-    }
-}
-
-/// The `ftyp` and `moov` of an MP4 file followed by an empty `mdat`, `moov` pointing after it, and where the
-/// audio is: AudioToolbox writes `moov` after `mdat` once it outgrows the room it keeps for it ahead, which tags
-/// would then move.
-fn m4a_header(file: &mut File) -> anyhow::Result<(Vec<u8>, Range<u64>)> {
-    let (mut ftyp, mut moov, mut audio) = (Vec::new(), Vec::new(), None);
-    let mut at = 0;
-    while at < file.metadata()?.len() {
-        let mut atom = vec![0; 8];
-        file.seek(SeekFrom::Start(at))?;
-        file.read_exact(&mut atom)?;
-        let size = u64::from(u32::from_be_bytes([atom[0], atom[1], atom[2], atom[3]]));
-        ensure!(size >= 8, "an MP4 atom of {size} bytes");
-        let kept = match &atom[4..] {
-            b"mdat" => {
-                audio = Some(at + 8..at + size);
-                None
-            }
-            b"ftyp" => Some(&mut ftyp),
-            b"moov" => Some(&mut moov),
-            _ => None,
-        };
-        if let Some(kept) = kept {
-            Read::by_ref(file).take(size - 8).read_to_end(&mut atom)?;
-            *kept = atom;
-        }
-        at += size;
-    }
-    let audio = audio.ok_or_else(|| anyhow::anyhow!("no audio in the MP4 file"))?;
-    let start = (ftyp.len() + moov.len() + 8) as i64;
-    rebase(&mut moov, start - audio.start as i64)?;
-    Ok((
-        [ftyp, moov, vec![0, 0, 0, 8], b"mdat".to_vec()].concat(),
-        audio,
-    ))
-}
-
-/// Moves the chunk offsets of the MP4 `atoms` by `by`.
-fn rebase(atoms: &mut [u8], by: i64) -> anyhow::Result<()> {
-    let mut at = 0;
-    while at < atoms.len() {
-        let size = u32::from_be_bytes(atoms[at..at + 4].try_into()?) as usize;
-        ensure!(
-            size >= 8 && at + size <= atoms.len(),
-            "an MP4 atom of {size} bytes"
-        );
-        let kind: [u8; 4] = atoms[at + 4..at + 8].try_into()?;
-        let content = &mut atoms[at + 8..at + size];
-        match &kind {
-            b"moov" | b"trak" | b"mdia" | b"minf" | b"stbl" => rebase(content, by)?,
-            b"stco" => {
-                for offset in content[8..].as_chunks_mut::<4>().0 {
-                    let moved = i64::from(u32::from_be_bytes(*offset)) + by;
-                    *offset = u32::try_from(moved)?.to_be_bytes();
-                }
-            }
-            b"co64" => anyhow::bail!("64-bit chunk offsets"),
-            _ => {}
-        }
-        at += size;
-    }
-    Ok(())
 }
 
 #[derive(uniffi::Object)]
@@ -1069,7 +978,6 @@ pub fn default_pair(name: String) -> u16 {
     rip_core::inputs::default_pair(&name)
 }
 
-/// A, B, C… for side `index`.
 /// The releases of the user's collection whose id is not among `ripped`, the albums' Discogs releases.
 #[uniffi::export]
 pub fn not_ripped(collection: Vec<Candidate>, ripped: Vec<String>) -> Vec<Candidate> {
@@ -1081,6 +989,7 @@ pub fn export_state(album: Album) -> ExportState {
     album.export_state()
 }
 
+/// A, B, C… for side `index`.
 #[uniffi::export]
 pub fn side_name(index: u32) -> String {
     rip_core::album::side_name(index as usize)

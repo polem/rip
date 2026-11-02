@@ -333,6 +333,32 @@ fn a_recording_stops_by_itself_at_the_run_out_four_turns_into_its_locked_groove(
 }
 
 #[test]
+fn a_recording_never_stopping_on_silence_still_stops_at_its_locked_groove() {
+    let frames = [held(40.0, 0.5), groove(30.0)].concat();
+    let count = frames.len() as u64;
+    let interface = Interface {
+        rate: RATE,
+        frames,
+        playing: Arc::new(AtomicBool::new(true)),
+        ..Interface::default()
+    };
+    let store = Arc::new(Memory::default());
+    let ripper = Ripper::new(Arc::new(interface), store, Vec::new(), None).unwrap();
+    ripper.set_stop_after_silence(0);
+    ripper.start("1", None, 0).unwrap();
+    let status = loop {
+        let status = ripper.status();
+        if !status.recording || status.frames == count {
+            break status;
+        }
+        std::thread::yield_now();
+    };
+    ripper.stop().unwrap();
+
+    assert_eq!(status.stop_reason, Some(StopReason::LockedGroove));
+}
+
+#[test]
 fn a_recording_stops_by_itself_on_the_frames_its_unplugged_input_gave() {
     let store = Arc::new(Memory::default());
     let interface = Interface {

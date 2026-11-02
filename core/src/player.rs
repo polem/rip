@@ -2,6 +2,7 @@
 
 use std::any::Any;
 use std::collections::HashMap;
+use std::io;
 use std::ops::Range;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
@@ -28,8 +29,8 @@ pub struct Playhead {
     pub processed: bool,
 }
 
-/// An album's normalising gain once measured, `None` when measuring failed: a side's take missing fails it every time.
-pub(crate) type Gain = OnceLock<Option<f32>>;
+/// An album's normalising gain once measured over the sides that have a take, or why reading one failed.
+pub(crate) type Gain = OnceLock<Result<f32, String>>;
 
 /// Each album's gain by its tracks and their sounds, measuring or measured: the player opens a track again every
 /// few seconds, which must not measure again.
@@ -136,7 +137,7 @@ impl Feed {
         &self,
         range: Range<u64>,
         stop: &AtomicBool,
-        f: &mut dyn FnMut(&[[f32; 2]]),
+        f: &mut dyn FnMut(&[[f32; 2]]) -> Result<()>,
     ) -> Result<()> {
         let side = &self.album.sides[self.side];
         let block = u64::from(side.rate) / BLOCKS_PER_SECOND;
@@ -150,7 +151,7 @@ impl Feed {
             (self.store).read(&self.album.id, &side.file, start, length, &mut |chunk| {
                 frames.extend_from_slice(chunk)
             })?;
-            f(&frames);
+            f(&frames)?;
         }
         Ok(())
     }
@@ -214,13 +215,30 @@ pub(crate) fn album_gain(store: &Arc<dyn Store>, album: &Album, gains: &Gains) -
                 })
                 .collect();
             (measures.into_iter())
-                .map(|m| Ok(m.join().unwrap()?.peak))
+                .map(|m| {
+                    match m
+                        .join()
+                        .map_err(|_| anyhow!("measuring a track panicked"))?
+                    {
+                        Ok(measured) => Ok(Some(measured.peak)),
+                        Err(e) if missing_take(&e) => Ok(None),
+                        Err(e) => Err(e),
+                    }
+                })
                 .collect::<Result<Vec<_>>>()
         });
-        let gain = peaks.map(|p| normalising_gain(p.into_iter().fold(0.0, f32::max)));
-        set.set(gain.ok()).unwrap();
+        let gain = peaks.map(|p| normalising_gain(p.into_iter().flatten().fold(0.0, f32::max)));
+        set.set(gain.map_err(|e| format!("{e:#}"))).unwrap();
     });
     gain
+}
+
+/// A side without its take: a record imported without it, or a side not recorded yet.
+fn missing_take(e: &anyhow::Error) -> bool {
+    (e.chain()).any(|e| {
+        e.downcast_ref::<io::Error>()
+            .is_some_and(|e| e.kind() == io::ErrorKind::NotFound)
+    })
 }
 
 /// What a seek starts the chain early by, for its filters to settle by the frame asked: the music player asks for
@@ -246,10 +264,12 @@ pub struct TrackWav {
     length: u64,
 }
 
-const HEADER: u64 = 44;
 const FRAME_BYTES: u64 = 4;
 
 impl TrackWav {
+    /// The WAV header's bytes: reading from there starts at the track's first frame.
+    pub const HEADER: u64 = 44;
+
     pub(crate) fn new(
         store: Arc<dyn Store>,
         album: &Album,
@@ -263,7 +283,7 @@ impl TrackWav {
         let data = (track.end - track.start) * FRAME_BYTES;
         let header = [
             b"RIFF".as_slice(),
-            &u32::try_from(HEADER - 8 + data)?.to_le_bytes(),
+            &u32::try_from(Self::HEADER - 8 + data)?.to_le_bytes(),
             b"WAVEfmt ",
             &16u32.to_le_bytes(),
             &1u16.to_le_bytes(),
@@ -276,7 +296,7 @@ impl TrackWav {
             &u32::try_from(data)?.to_le_bytes(),
         ]
         .concat();
-        let asked = offset.saturating_sub(HEADER).min(data);
+        let asked = offset.saturating_sub(Self::HEADER).min(data);
         let at = track.start + asked / FRAME_BYTES;
         let next = at
             .saturating_sub(PREROLL_SECONDS * u64::from(side.rate))
@@ -290,9 +310,9 @@ impl TrackWav {
             next,
             end: track.end,
             processor: Processor::new(side.rate, &sound),
-            header: header[offset.min(HEADER) as usize..].to_vec(),
+            header: header[offset.min(Self::HEADER) as usize..].to_vec(),
             skip: usize::try_from((at - next) * FRAME_BYTES + asked % FRAME_BYTES)?,
-            length: HEADER + data,
+            length: Self::HEADER + data,
         })
     }
 
@@ -314,8 +334,9 @@ impl TrackWav {
                 frames.extend_from_slice(chunk)
             })?;
             self.next += length;
-            if let Some(&Some(gain)) = self.gain.as_deref().and_then(Gain::get) {
-                self.processor.set_gain(gain);
+            if let Some(gain) = self.gain.as_deref().and_then(Gain::get) {
+                self.processor
+                    .set_gain(gain.clone().map_err(anyhow::Error::msg)?);
             }
             out.clear();
             self.processor.process(&frames, &mut out);
@@ -358,14 +379,18 @@ impl Reader {
             let mut out = Vec::new();
             feed.read(range.clone(), &stop, &mut |frames| match &mut processor {
                 Some(processor) => {
-                    if let Some(&Some(gain)) = gain.and_then(Gain::get) {
-                        processor.set_gain(gain);
+                    if let Some(gain) = gain.and_then(Gain::get) {
+                        processor.set_gain(gain.clone().map_err(anyhow::Error::msg)?);
                     }
                     out.clear();
                     processor.process(frames, &mut out);
                     self.push(&out);
+                    Ok(())
                 }
-                None => self.push(frames),
+                None => {
+                    self.push(frames);
+                    Ok(())
+                }
             })?;
             if let Some(processor) = &mut processor {
                 out.clear();
