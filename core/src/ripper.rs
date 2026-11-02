@@ -302,8 +302,9 @@ impl Ripper {
                 );
                 recovered |= side.frames > 0;
             }
+            // A failed save (a full disk) leaves the side at zero frames on disk, so the next start recovers it again.
             if recovered {
-                store.save(&album)?;
+                let _ = store.save(&album);
             }
         }
         Ok(Self {
