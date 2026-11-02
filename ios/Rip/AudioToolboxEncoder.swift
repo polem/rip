@@ -3,13 +3,13 @@ import Foundation
 
 /// Exports through AudioToolbox's FLAC and ALAC encoders.
 final class AudioToolboxEncoder: NativeEncoder {
-    func encode(format: Format, wav: String) throws -> Data {
-        try encodeLossless(wav: URL(filePath: wav), flac: format == .flac)
+    func encode(format: Format, wav: String, output: String) throws {
+        try encodeLossless(wav: URL(filePath: wav), to: URL(filePath: output), flac: format == .flac)
     }
 }
 
-/// The 24-bit stereo WAV at `wav` encoded as FLAC or ALAC at its rate, every sample kept.
-func encodeLossless(wav: URL, flac: Bool) throws -> Data {
+/// Writes the 24-bit stereo WAV at `wav` to `output` as FLAC or ALAC at its rate, every sample kept.
+func encodeLossless(wav: URL, to output: URL, flac: Bool) throws {
     var input: ExtAudioFileRef?
     try check(ExtAudioFileOpenURL(wav as CFURL, &input))
     defer { ExtAudioFileDispose(input!) }
@@ -21,8 +21,6 @@ func encodeLossless(wav: URL, flac: Bool) throws -> Data {
                                               mFormatFlags: kAppleLosslessFormatFlag_24BitSourceData, mBytesPerPacket: 0, mFramesPerPacket: 0,
                                               mBytesPerFrame: 0, mChannelsPerFrame: 2, mBitsPerChannel: 0, mReserved: 0)
     try check(AudioFormatGetProperty(kAudioFormatProperty_FormatInfo, 0, nil, &size, &encoded))
-    let output = URL.temporaryDirectory.appending(path: "\(UUID().uuidString).\(flac ? "flac" : "m4a")")
-    defer { try? FileManager.default.removeItem(at: output) }
     var file: ExtAudioFileRef?
     try check(ExtAudioFileCreateWithURL(output as CFURL, flac ? kAudioFileFLACType : kAudioFileM4AType, &encoded, nil,
                                         AudioFileFlags.eraseFile.rawValue, &file))
@@ -46,7 +44,6 @@ func encodeLossless(wav: URL, flac: Bool) throws -> Data {
     let disposed = ExtAudioFileDispose(file!)
     try copied.get()
     try check(disposed)
-    return try Data(contentsOf: output)
 }
 
 private func check(_ status: OSStatus) throws {
