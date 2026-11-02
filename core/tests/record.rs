@@ -4,6 +4,7 @@ use std::sync::{Arc, Mutex};
 use anyhow::Result;
 use rip_core::inputs::stereo;
 use rip_core::ports::{Capture, Glitches, Input, Opened, Store, TakeWriter};
+use rip_core::ripper::SilenceStop;
 use rip_core::{
     Album, Export, Level, LevelAdvice, Reading, ReleaseTrack, Ripper, Second, Side, Status,
     StopReason, Track,
@@ -924,4 +925,18 @@ fn a_recording_keeps_every_frame_while_listening_and_playback_change_and_logs_it
         .iter()
         .find_map(|s| s.decision.as_deref().filter(|d| d.contains("gap")));
     assert_eq!(noted, Some("gap: interrupted; resumed"));
+}
+
+#[test]
+fn a_recording_made_outside_the_ripper_stops_once_its_music_is_followed_by_the_silence_set() {
+    let mut stop = SilenceStop::new(RATE, 3);
+
+    let during = [
+        stop.push(&stereo_of(&sine(2.0, 220.0, 0.3))),
+        stop.push(&stereo_of(&hum(2.5))),
+    ];
+    let after = stop.push(&stereo_of(&hum(1.0)));
+
+    assert_eq!(during, [false, false]);
+    assert!(after);
 }

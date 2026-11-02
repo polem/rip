@@ -44,7 +44,7 @@ fn a_side_40_cents_sharp_plays_2_3_percent_fast_without_a_warning() {
     let speed = check(&side).unwrap();
 
     assert!((speed.ratio - 1.0234).abs() < 0.0005, "{speed:?}");
-    assert!(!speed.warns());
+    assert_eq!(speed.warning(0), None);
     assert!(!speed.wrong_rpm);
 }
 
@@ -64,7 +64,10 @@ fn a_45_played_at_33_is_flagged_from_its_release_durations() {
     let speed = check(&side).unwrap();
 
     assert!(speed.wrong_rpm, "{speed:?}");
-    assert!(speed.warns());
+    assert_eq!(
+        speed.warning(0).as_deref(),
+        Some("Side A was likely played at 33 instead of 45")
+    );
 }
 
 #[test]
@@ -86,7 +89,7 @@ fn a_correctly_tuned_side_gives_no_warning() {
 
     let speed = check(&side).unwrap();
 
-    assert!(!speed.warns(), "{speed:?}");
+    assert_eq!(speed.warning(0), None, "{speed:?}");
     assert!(speed.confidence > 0.8, "{speed:?}");
 }
 
@@ -106,5 +109,8 @@ fn a_side_lasting_a_quarter_longer_than_its_release_is_warned_about() {
     let speed = check(&side).unwrap();
 
     assert!(!speed.wrong_rpm, "{speed:?}");
-    assert!(speed.warns());
+    assert_eq!(
+        speed.warning(1).as_deref(),
+        Some("Side B lasts 25 % longer than the release says: check the speed or the split")
+    );
 }

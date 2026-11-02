@@ -256,8 +256,8 @@ struct AlbumView: View {
     }
 
     private func exported(_ album: Album) -> MusicAlbum? {
-        let (artist, title) = (album.artist.trimmingCharacters(in: .whitespaces), album.title.trimmingCharacters(in: .whitespaces))
-        return music.albums.first { $0.artist == (artist.isEmpty ? "Unknown Artist" : artist) && $0.title == (title.isEmpty ? "Unknown Album" : title) }
+        let (artist, title) = (exportedArtist(artist: album.artist), exportedTitle(title: album.title))
+        return music.albums.first { $0.artist == artist && $0.title == title }
     }
 
     /// What each track plays, side by side: its exported song while the export is current, else its take through the
@@ -270,8 +270,7 @@ struct AlbumView: View {
             let take = hasTake(album, side)
             return side.tracks.enumerated().map { n, track in
                 number += 1
-                // As export names it: a side of one track is the side's letter alone.
-                let position = sideName(index: UInt32(index)) + (side.tracks.count == 1 ? "" : "\(n + 1)")
+                let position = trackPosition(side: UInt32(index), track: UInt32(n), tracks: UInt32(side.tracks.count))
                 if let song = exported.first(where: { $0.position == position }) { return song }
                 guard take else { return nil }
                 return Song(url: TakeLoader.url(album: id, side: index, track: n), title: track.title.isEmpty ? "Track \(n + 1)" : track.title,
@@ -335,7 +334,7 @@ struct AlbumView: View {
                                 .monospacedDigit()
                         }
                         SideStrip(id: id, index: index, side: side, songs: songs[index]) { play($0, at: $1, in: songs) }
-                        if let warning = speedWarning(side, index: index) {
+                        if let speed = side.speed, let warning = speedWarning(check: speed, side: UInt32(index)) {
                             Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
                         }
                     }
@@ -766,7 +765,7 @@ extension AlbumView {
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }
-                    if let warning = speedWarning(side, index: index) {
+                    if let speed = side.speed, let warning = speedWarning(check: speed, side: UInt32(index)) {
                         Label(warning, systemImage: "exclamationmark.triangle").font(.footnote).foregroundStyle(.orange)
                     }
                     VStack(spacing: 0) {

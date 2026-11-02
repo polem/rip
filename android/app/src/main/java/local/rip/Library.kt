@@ -23,12 +23,9 @@ import uniffi.rip_ffi.DiscogsAuthorization
 import uniffi.rip_ffi.DiscogsToken
 import uniffi.rip_ffi.ExportProgress
 import uniffi.rip_ffi.Ripper
-import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Source
 import uniffi.rip_ffi.notRipped
 import uniffi.rip_ffi.servePage
-import uniffi.rip_ffi.sideName
-import uniffi.rip_ffi.speedWarns
 
 /** The albums, kept in step with the ripper's: every change is saved at once. */
 class Library(private val context: Context) {
@@ -349,15 +346,3 @@ private const val EXPORTS = "exports"
 fun trackCount(count: Int): String = if (count == 1) "1 track" else "$count tracks"
 
 fun duration(frames: ULong, rate: UInt): String = DateUtils.formatElapsedTime((frames / maxOf(rate, 1u).toULong()).toLong())
-
-/** Why side `index` may not sound as cut, when it is worth saying. */
-fun speedWarning(side: Side, index: Int): String? {
-    val speed = side.speed?.takeIf { speedWarns(it) } ?: return null
-    val name = sideName(index.toUInt())
-    if (speed.wrongRpm) {
-        return if (speed.ratio > 1) "Side $name was likely played at 45 instead of 33" else "Side $name was likely played at 33 instead of 45"
-    }
-    val lengths = speed.lengths ?: return null
-    val percent = Math.round(kotlin.math.abs(1 / lengths - 1) * 100)
-    return "Side $name lasts $percent % ${if (lengths < 1) "longer" else "shorter"} than the release says: check the speed or the split"
-}

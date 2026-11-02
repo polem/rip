@@ -196,6 +196,24 @@ pub fn side_name(index: usize) -> String {
     char::from(b'A' + (index % 26) as u8).to_string()
 }
 
+/// `A1` for track `track` of side `side` holding `tracks`, as an export names it: a side's only track is `A`.
+pub fn track_position(side: usize, track: usize, tracks: usize) -> String {
+    match tracks {
+        1 => side_name(side),
+        _ => format!("{}{}", side_name(side), track + 1),
+    }
+}
+
+/// The album artist an export tags and files the album under.
+pub fn exported_artist(artist: &str) -> &str {
+    or(artist, "Unknown Artist")
+}
+
+/// The album title an export tags and files the album under.
+pub fn exported_title(title: &str) -> &str {
+    or(title, "Unknown Album")
+}
+
 impl Side {
     /// Splits the track heard at `frame` in two there.
     pub fn split_at(&mut self, frame: u64) -> Result<()> {
@@ -323,8 +341,8 @@ impl Album {
     /// Every track of every side as `Artist/Album (Year)/A1 - Title.flac` (or `.m4a`), numbered across the record,
     /// or within its disc when there are several, as Picard does: a side's only track is `A`, without a number.
     pub fn exports(&self) -> Vec<Export> {
-        let artist = or(&self.artist, "Unknown Artist");
-        let album = or(&self.title, "Unknown Album");
+        let artist = exported_artist(&self.artist);
+        let album = exported_title(&self.title);
         let year = self.year.trim();
         let folder = match year {
             "" => format!("{}/{}", file_name(artist), file_name(album)),
@@ -341,10 +359,7 @@ impl Album {
                 (side.tracks.iter().enumerate()).map(move |(t, track)| (s, side, t, track))
             })
             .map(|(s, side, t, track)| {
-                let position = match side.tracks.len() {
-                    1 => side_name(s),
-                    _ => format!("{}{}", side_name(s), t + 1),
-                };
+                let position = track_position(s, t, side.tracks.len());
                 let (first, last) = match self.discs > 1 {
                     true => (s / 2 * 2, (s / 2 * 2 + 2).min(self.sides.len())),
                     false => (0, self.sides.len()),

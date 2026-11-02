@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::album::Side;
+use crate::album::{Side, side_name};
 
 /// Lasting this much longer or shorter than the release says, a side is worth a warning: tuning alone is
 /// too often off by a few per cent for reasons other than the turntable.
@@ -34,8 +34,24 @@ pub struct SpeedCheck {
 }
 
 impl SpeedCheck {
-    pub fn warns(&self) -> bool {
-        self.wrong_rpm || self.lengths.is_some_and(|l| (1.0 / l - 1.0).abs() > LENGTH_WARNING)
+    /// Why side `side` may not sound as cut, when it is worth telling the user.
+    pub fn warning(&self, side: usize) -> Option<String> {
+        let name = side_name(side);
+        if self.wrong_rpm {
+            let (played, cut) = if self.ratio > 1.0 { (45, 33) } else { (33, 45) };
+            return Some(format!(
+                "Side {name} was likely played at {played} instead of {cut}"
+            ));
+        }
+        let lengths = self.lengths?;
+        let off = (1.0 / lengths - 1.0).abs();
+        let longer = if lengths < 1.0 { "longer" } else { "shorter" };
+        (off > LENGTH_WARNING).then(|| {
+            format!(
+                "Side {name} lasts {} % {longer} than the release says: check the speed or the split",
+                (off * 100.0).round()
+            )
+        })
     }
 }
 

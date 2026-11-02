@@ -371,12 +371,8 @@ private struct QueueMenu: View {
         }
     }
 
-    /// As the export named it, an empty artist or title by the tags' default.
     private func record(of album: MusicAlbum) -> Album? {
-        library.albums.first { record in
-            let (artist, title) = (record.artist.trimmingCharacters(in: .whitespaces), record.title.trimmingCharacters(in: .whitespaces))
-            return (artist.isEmpty ? "Unknown Artist" : artist) == album.artist && (title.isEmpty ? "Unknown Album" : title) == album.title
-        }
+        library.albums.first { exportedArtist(artist: $0.artist) == album.artist && exportedTitle(title: $0.title) == album.title }
     }
 }
 

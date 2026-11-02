@@ -9,6 +9,9 @@ mod http;
 #[cfg(feature = "http")]
 pub use http::MusicBrainz;
 
+/// What a release's lookup asks to include, for `release_from_json` to read.
+pub const RELEASE_INC: &str = "recordings+artist-credits+labels+media+url-rels";
+
 /// The Lucene query matching every field the criteria hold.
 pub fn query(criteria: &Criteria) -> String {
     let fields = [

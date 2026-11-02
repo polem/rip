@@ -317,6 +317,23 @@ impl Rip {
     }
 }
 
+/// Ends the side the page records, as the ripper ends its own: on `seconds` of silence after music, never for 0.
+#[wasm_bindgen]
+pub struct SilenceStop(rip_core::ripper::SilenceStop);
+
+#[wasm_bindgen]
+impl SilenceStop {
+    #[wasm_bindgen(constructor)]
+    pub fn new(rate: u32, seconds: u32) -> SilenceStop {
+        SilenceStop(rip_core::ripper::SilenceStop::new(rate, seconds))
+    }
+
+    /// Whether the recording ends with `frames`, interleaved stereo.
+    pub fn push(&mut self, frames: &[f32]) -> bool {
+        self.0.push(frames.as_chunks::<2>().0)
+    }
+}
+
 #[wasm_bindgen]
 extern "C" {
     /// The worker's storage, read synchronously from snapshots of the library's files and written synchronously
@@ -432,12 +449,10 @@ impl Catalog for Server {
             Source::Discogs => catalog_discogs::release_from_json(
                 &self.text(&format!("discogs/releases/{id}"), &[])?,
             ),
-            Source::MusicBrainz => {
-                let inc = [("inc", "recordings+artist-credits+labels+media+url-rels")];
-                catalog_musicbrainz::release_from_json(
-                    &self.text(&format!("musicbrainz/release/{id}"), &inc)?,
-                )
-            }
+            Source::MusicBrainz => catalog_musicbrainz::release_from_json(&self.text(
+                &format!("musicbrainz/release/{id}"),
+                &[("inc", catalog_musicbrainz::RELEASE_INC)],
+            )?),
         }
     }
 

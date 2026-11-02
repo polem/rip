@@ -14,9 +14,12 @@ type Ripper = Rip & {
   reopen(rebuild?: boolean): void
   /** Makes the picked `file` a new side of the album, read as it decodes. */
   import_file(id: string, file: File): Album
-  /** Starts a side recorded in the page: `record_frames` hands its frames as they come, interleaved stereo. */
-  record_start(): void
-  record_frames(frames: Float32Array): void
+  /**
+   * Starts a side recorded in the page at `rate`, to end on `stopAfterSilence` seconds of silence after its music, 0
+   * for never: `record_frames` hands its frames as they come, interleaved stereo, and tells whether the side ended.
+   */
+  record_start(rate: number, stopAfterSilence: number): void
+  record_frames(frames: Float32Array): boolean
   /** Drops the side being recorded. */
   record_cancel(): void
   /** Makes the frames recorded at `rate` a new side of the album. */

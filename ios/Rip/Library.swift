@@ -351,15 +351,3 @@ import Observation
 func duration(frames: UInt64, rate: UInt32) -> String {
     minutes(Double(frames / UInt64(max(rate, 1))))
 }
-
-/// Why side `index` may not sound as cut, when it is worth saying.
-func speedWarning(_ side: Side, index: Int) -> String? {
-    guard let speed = side.speed, speedWarns(check: speed) else { return nil }
-    let name = sideName(index: UInt32(index))
-    if speed.wrongRpm {
-        return speed.ratio > 1 ? "Side \(name) was likely played at 45 instead of 33" : "Side \(name) was likely played at 33 instead of 45"
-    }
-    guard let lengths = speed.lengths else { return nil }
-    let percent = Int((abs(1 / lengths - 1) * 100).rounded())
-    return "Side \(name) lasts \(percent) % \(lengths < 1 ? "longer" : "shorter") than the release says: check the speed or the split"
-}

@@ -1,9 +1,6 @@
 import worklet from './recorder.worklet.ts?worker&url'
 import { setSettings, settings } from './settings'
 
-/** Below it, a level is silence: a lead-out groove's noise, as the core judges it. */
-export const SILENCE_DB = -50
-
 export const db = (peak: number) => Math.max(20 * Math.log10(peak), -90)
 
 /** The audio inputs, named once the user allowed the microphone; the first the default when the chosen one is gone. */

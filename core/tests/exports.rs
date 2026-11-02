@@ -123,6 +123,20 @@ fn a_track_is_tagged_with_its_rounded_tempo_and_its_key() {
 }
 
 #[test]
+fn an_album_without_artist_nor_title_is_exported_as_unknown() {
+    let album = Album {
+        artist: String::new(),
+        title: "  ".to_string(),
+        sides: vec![side("side-a.wav", Track::default())],
+        ..Album::default()
+    };
+
+    let export = &album.exports()[0];
+
+    assert_eq!(export.folder, "Unknown Artist/Unknown Album");
+}
+
+#[test]
 fn an_alac_album_s_tracks_are_exported_as_m4a_files() {
     let album = Album {
         sides: vec![side("side-a.wav", Track::default())],

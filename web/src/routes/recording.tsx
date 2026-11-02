@@ -5,7 +5,7 @@ import { Card } from '@/components/bits'
 import { InputFields, select } from '@/components/inputs'
 import { Button } from '@/components/ui/button'
 import { Label } from '@/components/ui/label'
-import { db, inputs, Recorder, SILENCE_DB } from '@/lib/recorder'
+import { db, inputs, Recorder } from '@/lib/recorder'
 import { type Album, albumName, albums, newAlbum, rip } from '@/lib/rip'
 import { useSettings } from '@/lib/settings'
 
@@ -28,7 +28,6 @@ function Recording() {
   const [recording, setRecording] = useState(false)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string>()
-  const heard = useRef({ music: false, silent: 0 })
   /** Settled once the frames handed so far are written: rejected as soon as any is not. */
   const written = useRef<Promise<unknown>>(Promise.resolve())
 
@@ -51,8 +50,8 @@ function Recording() {
       await cancel()
     }
   }
-  const latest = useRef({ stop, stopAfterSilence })
-  latest.current = { stop, stopAfterSilence }
+  const latest = useRef(stop)
+  latest.current = stop
 
   useEffect(() => {
     if (!devices || !device) return
@@ -63,10 +62,6 @@ function Recording() {
       if (!opened?.recording) return
       const block = 4096 / opened.rate
       setSeconds((s) => s + block)
-      if (Math.max(...peaks.map(db)) > SILENCE_DB) heard.current = { music: true, silent: 0 }
-      else if (heard.current.music) heard.current.silent += block
-      const { stopAfterSilence, stop } = latest.current
-      if (stopAfterSilence && heard.current.silent >= stopAfterSilence) void stop()
     })
       .then((recorder) => {
         opened = recorder
@@ -84,10 +79,9 @@ function Recording() {
 
   const start = () => {
     const taking = recorder!
-    heard.current = { music: false, silent: 0 }
     setSeconds(0)
     setError(undefined)
-    const write = (call: Promise<void>) => {
+    const write = (call: Promise<unknown>) => {
       written.current = Promise.all([written.current, call]).then(() => undefined)
       written.current.catch((e) => {
         if (!taking.recording) return
@@ -98,8 +92,15 @@ function Recording() {
       })
     }
     written.current = Promise.resolve()
-    write(rip().record_start())
-    taking.onFrames = (frames) => write(rip().record_frames(frames))
+    write(rip().record_start(taking.rate, stopAfterSilence))
+    taking.onFrames = (frames) =>
+      write(
+        rip()
+          .record_frames(frames)
+          .then((ended) => {
+            if (ended) void latest.current()
+          }),
+      )
     taking.recording = true
     setRecording(true)
   }

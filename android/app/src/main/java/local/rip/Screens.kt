@@ -98,8 +98,12 @@ import uniffi.rip_ffi.LevelAdvice
 import uniffi.rip_ffi.Side
 import uniffi.rip_ffi.Status
 import uniffi.rip_ffi.exportState
+import uniffi.rip_ffi.exportedArtist
+import uniffi.rip_ffi.exportedTitle
 import uniffi.rip_ffi.phonoInput
 import uniffi.rip_ffi.sideName
+import uniffi.rip_ffi.speedWarning
+import uniffi.rip_ffi.trackPosition
 
 private sealed interface Screen {
     data object Albums : Screen
@@ -269,7 +273,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
     // as it plays.
     LaunchedEffect(id, album.lastExport?.at) {
         if (exportState(album) is ExportState.Current) {
-            if (music.albums.none { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }) music.refresh()
+            if (music.exported(album) == null) music.refresh()
         } else if (album.sides.any { library.file(album, it.file).exists() }) {
             withContext(Dispatchers.IO) { runCatching { library.ripper.measureGain(id) } }
         }
@@ -320,7 +324,7 @@ private fun AlbumScreen(library: Library, music: Music, playback: Playback, id: 
                 // The exported tracks, read again: the library may not hold them yet, or hold them as exported before.
                 scope.launch {
                     music.refresh()
-                    music.albums.find { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }?.let { playback.play(it, 0) }
+                    music.exported(album)?.let { playback.play(it, 0) }
                 }
             }
             if (analysing) {
@@ -500,7 +504,7 @@ private fun AlbumSides(library: Library, music: Music, playback: Playback, album
                     }
                 }
             }
-            speedWarning(side, index)?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+            side.speed?.let { speedWarning(it, index.toUInt()) }?.let { Text(it, color = MaterialTheme.colorScheme.error) }
             SideStrip(library, playback, album.id, index, side, items[index], play)
         }
         side.tracks.forEachIndexed { number, track ->
@@ -529,9 +533,11 @@ private fun AlbumSides(library: Library, music: Music, playback: Playback, album
     }
 }
 
-fun exportedArtist(album: Album) = album.artist.trim().ifEmpty { "Unknown Artist" }
-
-fun exportedTitle(album: Album) = album.title.trim().ifEmpty { "Unknown Album" }
+/** The library's album the record was exported as. */
+private fun Music.exported(album: Album): MusicAlbum? {
+    val (artist, title) = exportedArtist(album.artist) to exportedTitle(album.title)
+    return albums.find { it.artist == artist && it.title == title }
+}
 
 /**
  * What each track plays, side by side: its exported song while the export is current, else its take through the
@@ -539,13 +545,12 @@ fun exportedTitle(album: Album) = album.title.trim().ifEmpty { "Unknown Album" }
  */
 private fun trackItems(library: Library, music: Music, album: Album, cover: ByteArray?): List<List<MediaItem?>> {
     val exported = if (exportState(album) is ExportState.Current) {
-        music.albums.find { it.artist == exportedArtist(album) && it.title == exportedTitle(album) }?.songs.orEmpty()
+        music.exported(album)?.songs.orEmpty()
     } else emptyList()
     return album.sides.mapIndexed { index, side ->
         val take = library.file(album, side.file).exists()
         side.tracks.mapIndexed { number, track ->
-            // As export names it: a side of one track is the side's letter alone.
-            val position = sideName(index.toUInt()) + if (side.tracks.size == 1) "" else "${number + 1}"
+            val position = trackPosition(index.toUInt(), number.toUInt(), side.tracks.size.toUInt())
             val song = exported.find { it.file.startsWith("$position - ") }
             when {
                 song != null -> mediaItem(song.uri, song.title, song.artist, album.title, album.artist, song.duration, cover)

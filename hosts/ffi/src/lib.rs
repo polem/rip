@@ -948,10 +948,10 @@ fn corners(found: [[f32; 2]; 4]) -> Vec<Corner> {
     found.into_iter().map(|[x, y]| Corner { x, y }).collect()
 }
 
-/// Whether the side's speed is off enough to tell the user.
+/// Why side `side` may not sound as cut, when it is worth telling the user.
 #[uniffi::export]
-pub fn speed_warns(check: SpeedCheck) -> bool {
-    check.warns()
+pub fn speed_warning(check: SpeedCheck, side: u32) -> Option<String> {
+    check.warning(side as usize)
 }
 
 /// The names of the stereo pairs of an input of `channels` named `name`: those the user gave, by pair, else after the
@@ -993,4 +993,22 @@ pub fn export_state(album: Album) -> ExportState {
 #[uniffi::export]
 pub fn side_name(index: u32) -> String {
     rip_core::album::side_name(index as usize)
+}
+
+/// `A1` for track `track` of side `side` holding `tracks`, as an export names it: a side's only track is `A`.
+#[uniffi::export]
+pub fn track_position(side: u32, track: u32, tracks: u32) -> String {
+    rip_core::album::track_position(side as usize, track as usize, tracks as usize)
+}
+
+/// The album artist an export tags and files the album under.
+#[uniffi::export]
+pub fn exported_artist(artist: String) -> String {
+    rip_core::album::exported_artist(&artist).to_string()
+}
+
+/// The album title an export tags and files the album under.
+#[uniffi::export]
+pub fn exported_title(title: String) -> String {
+    rip_core::album::exported_title(&title).to_string()
 }

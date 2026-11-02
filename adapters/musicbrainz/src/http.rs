@@ -9,7 +9,7 @@ use rip_core::ports::Catalog;
 use rip_core::{Candidate, Criteria, Release, Source};
 use ureq::Agent;
 
-use crate::{candidates_from_json, query, release_from_json};
+use crate::{RELEASE_INC, candidates_from_json, query, release_from_json};
 
 const API: &str = "https://musicbrainz.org/ws/2";
 
@@ -63,8 +63,7 @@ impl Catalog for MusicBrainz {
     }
 
     fn release(&self, id: &str) -> Result<Release> {
-        let inc = [("inc", "recordings+artist-credits+labels+media+url-rels")];
-        release_from_json(&self.get(&format!("/release/{id}"), &inc)?)
+        release_from_json(&self.get(&format!("/release/{id}"), &[("inc", RELEASE_INC)])?)
     }
 
     fn image(&self, url: &str) -> Result<Vec<u8>> {

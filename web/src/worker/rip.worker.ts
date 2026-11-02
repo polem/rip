@@ -1,7 +1,7 @@
 /// <reference lib="webworker" />
 import { expose } from '@/lib/bridge'
 import { clear } from '@/lib/db'
-import init, { Rip } from '@/wasm/rip_wasm.js'
+import init, { Rip, SilenceStop } from '@/wasm/rip_wasm.js'
 import { Disk, EXPORT } from './disk'
 import { exportAlbum, type Progress, type Target } from './export'
 
@@ -16,6 +16,7 @@ const loaded = init()
 let sources: unknown
 /** Bytes of the side being recorded so far: none between recordings. */
 let recorded: number | undefined
+let silence: SilenceStop | undefined
 
 async function open() {
   await loaded
@@ -49,12 +50,13 @@ async function call(disk: Disk, rip: Rip, method: string, args: unknown[]) {
     case 'record_start':
       await disk.openScratch([RECORDED.slice(EXPORT.length + 1)])
       recorded = 0
+      silence = new SilenceStop(args[0] as number, args[1] as number)
       return
     case 'record_frames': {
       const frames = args[0] as Float32Array
       disk.write(RECORDED, recorded!, new Uint8Array(frames.buffer, frames.byteOffset, frames.byteLength))
       recorded! += frames.byteLength
-      return
+      return silence!.push(frames)
     }
     case 'record_end': {
       await disk.openScratch([TAKE])

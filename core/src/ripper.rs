@@ -2574,3 +2574,31 @@ fn ended(music: &[f32], seconds: u32, silent: Option<u32>, levels: usize) -> Opt
         && silent.is_some_and(|s| s >= seconds * LEVELS_PER_SECOND))
     .then(|| format!("stop: no music by the classifier nor the levels for {seconds} s"))
 }
+
+/// Ends a recording the ripper does not capture, a browser page's, as it ends its own without a classifier: on
+/// `seconds` of silence after music, never for 0.
+pub struct SilenceStop {
+    seconds: u32,
+    meter: Meter,
+    levels: Vec<Level>,
+    silence: Silence,
+}
+
+impl SilenceStop {
+    pub fn new(rate: u32, seconds: u32) -> Self {
+        Self {
+            seconds,
+            meter: Meter::new(rate),
+            levels: Vec::new(),
+            silence: Silence::default(),
+        }
+    }
+
+    /// Whether the recording ends with `frames`.
+    pub fn push(&mut self, frames: &[[f32; 2]]) -> bool {
+        self.levels.clear();
+        self.meter.push(frames, &mut self.levels);
+        let silent = self.levels.iter().map(|&l| self.silence.push(l)).max();
+        self.seconds > 0 && ended(&[], self.seconds, silent, 0).is_some()
+    }
+}
