@@ -79,3 +79,36 @@ fn a_file_that_is_not_flac_is_refused_as_flac() {
 
     assert!(tagged.is_err());
 }
+
+/// A tone with noise, the signal on which flacenc's fixed predictors made one block of 160 MB.
+#[test]
+fn a_noisy_tone_encodes_to_flac_smaller_than_its_samples() {
+    let mut seed = 1u32;
+    let frames: Vec<[i32; 2]> = (0..480_000)
+        .map(|i| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            let noise = (seed >> 9) as f32 / 8_388_608.0 - 0.5;
+            let x =
+                (i as f32 * 440.0 * std::f32::consts::TAU / 48_000.0).sin() * 0.3 + noise * 0.05;
+            let sample = (x * 8_388_607.0) as i32;
+            [sample, sample]
+        })
+        .collect();
+    let mut file = Cursor::new(Vec::new());
+
+    encode_rust::stream(
+        Format::Flac,
+        48_000,
+        &mut Literal(frames.clone(), 0),
+        frames.len() as u64,
+        &Ok,
+        &mut file,
+    )
+    .unwrap();
+
+    assert!(
+        file.get_ref().len() < frames.len() * 2 * 3,
+        "{} bytes",
+        file.get_ref().len()
+    );
+}

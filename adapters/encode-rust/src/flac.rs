@@ -13,9 +13,11 @@ use crate::Sink;
 /// Writes the header `tag` makes, then each frame as encoded: the header's size, and the header again once the
 /// stream's sizes and checksum are known.
 pub fn stream(rate: u32, frames: &mut dyn Pcm, tag: Tag, write: Sink) -> Result<(usize, Vec<u8>)> {
-    let config = flacenc::config::Encoder::default()
-        .into_verified()
-        .map_err(|(_, e)| anyhow!("{e}"))?;
+    let mut config = flacenc::config::Encoder::default();
+    // flacenc 0.5.1's fixed predictors blow some 24-bit blocks up to hundreds of megabytes: LPC alone codes them
+    // as small.
+    config.subframe_coding.use_fixed = false;
+    let config = config.into_verified().map_err(|(_, e)| anyhow!("{e}"))?;
     let block = config.block_size;
     let header = |info: &StreamInfo| {
         let mut sink = ByteSink::new();
