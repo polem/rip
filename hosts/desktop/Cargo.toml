@@ -34,6 +34,8 @@ icons = [
 
 [package.metadata.packager.macos]
 minimum-system-version = "11.0"
+# Ad hoc: without a seal over the bundle, Gatekeeper calls a downloaded app damaged instead of unidentified.
+signing-identity = "-"
 info-plist-path = "Info.plist"
 
 [package.metadata.packager.deb]
