@@ -1,8 +1,8 @@
 # Plan
 
-A vinyl ripping app for iOS, macOS, Android and the web around a shared Rust core: record each side, split it into
-tracks, identify the release, process the sound lightly, analyse it, and export lossless files with complete
-metadata.
+A vinyl ripping app for iOS, macOS, Android, the desktop and the web around a shared Rust core: record each side,
+split it into tracks, identify the release, process the sound lightly, analyse it, and export lossless files with
+complete metadata.
 
 ## Architecture
 
@@ -13,6 +13,7 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
 | iOS / macOS | SwiftUI | UniFFI (Swift) | cpal on the `AVAudioSession` route (`.measurement`) | AudioToolbox (FLAC, ALAC) |
 | Android | Jetpack Compose | UniFFI (Kotlin) | cpal / AAudio | Rust (FLAC, ALAC) |
 | Web | React (TanStack Start) | wasm-bindgen, in a Web Worker | `getUserMedia` raw (no voice processing), AudioWorklet | Rust (FLAC, ALAC) |
+| Desktop (macOS, Windows, Linux) | gpui | Rust, directly | cpal | Rust (FLAC, ALAC) |
 
 - `core` — albums, sides, tracks, silence splitting, the recording use case, speed checks, the sound chain, export
   naming and tags; ports (`ports.rs`): `Capture`, `Playback`, `Store` (with `TakeWriter`; takes read by range:
@@ -33,6 +34,9 @@ Hexagonal: `core` holds the domain and the use cases over ports; adapters implem
   handed over as a temporary WAV.
 - `hosts/wasm` — the ripper for a Web Worker, its store `Memory` over the worker's storage, its catalogues through
   the web app's server; no threads, so the core's parallel work runs in sequence.
+- `hosts/desktop` — the ripper in gpui for macOS, Windows and Linux, on `~/Music/Rip` as the Mac app: albums,
+  recording with meters, tracks, export; packaged by cargo-packager (`.github/workflows/installers.yml`: dmg, NSIS,
+  deb, AppImage).
 - `ios`, `android`, `web` — thin apps.
 - **Web**: the library lives in a folder picked with `showDirectoryPicker` (Chrome, Edge), laid out as the native
   apps lay it, so picking the Mac app's Music › Rip shares its library; elsewhere, or until one is picked, in OPFS.

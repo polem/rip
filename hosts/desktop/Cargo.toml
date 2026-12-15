@@ -1,0 +1,40 @@
+[package]
+name = "rip-desktop"
+version = "0.1.0"
+edition = "2024"
+description = "The ripper as a desktop app for macOS, Windows and Linux, in gpui"
+
+[[bin]]
+name = "rip"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1.0.105"
+capture-cpal = { version = "0.1.0", path = "../../adapters/capture-cpal" }
+catalog-discogs = { version = "0.1.0", path = "../../adapters/discogs" }
+catalog-musicbrainz = { version = "0.1.0", path = "../../adapters/musicbrainz" }
+dirs = "7.0.0"
+fingerprints-acoustid = { version = "0.1.0", path = "../../adapters/acoustid" }
+gpui = "0.3"
+gpui_platform = { version = "0.3", features = ["runtime_shaders"] }
+rip-core = { version = "0.1.0", path = "../../core" }
+store-files = { version = "0.1.0", path = "../../adapters/files" }
+
+[package.metadata.packager]
+product-name = "Rip"
+identifier = "dev.rip.desktop"
+before-packaging-command = "cargo build -p rip-desktop --release"
+out-dir = "../../target/installers"
+icons = [
+    "../../ios/Rip/Assets.xcassets/AppIcon.appiconset/mac_32x32@1x.png",
+    "../../ios/Rip/Assets.xcassets/AppIcon.appiconset/mac_128x128@1x.png",
+    "../../ios/Rip/Assets.xcassets/AppIcon.appiconset/mac_256x256@1x.png",
+    "../../ios/Rip/Assets.xcassets/AppIcon.appiconset/mac_512x512@2x.png",
+]
+
+[package.metadata.packager.macos]
+minimum-system-version = "11.0"
+info-plist-path = "Info.plist"
+
+[package.metadata.packager.deb]
+depends = ["libasound2", "libxkbcommon-x11-0", "libvulkan1"]

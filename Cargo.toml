@@ -10,6 +10,7 @@ members = [
     "adapters/musicbrainz",
     "hosts/ffi",
     "hosts/wasm",
+    "hosts/desktop",
 ]
 # Vendored as published, with its benches: not linted nor built as ours.
 exclude = ["vendor/alac-encoder"]

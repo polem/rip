@@ -1,0 +1,58 @@
+name: Installers
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            formats: dmg
+          - os: windows-latest
+            formats: nsis
+          # The oldest supported runner, so the AppImage runs on older glibc.
+          - os: ubuntu-22.04
+            formats: deb,appimage
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pkg-config libasound2-dev libfontconfig-dev libwayland-dev libx11-xcb-dev libxkbcommon-x11-dev libvulkan1 libfuse2
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-packager
+      # Read by `option_env!` at build time, so they end up in the shipped binaries; unset secrets come as empty.
+      - run: cargo packager -p rip-desktop --release --formats ${{ matrix.formats }}
+        env:
+          DISCOGS_CONSUMER_KEY: ${{ secrets.DISCOGS_CONSUMER_KEY }}
+          DISCOGS_CONSUMER_SECRET: ${{ secrets.DISCOGS_CONSUMER_SECRET }}
+          ACOUSTID_CLIENT: ${{ secrets.ACOUSTID_CLIENT }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rip-${{ runner.os }}
+          path: |
+            target/installers/*.dmg
+            target/installers/*.exe
+            target/installers/*.deb
+            target/installers/*.AppImage
+          if-no-files-found: error
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            target/installers/*.dmg
+            target/installers/*.exe
+            target/installers/*.deb
+            target/installers/*.AppImage
