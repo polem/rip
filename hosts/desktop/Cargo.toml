@@ -16,7 +16,7 @@ catalog-musicbrainz = { version = "0.1.0", path = "../../adapters/musicbrainz" }
 dirs = "7.0.0"
 fingerprints-acoustid = { version = "0.1.0", path = "../../adapters/acoustid" }
 gpui = "0.3"
-gpui_platform = { version = "0.3", features = ["runtime_shaders"] }
+gpui_platform = { version = "0.3", features = ["font-kit", "runtime_shaders", "wayland", "x11"] }
 rip-core = { version = "0.1.0", path = "../../core" }
 store-files = { version = "0.1.0", path = "../../adapters/files" }
 
