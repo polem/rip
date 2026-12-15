@@ -675,7 +675,7 @@ fn meter(t: &Theme, channel: &'static str, db: Option<f32>) -> AnyElement {
     } else if level > -6. {
         t.yellow
     } else {
-        rgb(0x28CD41).into()
+        t.green
     };
     div()
         .flex()
@@ -704,7 +704,7 @@ fn meter(t: &Theme, channel: &'static str, db: Option<f32>) -> AnyElement {
                         .h_full()
                         .left(relative(x(-18.)))
                         .w(relative(x(-6.) - x(-18.)))
-                        .bg(gpui::Hsla::from(rgb(0x28CD41)).opacity(0.25)),
+                        .bg(t.green.opacity(0.25)),
                 )
                 .child(
                     div()
@@ -1009,7 +1009,8 @@ impl Rip {
                         .join(" — ");
                     let time = |text: String, end: bool| {
                         div()
-                            .w(px(26.))
+                            .w(px(32.))
+                            .whitespace_nowrap()
                             .flex()
                             .when(end, |d| d.justify_end())
                             .text_size(px(9.))
@@ -1145,6 +1146,11 @@ impl Rip {
 
     /// `QueuePopover`: the songs after the one playing.
     fn queue_popover(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let next = self
+            .player
+            .queue
+            .len()
+            .saturating_sub(self.player.index + 1);
         let rows: Vec<AnyElement> = self
             .player
             .queue
@@ -1166,7 +1172,7 @@ impl Rip {
                     .collect::<Vec<_>>()
                     .join(" · "),
                     None,
-                    i > 0,
+                    i + 1 < next,
                 )
                 .h(px(56.))
                 .into_any_element()
@@ -1337,7 +1343,6 @@ impl Rip {
         } else {
             "Not identified"
         };
-        let more = self.taking().is_none() && !album.sides.is_empty();
         div()
             .id("album-page")
             .size_full()
@@ -1406,16 +1411,7 @@ impl Rip {
                                     .child(self.actions(t, album, cx)),
                             ),
                     )
-                    .child(self.sides(t, album, cx))
-                    .when(more, |d| {
-                        d.child(div().flex().gap(px(10.)).child(self.record_link(
-                            t,
-                            album,
-                            false,
-                            "record-more",
-                            cx,
-                        )))
-                    }),
+                    .child(self.sides(t, album, cx)),
             )
             .into_any_element()
     }
@@ -1631,7 +1627,10 @@ impl Rip {
                                 .group_hover("track", |s| s.opacity(1.))
                                 .cursor_pointer()
                                 .child(icon("play", 13., t.text))
-                                .on_click(cx.listener(move |rip, _, _, cx| rip.play_album(&play, offset + n, cx))),
+                                .on_click(cx.listener(move |rip, _, _, cx| {
+                                    cx.stop_propagation();
+                                    rip.play_album(&play, offset + n, cx)
+                                })),
                         )
                     })))
             }))
@@ -1863,22 +1862,14 @@ impl Rip {
                                 .child(icon("circle-check", 16., t.accent))
                                 .child(*item)
                         }))
-                        .child(
-                            form_row()
-                                .justify_between()
-                                .child(link("checklist-done", "Done").on_click(cx.listener(
-                                    |rip, _, _, cx| {
-                                        rip.checklist_hidden = true;
-                                        cx.notify();
-                                    },
-                                )))
-                                .child(link("checklist-hide", "Don't show again").on_click(
-                                    cx.listener(|rip, _, _, cx| {
-                                        rip.checklist_hidden = true;
-                                        cx.notify();
-                                    }),
-                                )),
-                        ),
+                        .child(form_row().justify_between().child(
+                            link("checklist-done", "Done").on_click(cx.listener(
+                                |rip, _, _, cx| {
+                                    rip.checklist_hidden = true;
+                                    cx.notify();
+                                },
+                            )),
+                        )),
                     None,
                 ))
         });
@@ -2061,8 +2052,12 @@ impl Rip {
                     true,
                     !splitting && !other && (recording || idle),
                     cx.listener(move |rip, _, _, cx| {
-                        if matches!(rip.phase, Phase::Recording { .. }) {
-                            rip.stop(cx)
+                        if let Phase::Recording { status, .. } = &rip.phase {
+                            if status.armed {
+                                rip.ripper.begin()
+                            } else {
+                                rip.stop(cx)
+                            }
                         } else {
                             rip.record(id.clone(), cx)
                         }
