@@ -10,19 +10,19 @@ use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use gpui::{
-    App, Bounds, ClickEvent, Context, SharedString, Stateful, Window, WindowBounds, WindowOptions,
-    div, prelude::*, px, rgb, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, SharedString,
+    Stateful, Window, WindowBounds, WindowOptions, div, linear_color_stop, linear_gradient,
+    prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 use rip_core::album::{exported_artist, exported_title, side_name, track_position};
 use rip_core::ports::{Catalog, Fingerprints, Input};
-use rip_core::{Album, ExportProgress, Ripper, Status};
+use rip_core::{Album, ExportProgress, LevelAdvice, Ripper, Status, Track};
 use store_files::Files;
 
-const ACCENT: u32 = 0x3b82f6;
-const OFF: u32 = 0x3f3f46;
-const PANEL: u32 = 0x27272a;
-const MUTED: u32 = 0xa1a1aa;
+mod theme;
+
+use theme::Theme;
 
 enum Phase {
     Idle,
@@ -227,33 +227,161 @@ impl Rip {
     }
 }
 
-/// Clickable only when `enabled`.
+/// A primary action is filled with the accent, others sit on the card; clickable only when `enabled`.
 fn button(
-    id: impl Into<gpui::ElementId>,
+    t: &Theme,
+    id: impl Into<ElementId>,
     label: impl Into<SharedString>,
+    primary: bool,
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<gpui::Div> {
+) -> Stateful<Div> {
+    let (bg, fg) = if primary {
+        (t.accent, gpui::white())
+    } else {
+        (t.card, t.text)
+    };
     div()
         .id(id)
-        .px_3()
-        .py_1()
-        .rounded_md()
-        .bg(rgb(if enabled { ACCENT } else { OFF }))
-        .text_color(rgb(0xffffff))
+        .flex()
+        .items_center()
+        .gap_2()
+        .h(px(32.))
+        .px_4()
+        .rounded(t.control_radius)
+        .bg(bg)
+        .text_color(fg)
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(!primary, |b| b.border_1().border_color(t.separator))
+        .when(!enabled, |b| b.opacity(0.4))
+        .when(enabled, |b| {
+            b.cursor_pointer()
+                .hover(|s| s.opacity(0.85))
+                .on_click(on_click)
+        })
         .child(label.into())
-        .when(enabled, |b| b.on_click(on_click))
 }
 
-fn meter(db: f32) -> impl IntoElement {
-    let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    div().w_full().h_2().rounded_sm().bg(rgb(PANEL)).child(
+/// The sleeve's place: Rip's gradient until covers are shown.
+fn art(size: f32) -> Div {
+    div()
+        .size(px(size))
+        .flex_none()
+        .rounded(px(size * 0.2))
+        .bg(linear_gradient(
+            150.,
+            linear_color_stop(rgb(0xE04A7A), 0.),
+            linear_color_stop(rgb(0x3A3A3C), 1.),
+        ))
+}
+
+/// A 64-pt row: artwork, title over subtitle, and what trails them, as the native apps list songs.
+fn row(
+    t: &Theme,
+    title: impl Into<SharedString>,
+    subtitle: impl Into<SharedString>,
+    trailing: Option<AnyElement>,
+) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap_3()
+        .h(px(64.))
+        .child(art(48.))
+        .child(
+            div()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_w_0()
+                .gap(px(2.))
+                .child(
+                    div()
+                        .truncate()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(title.into()),
+                )
+                .child(
+                    div()
+                        .truncate()
+                        .text_color(t.secondary)
+                        .text_size(t.text_size * 0.92)
+                        .child(subtitle.into()),
+                ),
+        )
+        .children(trailing)
+}
+
+/// A track's tempo and its key on the Camelot wheel's colour.
+fn tempo(t: &Theme, track: &Track) -> Option<AnyElement> {
+    if track.bpm.is_none() && track.key.is_none() {
+        return None;
+    }
+    Some(
         div()
-            .h_full()
-            .rounded_sm()
-            .w(gpui::relative(fill))
-            .bg(rgb(if db > -3.0 { 0xef4444 } else { 0x22c55e })),
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .text_color(t.secondary)
+            .whitespace_nowrap()
+            .children(track.bpm.map(|bpm| format!("{} BPM", bpm.round())))
+            .children(track.key.as_ref().filter(|k| !k.is_empty()).map(|key| {
+                div()
+                    .px(px(6.))
+                    .py(px(2.))
+                    .rounded(px(6.))
+                    .bg(rgb(theme::camelot(key)))
+                    .text_color(rgb(0x1C1C1E))
+                    .font_weight(FontWeight::BOLD)
+                    .child(key.clone())
+            }))
+            .into_any_element(),
     )
+}
+
+fn card(t: &Theme) -> Div {
+    div()
+        .bg(t.card)
+        .rounded(t.card_radius)
+        .border_1()
+        .border_color(t.separator)
+}
+
+fn heading(text: impl Into<SharedString>) -> Div {
+    div()
+        .text_size(px(20.))
+        .font_weight(FontWeight::BOLD)
+        .child(text.into())
+}
+
+fn meter(t: &Theme, channel: &'static str, db: f32) -> Div {
+    let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
+    let colour: Hsla = if db > -3.0 { t.hot } else { t.good };
+    div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .w(px(12.))
+                .font_weight(FontWeight::BOLD)
+                .text_color(t.secondary)
+                .child(channel),
+        )
+        .child(
+            div()
+                .flex_1()
+                .h(px(6.))
+                .rounded(px(3.))
+                .bg(t.meter)
+                .child(div().h_full().rounded(px(3.)).w(relative(fill)).bg(colour)),
+        )
+        .child(
+            div()
+                .w(px(32.))
+                .text_color(t.secondary)
+                .child(format!("{:.0}", db.max(-60.))),
+        )
 }
 
 fn title(album: &Album) -> String {
@@ -269,164 +397,265 @@ fn duration(frames: u64, rate: u32) -> String {
     format!("{}:{:02}", seconds / 60, seconds % 60)
 }
 
-fn tracks(album: &Album) -> impl IntoElement {
-    div()
-        .id("tracks")
+fn recording(t: &Theme, status: &Status) -> Div {
+    let advice = status.level_advice.as_ref().map(|advice| match advice {
+        LevelAdvice::Hot => ("Too hot: turn the input down", t.hot),
+        LevelAdvice::Good => ("Good level", t.good),
+        LevelAdvice::Low => ("Low level: turn the input up", t.secondary),
+    });
+    card(t)
+        .p_4()
         .flex()
         .flex_col()
-        .gap_1()
-        .overflow_y_scroll()
-        .children(album.sides.iter().enumerate().flat_map(|(s, side)| {
-            let heading = div()
-                .mt_2()
-                .text_color(rgb(MUTED))
-                .child(format!("Side {}", side_name(s)));
-            let rows = side.tracks.iter().enumerate().map(move |(t, track)| {
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(track_position(s, t, side.tracks.len()))
-                    .child(if track.title.is_empty() {
-                        "—".to_string()
-                    } else {
-                        track.title.clone()
-                    })
-                    .child(
-                        div()
-                            .text_color(rgb(MUTED))
-                            .child(duration(track.end - track.start, side.rate)),
-                    )
-            });
-            std::iter::once(heading).chain(rows)
+        .gap_4()
+        .child(
+            div()
+                .flex()
+                .justify_between()
+                .items_end()
+                .child(
+                    div()
+                        .text_size(px(44.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(duration(status.frames, status.rate)),
+                )
+                .child(
+                    div()
+                        .text_color(t.secondary)
+                        .child(format!("{} kHz · 24-bit", status.rate / 1000)),
+                ),
+        )
+        .child(meter(t, "L", status.left_db))
+        .child(meter(t, "R", status.right_db))
+        .children(advice.map(|(text, colour)| {
+            div()
+                .text_color(colour)
+                .font_weight(FontWeight::SEMIBOLD)
+                .child(text)
+        }))
+}
+
+fn tracks(t: &Theme, album: &Album) -> impl IntoElement {
+    div()
+        .flex()
+        .flex_col()
+        .gap_2()
+        .children(album.sides.iter().enumerate().map(|(s, side)| {
+            let count = side.tracks.len();
+            div()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(heading(format!("Side {}", side_name(s))))
+                .child(
+                    card(t)
+                        .px_4()
+                        .children(side.tracks.iter().enumerate().map(|(i, track)| {
+                            let title = if track.title.is_empty() {
+                                "Untitled".to_string()
+                            } else {
+                                track.title.clone()
+                            };
+                            let subtitle = format!(
+                                "{} · {}",
+                                track_position(s, i, count),
+                                duration(track.end - track.start, side.rate)
+                            );
+                            row(t, title, subtitle, tempo(t, track))
+                                .when(i + 1 < count, |r| r.border_b_1().border_color(t.separator))
+                        })),
+                )
         }))
 }
 
 impl Render for Rip {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let t = Theme::new(window.appearance());
         let idle = matches!(self.phase, Phase::Idle);
 
         let albums = div()
             .id("albums")
             .flex()
             .flex_col()
-            .w(px(260.))
+            .w(px(300.))
             .h_full()
-            .p_2()
+            .flex_none()
+            .pt(t.titlebar_inset)
+            .px_3()
+            .pb_3()
             .gap_1()
-            .bg(rgb(0x18181b))
+            .bg(t.sidebar)
+            .border_r_1()
+            .border_color(t.separator)
             .overflow_y_scroll()
-            .child(button(
-                "new-album",
-                "New album",
-                idle,
-                cx.listener(|rip, _, _, cx| rip.create_album(cx)),
-            ))
+            .child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .items_center()
+                    .py_2()
+                    .child(heading("Library"))
+                    .child(button(
+                        &t,
+                        "new-album",
+                        "New album",
+                        true,
+                        idle,
+                        cx.listener(|rip, _, _, cx| rip.create_album(cx)),
+                    )),
+            )
             .children(self.albums.iter().enumerate().map(|(i, album)| {
                 let id = album.id.clone();
+                let tracks: usize = album.sides.iter().map(|s| s.tracks.len()).sum();
+                let subtitle = match (album.year.is_empty(), tracks) {
+                    (true, n) => format!("{n} tracks"),
+                    (false, n) => format!("{} · {n} tracks", album.year),
+                };
                 div()
                     .id(("album", i))
                     .px_2()
-                    .py_1()
-                    .rounded_md()
+                    .rounded(px(8.))
                     .when(Some(&album.id) == self.selected.as_ref(), |d| {
-                        d.bg(rgb(PANEL))
+                        d.bg(t.selection)
                     })
-                    .child(title(album))
+                    .child(row(&t, title(album), subtitle, None))
                     .when(idle, |d| {
-                        d.on_click(cx.listener(move |rip, _, _, cx| {
-                            rip.selected = Some(id.clone());
-                            cx.notify();
-                        }))
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(t.selection))
+                            .on_click(cx.listener(move |rip, _, _, cx| {
+                                rip.selected = Some(id.clone());
+                                cx.notify();
+                            }))
                     })
             }));
 
         let inputs = div()
             .flex()
-            .gap_1()
+            .items_center()
+            .gap_2()
             .flex_wrap()
+            .child(div().text_color(t.secondary).child("Input"))
             .children(self.inputs.iter().enumerate().map(|(i, input)| {
+                let chosen = i == self.input;
                 div()
                     .id(("input", i))
-                    .px_2()
+                    .px_3()
                     .py_1()
-                    .rounded_md()
+                    .rounded(t.control_radius)
                     .border_1()
-                    .border_color(rgb(if i == self.input { ACCENT } else { OFF }))
+                    .border_color(if chosen { t.accent } else { t.separator })
+                    .when(chosen, |d| d.text_color(t.accent))
                     .child(input.name.clone())
                     .when(idle, |d| {
-                        d.on_click(cx.listener(move |rip, _, _, cx| {
-                            rip.input = i;
-                            cx.notify();
-                        }))
+                        d.cursor_pointer()
+                            .on_click(cx.listener(move |rip, _, _, cx| {
+                                rip.input = i;
+                                cx.notify();
+                            }))
                     })
             }));
 
         let detail = div()
+            .id("detail")
             .flex()
             .flex_col()
             .flex_1()
             .h_full()
-            .p_4()
-            .gap_3()
-            .child(inputs);
+            .pt(t.titlebar_inset.max(px(24.)))
+            .px_6()
+            .pb_6()
+            .gap_5()
+            .bg(t.content)
+            .overflow_y_scroll();
         let detail = match self.album() {
-            None => detail.child("Pick or create an album"),
+            None => detail.child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(t.secondary)
+                    .child("Pick a record, or start a new one"),
+            ),
             Some(album) => {
                 let exportable = idle && album.sides.iter().any(|s| !s.tracks.is_empty());
                 let record = match self.phase {
                     Phase::Recording(_) => button(
+                        &t,
                         "stop",
-                        "Stop",
+                        "■  Stop",
+                        true,
                         true,
                         cx.listener(|rip, _, _, cx| rip.stop(cx)),
                     ),
                     _ => button(
+                        &t,
                         "record",
-                        "Record a side",
+                        "●  Record a side",
+                        true,
                         idle,
                         cx.listener(|rip, _, _, cx| rip.record(cx)),
                     ),
                 };
+                let sides = album.sides.len();
                 detail
-                    .child(div().text_xl().child(title(album)))
-                    .child(div().flex().gap_2().child(record).child(button(
-                        "export",
-                        "Export",
-                        exportable,
-                        cx.listener(|rip, _, _, cx| rip.export(cx)),
-                    )))
-                    .map(|d| match &self.phase {
-                        Phase::Idle => d,
-                        Phase::Recording(status) => d.child(
+                    .child(
+                        div().flex().gap_5().items_end().child(art(140.)).child(
                             div()
                                 .flex()
                                 .flex_col()
-                                .gap_1()
-                                .child(duration(status.frames, status.rate))
-                                .child(meter(status.left_db))
-                                .child(meter(status.right_db)),
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_size(px(26.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .child(exported_title(&album.title).to_string()),
+                                )
+                                .child(div().text_color(t.secondary).child(format!(
+                                    "{} · {sides} side{}",
+                                    exported_artist(&album.artist),
+                                    if sides == 1 { "" } else { "s" }
+                                )))
+                                .child(div().flex().gap_2().pt_2().child(record).child(button(
+                                    &t,
+                                    "export",
+                                    "Export",
+                                    false,
+                                    exportable,
+                                    cx.listener(|rip, _, _, cx| rip.export(cx)),
+                                ))),
                         ),
-                        Phase::Splitting => d.child("Splitting the side…"),
+                    )
+                    .child(inputs)
+                    .map(|d| match &self.phase {
+                        Phase::Idle => d,
+                        Phase::Recording(status) => d.child(recording(&t, status)),
+                        Phase::Splitting => {
+                            d.child(div().text_color(t.secondary).child("Splitting the side…"))
+                        }
                         Phase::Exporting(progress) => {
                             let done = progress.as_ref().map_or(0.0, |p| {
                                 p.tracks.iter().sum::<f32>() / p.tracks.len().max(1) as f32
                             });
-                            d.child(format!("Exporting… {:.0}%", done * 100.0))
+                            d.child(
+                                div()
+                                    .text_color(t.secondary)
+                                    .child(format!("Exporting… {:.0}%", done * 100.0)),
+                            )
                         }
                     })
-                    .child(tracks(album))
+                    .child(tracks(&t, album))
             }
         };
 
         div()
             .flex()
             .size_full()
-            .bg(rgb(0x09090b))
-            .text_color(rgb(0xfafafa))
-            .text_sm()
+            .text_size(t.text_size)
+            .text_color(t.text)
             .child(albums)
             .child(detail.when_some(self.message.clone(), |d, message| {
-                d.child(div().text_color(rgb(MUTED)).child(message))
+                d.child(div().text_color(t.secondary).child(message))
             }))
     }
 }
@@ -447,13 +676,21 @@ fn main() {
             }
         })
         .detach();
-        let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
+        let bounds = Bounds::centered(None, size(px(1080.), px(720.)), cx);
         cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
+                titlebar: Some(theme::titlebar()),
+                window_background: theme::window_background(),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Rip::new(ripper)),
+            |window, cx| {
+                cx.new(|cx| {
+                    cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+                        .detach();
+                    Rip::new(ripper)
+                })
+            },
         )
         .detach_and_log_err(cx);
         cx.activate(true);
