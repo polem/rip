@@ -37,4 +37,4 @@ minimum-system-version = "11.0"
 info-plist-path = "Info.plist"
 
 [package.metadata.packager.deb]
-depends = ["libasound2", "libxkbcommon-x11-0", "libvulkan1"]
+depends = ["libasound2", "libfontconfig1", "libwayland-client0", "libxkbcommon-x11-0", "libvulkan1"]

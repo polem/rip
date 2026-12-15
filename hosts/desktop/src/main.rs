@@ -1,4 +1,6 @@
-use std::path::PathBuf;
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use std::fmt::Display;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -8,14 +10,26 @@ use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use gpui::{
-    App, Bounds, Context, Hsla, SharedString, Window, WindowBounds, WindowOptions, div, prelude::*,
-    px, rgb, size,
+    App, Bounds, ClickEvent, Context, SharedString, Stateful, Window, WindowBounds, WindowOptions,
+    div, prelude::*, px, rgb, size,
 };
 use gpui_platform::application;
-use rip_core::album::{side_name, track_position};
+use rip_core::album::{exported_artist, exported_title, side_name, track_position};
 use rip_core::ports::{Catalog, Fingerprints, Input};
 use rip_core::{Album, ExportProgress, Ripper, Status};
 use store_files::Files;
+
+const ACCENT: u32 = 0x3b82f6;
+const OFF: u32 = 0x3f3f46;
+const PANEL: u32 = 0x27272a;
+const MUTED: u32 = 0xa1a1aa;
+
+enum Phase {
+    Idle,
+    Recording(Status),
+    Splitting,
+    Exporting(Option<ExportProgress>),
+}
 
 struct Rip {
     ripper: Arc<Ripper>,
@@ -23,36 +37,32 @@ struct Rip {
     selected: Option<String>,
     inputs: Vec<Input>,
     input: usize,
-    recording: Option<Status>,
-    exporting: Option<ExportProgress>,
-    busy: bool,
+    phase: Phase,
     message: Option<SharedString>,
 }
 
-/// The Mac app's library, `~/Music/Rip`, so both apps share it.
-fn library() -> Result<PathBuf> {
-    Ok(dirs::audio_dir().context("no music folder")?.join("Rip"))
+/// GitHub Actions passes an unset secret as an empty string.
+fn key(value: Option<&'static str>) -> Option<&'static str> {
+    value.filter(|k| !k.is_empty())
 }
 
+/// On the Mac app's library, `~/Music/Rip`, so both apps share it.
 fn ripper() -> Result<Ripper> {
-    let library = library()?;
+    let library = dirs::audio_dir().context("no music folder")?.join("Rip");
+    let folder = |name| library.join(name).to_string_lossy().into_owned();
     let discogs = Arc::new(
         match (
-            option_env!("DISCOGS_CONSUMER_KEY").filter(|k| !k.is_empty()),
-            option_env!("DISCOGS_CONSUMER_SECRET").filter(|k| !k.is_empty()),
+            key(option_env!("DISCOGS_CONSUMER_KEY")),
+            key(option_env!("DISCOGS_CONSUMER_SECRET")),
         ) {
             (Some(key), Some(secret)) => Discogs::with_consumer(key, secret),
             _ => Discogs::anonymous(),
         },
     );
     let catalogs: Vec<Arc<dyn Catalog>> = vec![discogs.clone(), Arc::new(MusicBrainz::new())];
-    let fingerprints = option_env!("ACOUSTID_CLIENT")
-        .filter(|k| !k.is_empty())
+    let fingerprints = key(option_env!("ACOUSTID_CLIENT"))
         .map(|key| Arc::new(AcoustId::new(key.to_string())) as Arc<dyn Fingerprints>);
-    let store = Files::new(
-        library.join("Takes").to_string_lossy().into_owned(),
-        library.join("Music").to_string_lossy().into_owned(),
-    );
+    let store = Files::new(folder("Takes"), folder("Music"));
     Ok(
         Ripper::new(Arc::new(Cpal), Arc::new(store), catalogs, fingerprints)?
             .with_playback(Arc::new(Cpal))
@@ -61,66 +71,76 @@ fn ripper() -> Result<Ripper> {
 }
 
 impl Rip {
-    fn new(ripper: Ripper, cx: &mut Context<Self>) -> Self {
+    fn new(ripper: Ripper) -> Self {
         let mut rip = Self {
             ripper: Arc::new(ripper),
             albums: Vec::new(),
             selected: None,
             inputs: Vec::new(),
             input: 0,
-            recording: None,
-            exporting: None,
-            busy: false,
+            phase: Phase::Idle,
             message: None,
         };
-        rip.inputs = rip.ripper.inputs().unwrap_or_else(|e| {
-            rip.message = Some(e.to_string().into());
-            Vec::new()
-        });
+        rip.reload_inputs();
         rip.reload();
-        cx.spawn(async move |this, cx| {
-            loop {
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
-                if this.update(cx, |rip, cx| rip.poll(cx)).is_err() {
-                    return;
-                }
-            }
-        })
-        .detach();
         rip
+    }
+
+    fn say(&mut self, e: impl Display) {
+        self.message = Some(e.to_string().into());
     }
 
     fn reload(&mut self) {
         match self.ripper.albums() {
             Ok(albums) => self.albums = albums,
-            Err(e) => self.message = Some(e.to_string().into()),
+            Err(e) => self.say(e),
         }
     }
 
-    fn poll(&mut self, cx: &mut Context<Self>) {
-        if self.recording.is_some() {
-            let status = self.ripper.status();
-            if !status.recording && status.stop_reason.is_some() {
-                self.stop(cx);
+    /// An interface may have been plugged in since.
+    fn reload_inputs(&mut self) {
+        match self.ripper.inputs() {
+            Ok(inputs) => {
+                self.input = self.input.min(inputs.len().saturating_sub(1));
+                self.inputs = inputs;
             }
-            self.recording = Some(status);
-            cx.notify();
+            Err(e) => self.say(e),
         }
-        if self.exporting.is_some()
-            && let Some(album) = &self.selected
-        {
-            self.exporting = Some(
-                self.ripper
-                    .export_progress(album)
-                    .unwrap_or(ExportProgress {
-                        tracks: Vec::new(),
-                        seconds_left: None,
-                    }),
-            );
-            cx.notify();
+    }
+
+    /// Follows the recording or the export until the phase goes back to idle.
+    fn watch(&self, cx: &mut Context<Self>) {
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(Duration::from_millis(100))
+                    .await;
+                match this.update(cx, |rip, cx| rip.poll(cx)) {
+                    Ok(true) => {}
+                    _ => return,
+                }
+            }
+        })
+        .detach();
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        match &mut self.phase {
+            Phase::Recording(status) => {
+                *status = self.ripper.status();
+                if !status.recording {
+                    self.stop(cx);
+                }
+            }
+            Phase::Exporting(progress) => {
+                if let Some(album) = &self.selected {
+                    *progress = self.ripper.export_progress(album);
+                }
+            }
+            Phase::Idle | Phase::Splitting => return false,
         }
+        cx.notify();
+        true
     }
 
     fn album(&self) -> Option<&Album> {
@@ -135,7 +155,7 @@ impl Rip {
                 self.selected = Some(album.id);
                 self.reload();
             }
-            Err(e) => self.message = Some(e.to_string().into()),
+            Err(e) => self.say(e),
         }
         cx.notify();
     }
@@ -144,18 +164,22 @@ impl Rip {
         let Some(album) = self.selected.clone() else {
             return;
         };
+        self.message = None;
+        self.reload_inputs();
         let input = self.inputs.get(self.input).map(|i| i.id.as_str());
         match self.ripper.start(&album, input, 0) {
-            Ok(()) => self.recording = Some(self.ripper.status()),
-            Err(e) => self.message = Some(e.to_string().into()),
+            Ok(()) => {
+                self.phase = Phase::Recording(self.ripper.status());
+                self.watch(cx);
+            }
+            Err(e) => self.say(e),
         }
         cx.notify();
     }
 
     /// Splitting the side runs off the main thread.
     fn stop(&mut self, cx: &mut Context<Self>) {
-        self.recording = None;
-        self.busy = true;
+        self.phase = Phase::Splitting;
         let ripper = self.ripper.clone();
         cx.spawn(async move |this, cx| {
             let stopped = cx
@@ -163,9 +187,9 @@ impl Rip {
                 .spawn(async move { ripper.stop() })
                 .await;
             this.update(cx, |rip, cx| {
-                rip.busy = false;
+                rip.phase = Phase::Idle;
                 if let Err(e) = stopped {
-                    rip.message = Some(e.to_string().into());
+                    rip.say(e);
                 }
                 rip.reload();
                 cx.notify();
@@ -179,10 +203,9 @@ impl Rip {
         let Some(album) = self.selected.clone() else {
             return;
         };
-        self.exporting = Some(ExportProgress {
-            tracks: Vec::new(),
-            seconds_left: None,
-        });
+        self.message = None;
+        self.phase = Phase::Exporting(None);
+        self.watch(cx);
         let ripper = self.ripper.clone();
         cx.spawn(async move |this, cx| {
             let exported = cx
@@ -190,11 +213,11 @@ impl Rip {
                 .spawn(async move { ripper.export(&album) })
                 .await;
             this.update(cx, |rip, cx| {
-                rip.exporting = None;
-                rip.message = Some(match exported {
-                    Ok(tracks) => format!("Exported {} tracks", tracks.len()).into(),
-                    Err(e) => e.to_string().into(),
-                });
+                rip.phase = Phase::Idle;
+                match exported {
+                    Ok(tracks) => rip.say(format!("Exported {} tracks", tracks.len())),
+                    Err(e) => rip.say(e),
+                }
                 rip.reload();
                 cx.notify();
             })
@@ -204,55 +227,83 @@ impl Rip {
     }
 }
 
+/// Clickable only when `enabled`.
 fn button(
-    id: &'static str,
+    id: impl Into<gpui::ElementId>,
     label: impl Into<SharedString>,
     enabled: bool,
-) -> gpui::Stateful<gpui::Div> {
+    on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<gpui::Div> {
     div()
         .id(id)
         .px_3()
         .py_1()
         .rounded_md()
-        .bg(rgb(if enabled { 0x3b82f6 } else { 0x3f3f46 }))
+        .bg(rgb(if enabled { ACCENT } else { OFF }))
         .text_color(rgb(0xffffff))
         .child(label.into())
+        .when(enabled, |b| b.on_click(on_click))
 }
 
 fn meter(db: f32) -> impl IntoElement {
     let fill = ((db + 60.0) / 60.0).clamp(0.0, 1.0);
-    let colour: Hsla = if db > -3.0 {
-        rgb(0xef4444)
-    } else {
-        rgb(0x22c55e)
-    }
-    .into();
-    div().w_full().h_2().rounded_sm().bg(rgb(0x27272a)).child(
+    div().w_full().h_2().rounded_sm().bg(rgb(PANEL)).child(
         div()
             .h_full()
             .rounded_sm()
             .w(gpui::relative(fill))
-            .bg(colour),
+            .bg(rgb(if db > -3.0 { 0xef4444 } else { 0x22c55e })),
     )
 }
 
 fn title(album: &Album) -> String {
-    match (album.artist.is_empty(), album.title.is_empty()) {
-        (true, true) => "Untitled".into(),
-        (false, true) => album.artist.clone(),
-        (true, false) => album.title.clone(),
-        (false, false) => format!("{} – {}", album.artist, album.title),
-    }
+    format!(
+        "{} – {}",
+        exported_artist(&album.artist),
+        exported_title(&album.title)
+    )
 }
 
 fn duration(frames: u64, rate: u32) -> String {
-    let seconds = frames / u64::from(rate.max(1));
+    let seconds = (frames as f64 / f64::from(rate.max(1))).round() as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
+fn tracks(album: &Album) -> impl IntoElement {
+    div()
+        .id("tracks")
+        .flex()
+        .flex_col()
+        .gap_1()
+        .overflow_y_scroll()
+        .children(album.sides.iter().enumerate().flat_map(|(s, side)| {
+            let heading = div()
+                .mt_2()
+                .text_color(rgb(MUTED))
+                .child(format!("Side {}", side_name(s)));
+            let rows = side.tracks.iter().enumerate().map(move |(t, track)| {
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(track_position(s, t, side.tracks.len()))
+                    .child(if track.title.is_empty() {
+                        "—".to_string()
+                    } else {
+                        track.title.clone()
+                    })
+                    .child(
+                        div()
+                            .text_color(rgb(MUTED))
+                            .child(duration(track.end - track.start, side.rate)),
+                    )
+            });
+            std::iter::once(heading).chain(rows)
+        }))
 }
 
 impl Render for Rip {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let idle = self.recording.is_none() && self.exporting.is_none() && !self.busy;
+        let idle = matches!(self.phase, Phase::Idle);
 
         let albums = div()
             .id("albums")
@@ -264,18 +315,22 @@ impl Render for Rip {
             .gap_1()
             .bg(rgb(0x18181b))
             .overflow_y_scroll()
-            .child(button("new-album", "New album", idle).when(idle, |b| {
-                b.on_click(cx.listener(|rip, _, _, cx| rip.create_album(cx)))
-            }))
+            .child(button(
+                "new-album",
+                "New album",
+                idle,
+                cx.listener(|rip, _, _, cx| rip.create_album(cx)),
+            ))
             .children(self.albums.iter().enumerate().map(|(i, album)| {
                 let id = album.id.clone();
-                let selected = Some(&album.id) == self.selected.as_ref();
                 div()
                     .id(("album", i))
                     .px_2()
                     .py_1()
                     .rounded_md()
-                    .when(selected, |d| d.bg(rgb(0x27272a)))
+                    .when(Some(&album.id) == self.selected.as_ref(), |d| {
+                        d.bg(rgb(PANEL))
+                    })
                     .child(title(album))
                     .when(idle, |d| {
                         d.on_click(cx.listener(move |rip, _, _, cx| {
@@ -296,7 +351,7 @@ impl Render for Rip {
                     .py_1()
                     .rounded_md()
                     .border_1()
-                    .border_color(rgb(if i == self.input { 0x3b82f6 } else { 0x3f3f46 }))
+                    .border_color(rgb(if i == self.input { ACCENT } else { OFF }))
                     .child(input.name.clone())
                     .when(idle, |d| {
                         d.on_click(cx.listener(move |rip, _, _, cx| {
@@ -314,33 +369,35 @@ impl Render for Rip {
             .p_4()
             .gap_3()
             .child(inputs);
-        let detail =
-            match self.album() {
-                None => detail.child("Pick or create an album"),
-                Some(album) => {
-                    let recording = self.recording.is_some();
-                    let has_tracks = album.sides.iter().any(|s| !s.tracks.is_empty());
-                    let mut detail = detail.child(div().text_xl().child(title(album))).child(
-                        div()
-                            .flex()
-                            .gap_2()
-                            .child(if recording {
-                                button("stop", "Stop", true)
-                                    .on_click(cx.listener(|rip, _, _, cx| rip.stop(cx)))
-                            } else {
-                                button("record", "Record a side", idle).when(idle, |b| {
-                                    b.on_click(cx.listener(|rip, _, _, cx| rip.record(cx)))
-                                })
-                            })
-                            .child(
-                                button("export", "Export", idle && has_tracks)
-                                    .when(idle && has_tracks, |b| {
-                                        b.on_click(cx.listener(|rip, _, _, cx| rip.export(cx)))
-                                    }),
-                            ),
-                    );
-                    if let Some(status) = &self.recording {
-                        detail = detail.child(
+        let detail = match self.album() {
+            None => detail.child("Pick or create an album"),
+            Some(album) => {
+                let exportable = idle && album.sides.iter().any(|s| !s.tracks.is_empty());
+                let record = match self.phase {
+                    Phase::Recording(_) => button(
+                        "stop",
+                        "Stop",
+                        true,
+                        cx.listener(|rip, _, _, cx| rip.stop(cx)),
+                    ),
+                    _ => button(
+                        "record",
+                        "Record a side",
+                        idle,
+                        cx.listener(|rip, _, _, cx| rip.record(cx)),
+                    ),
+                };
+                detail
+                    .child(div().text_xl().child(title(album)))
+                    .child(div().flex().gap_2().child(record).child(button(
+                        "export",
+                        "Export",
+                        exportable,
+                        cx.listener(|rip, _, _, cx| rip.export(cx)),
+                    )))
+                    .map(|d| match &self.phase {
+                        Phase::Idle => d,
+                        Phase::Recording(status) => d.child(
                             div()
                                 .flex()
                                 .flex_col()
@@ -348,51 +405,18 @@ impl Render for Rip {
                                 .child(duration(status.frames, status.rate))
                                 .child(meter(status.left_db))
                                 .child(meter(status.right_db)),
-                        );
-                    }
-                    if self.busy {
-                        detail = detail.child("Splitting the side…");
-                    }
-                    if let Some(progress) = &self.exporting {
-                        let done = progress.tracks.iter().sum::<f32>()
-                            / progress.tracks.len().max(1) as f32;
-                        detail = detail.child(format!("Exporting… {:.0}%", done * 100.0));
-                    }
-                    detail.child(
-                        div()
-                            .id("tracks")
-                            .flex()
-                            .flex_col()
-                            .gap_1()
-                            .overflow_y_scroll()
-                            .children(album.sides.iter().enumerate().flat_map(|(s, side)| {
-                                std::iter::once(
-                                    div()
-                                        .mt_2()
-                                        .text_color(rgb(0xa1a1aa))
-                                        .child(format!("Side {}", side_name(s))),
-                                )
-                                .chain(
-                                    side.tracks.iter().enumerate().map(move |(t, track)| {
-                                        div()
-                                            .flex()
-                                            .gap_3()
-                                            .child(track_position(s, t, side.tracks.len()))
-                                            .child(if track.title.is_empty() {
-                                                "—".to_string()
-                                            } else {
-                                                track.title.clone()
-                                            })
-                                            .child(div().text_color(rgb(0xa1a1aa)).child(duration(
-                                                track.end - track.start,
-                                                side.rate,
-                                            )))
-                                    }),
-                                )
-                            })),
-                    )
-                }
-            };
+                        ),
+                        Phase::Splitting => d.child("Splitting the side…"),
+                        Phase::Exporting(progress) => {
+                            let done = progress.as_ref().map_or(0.0, |p| {
+                                p.tracks.iter().sum::<f32>() / p.tracks.len().max(1) as f32
+                            });
+                            d.child(format!("Exporting… {:.0}%", done * 100.0))
+                        }
+                    })
+                    .child(tracks(album))
+            }
+        };
 
         div()
             .flex()
@@ -402,7 +426,7 @@ impl Render for Rip {
             .text_sm()
             .child(albums)
             .child(detail.when_some(self.message.clone(), |d, message| {
-                d.child(div().text_color(rgb(0xa1a1aa)).child(message))
+                d.child(div().text_color(rgb(MUTED)).child(message))
             }))
     }
 }
@@ -429,7 +453,7 @@ fn main() {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 ..Default::default()
             },
-            |_, cx| cx.new(|cx| Rip::new(ripper, cx)),
+            |_, cx| cx.new(|_| Rip::new(ripper)),
         )
         .detach_and_log_err(cx);
         cx.activate(true);
