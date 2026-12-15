@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use rip_core::album::{exported_artist, exported_title};
+use rip_core::album::{exported_artist, exported_title, track_position};
 use rip_core::{Album, Ripper};
 
 pub struct Song {
@@ -18,6 +18,8 @@ pub struct Song {
     pub title: String,
     pub artist: String,
     pub album_title: String,
+    /// `A1`, as the export names it.
+    pub position: String,
     pub cover: Option<PathBuf>,
 }
 
@@ -54,6 +56,7 @@ pub fn songs(album: &Album, cover: Option<PathBuf>, takes: &[bool]) -> Vec<Song>
                 })
                 .to_string(),
                 album_title: exported_title(&album.title).to_string(),
+                position: track_position(s, t, side.tracks.len()),
                 cover: cover.clone(),
             })
         })
