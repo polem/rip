@@ -13,8 +13,8 @@ hero:
       text: Download
       link: https://github.com/polem/rip/releases/latest
     - theme: alt
-      text: Get started
-      link: /guide/install
+      text: User guide
+      link: /user/
 
 features:
   - title: Hands-free sides

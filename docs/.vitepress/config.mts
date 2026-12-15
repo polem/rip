@@ -9,10 +9,22 @@ export default defineConfig({
   themeConfig: {
     logo: '/logo.png',
     nav: [
+      { text: 'User guide', link: '/user/' },
       { text: 'Guide', link: '/guide/install' },
       { text: 'Download', link: 'https://github.com/polem/rip/releases/latest' },
     ],
     sidebar: [
+      {
+        text: 'User guide',
+        items: [
+          { text: 'Overview', link: '/user/' },
+          { text: 'The window', link: '/user/window' },
+          { text: 'Your records', link: '/user/records' },
+          { text: 'Recording a side', link: '/user/recording' },
+          { text: 'Listening', link: '/user/listening' },
+          { text: 'Exporting', link: '/user/exporting' },
+        ],
+      },
       {
         text: 'Guide',
         items: [

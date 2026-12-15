@@ -34,5 +34,5 @@ The native apps are built from source for now: see [Development](./development).
 
 ## Library
 
-Every app keeps its library in `~/Music/Rip`: one folder per album with its `album.json`, its takes (24-bit FLAC)
-and their levels. The web app can open that same folder in Chrome or Edge.
+Every app keeps its library in `~/Music/Rip`: `Takes` holds one folder per album with its `album.json`, its takes (24-bit FLAC)
+and their levels; `Music` holds the exported files. The web app can open that same folder in Chrome or Edge.
