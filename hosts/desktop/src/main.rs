@@ -1,7 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+use std::cell::Cell;
 use std::fmt::Display;
 use std::path::PathBuf;
+use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -11,9 +13,9 @@ use catalog_discogs::Discogs;
 use catalog_musicbrainz::MusicBrainz;
 use fingerprints_acoustid::AcoustId;
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, ObjectFit,
-    SharedString, Stateful, Window, WindowBounds, WindowOptions, div, img, prelude::*, px,
-    relative, rgb, size,
+    AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
+    MouseDownEvent, ObjectFit, Pixels, SharedString, Stateful, Window, WindowBounds, WindowOptions,
+    canvas, div, img, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 use rip_core::album::side_name;
@@ -21,8 +23,10 @@ use rip_core::ports::{Catalog, Fingerprints, Input};
 use rip_core::{Album, ExportProgress, ExportState, Format, LevelAdvice, Ripper, Status, Track};
 use store_files::Files;
 
+mod player;
 mod theme;
 
+use player::{Player, Repeat};
 use theme::Theme;
 
 /// The window's page, as the Mac app's sidebar section and navigation stack.
@@ -59,6 +63,13 @@ struct Rip {
     input: usize,
     phase: Phase,
     message: Option<SharedString>,
+    player: Player,
+    /// A poll is running, for the phase or the player.
+    watching: bool,
+    /// The player's display shows the time when hovered, as the Mac app's.
+    player_hovered: bool,
+    /// Where the progress bar was drawn, to seek where it is clicked.
+    progress: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// GitHub Actions passes an unset secret as an empty string.
@@ -94,8 +105,13 @@ fn ripper() -> Result<(Ripper, PathBuf)> {
 
 impl Rip {
     fn new(ripper: Ripper, takes: PathBuf) -> Self {
+        let ripper = Arc::new(ripper);
         let mut rip = Self {
-            ripper: Arc::new(ripper),
+            player: Player::new(ripper.clone()),
+            watching: false,
+            player_hovered: false,
+            progress: Rc::default(),
+            ripper,
             takes,
             albums: Vec::new(),
             page: Page::Records,
@@ -163,16 +179,22 @@ impl Rip {
         cx.notify();
     }
 
-    /// Follows the recording or the export until the phase goes back to idle.
-    fn watch(&self, cx: &mut Context<Self>) {
+    /// Follows the recording, the export and the player until all are done.
+    fn watch(&mut self, cx: &mut Context<Self>) {
+        if std::mem::replace(&mut self.watching, true) {
+            return;
+        }
         cx.spawn(async move |this, cx| {
             loop {
                 cx.background_executor()
                     .timer(Duration::from_millis(100))
                     .await;
-                match this.update(cx, |rip, cx| rip.poll(cx)) {
-                    Ok(true) => {}
-                    _ => return,
+                let busy = this.update(cx, |rip, cx| {
+                    rip.watching = rip.poll(cx);
+                    rip.watching
+                });
+                if !matches!(busy, Ok(true)) {
+                    return;
                 }
             }
         })
@@ -180,6 +202,15 @@ impl Rip {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) -> bool {
+        let playing = self.player.tick().unwrap_or_else(|e| {
+            self.say(e);
+            false
+        });
+        cx.notify();
+        self.poll_phase(cx) || playing
+    }
+
+    fn poll_phase(&mut self, cx: &mut Context<Self>) -> bool {
         match &mut self.phase {
             Phase::Recording { status, .. } => {
                 *status = self.ripper.status();
@@ -192,8 +223,28 @@ impl Rip {
             }
             Phase::Idle | Phase::Splitting { .. } => return false,
         }
-        cx.notify();
         true
+    }
+
+    /// Runs a player action, then follows what it plays.
+    fn play_with(
+        &mut self,
+        cx: &mut Context<Self>,
+        action: impl FnOnce(&mut Player) -> Result<()>,
+    ) {
+        if let Err(e) = action(&mut self.player) {
+            self.say(e);
+        }
+        self.watch(cx);
+        cx.notify();
+    }
+
+    fn play_album(&mut self, id: &str, start: usize, cx: &mut Context<Self>) {
+        let Some(album) = self.album(id) else {
+            return;
+        };
+        let songs = player::songs(album, self.cover(album));
+        self.play_with(cx, |player| player.play(songs, start));
     }
 
     fn new_record(&mut self, cx: &mut Context<Self>) {
@@ -208,6 +259,9 @@ impl Rip {
 
     fn record(&mut self, album: String, cx: &mut Context<Self>) {
         self.message = None;
+        if let Err(e) = self.player.stop() {
+            self.say(e);
+        }
         self.reload_inputs();
         let input = self.inputs.get(self.input).map(|i| i.id.as_str());
         match self.ripper.start(&album, input, 0) {
@@ -294,6 +348,11 @@ fn unknown_artist(artist: &str) -> String {
     .to_string()
 }
 
+fn minutes(seconds: f64) -> String {
+    let seconds = seconds.max(0.).round() as u64;
+    format!("{}:{:02}", seconds / 60, seconds % 60)
+}
+
 fn duration(frames: u64, rate: u32) -> String {
     let seconds = (frames as f64 / f64::from(rate.max(1))).round() as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -337,23 +396,29 @@ fn button(
 
 /// The album's cover, else `Cover`'s placeholder on the fill.
 fn cover(t: &Theme, path: Option<PathBuf>, side: f32, radius: f32) -> AnyElement {
+    // On the content's opaque colour: a translucent fill would let a shadow under it show through.
     let frame = div()
         .size(px(side))
         .flex_none()
         .rounded(px(radius))
         .overflow_hidden()
-        .bg(t.fill);
+        .bg(t.content);
     match path {
         Some(path) => frame
             .child(img(path).size_full().object_fit(ObjectFit::Cover))
             .into_any_element(),
         None => frame
-            .flex()
-            .items_center()
-            .justify_center()
-            .text_size(px(side * 0.35))
-            .text_color(t.secondary)
-            .child("♪")
+            .child(
+                div()
+                    .size_full()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .bg(t.fill)
+                    .text_size(px(side * 0.35))
+                    .text_color(t.secondary)
+                    .child("♪"),
+            )
             .into_any_element(),
     }
 }
@@ -598,7 +663,7 @@ impl Rip {
             .justify_between()
             .h(px(52.))
             .px_4()
-            .child(div().children(back.map(|back| {
+            .child(div().w(px(160.)).children(back.map(|back| {
                 div()
                     .id("back")
                     .px_2()
@@ -610,16 +675,199 @@ impl Rip {
                     .child("‹")
                     .on_click(cx.listener(move |rip, _, _, cx| rip.show(back.clone(), cx)))
             })))
-            .children((self.page == Page::Records).then(|| {
-                button(
-                    t,
-                    "new-record",
-                    "+  New Record",
+            .child(self.player_bar(t, cx))
+            .child(div().w(px(160.)).flex().justify_end().children(
+                (self.page == Page::Records).then(|| {
+                    button(
+                        t,
+                        "new-record",
+                        "+  New Record",
+                        false,
+                        true,
+                        cx.listener(|rip, _, _, cx| rip.new_record(cx)),
+                    )
+                }),
+            ))
+    }
+
+    /// `MacPlayer`: the transport, then the song with its progress.
+    fn player_bar(&self, t: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+        let player = &self.player;
+        let song = player.current();
+        let has_song = song.is_some();
+        let control = |id: &'static str, glyph: &'static str, on: bool| {
+            div()
+                .id(id)
+                .px_1()
+                .text_color(if on { t.accent } else { t.secondary })
+                .when(has_song, |d| {
+                    d.cursor_pointer().hover(|s| s.text_color(t.text))
+                })
+                .when(!has_song, |d| d.opacity(0.4))
+                .child(glyph)
+        };
+        let transport = div()
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .child(
+                control("shuffle", "⇄", player.shuffle).on_click(cx.listener(|rip, _, _, cx| {
+                    rip.player.shuffle = !rip.player.shuffle;
+                    cx.notify();
+                })),
+            )
+            .child(
+                control("previous", "⏮\u{FE0E}", false)
+                    .on_click(cx.listener(|rip, _, _, cx| rip.play_with(cx, Player::previous))),
+            )
+            .child(
+                control(
+                    "play",
+                    if player.playing {
+                        "⏸\u{FE0E}"
+                    } else {
+                        "▶\u{FE0E}"
+                    },
                     false,
-                    true,
-                    cx.listener(|rip, _, _, cx| rip.new_record(cx)),
                 )
+                .text_size(px(20.))
+                .text_color(t.text)
+                .on_click(cx.listener(|rip, _, _, cx| rip.play_with(cx, Player::toggle))),
+            )
+            .child(
+                control("next", "⏭\u{FE0E}", false)
+                    .on_click(cx.listener(|rip, _, _, cx| rip.play_with(cx, Player::next))),
+            )
+            .child(
+                control(
+                    "repeat",
+                    if player.repeat == Repeat::One {
+                        "↻¹"
+                    } else {
+                        "↻"
+                    },
+                    player.repeat != Repeat::Off,
+                )
+                .on_click(cx.listener(|rip, _, _, cx| {
+                    rip.player.repeat = match rip.player.repeat {
+                        Repeat::Off => Repeat::All,
+                        Repeat::All => Repeat::One,
+                        Repeat::One => Repeat::Off,
+                    };
+                    cx.notify();
+                })),
+            );
+        let display = div()
+            .id("now-playing")
+            .flex()
+            .items_center()
+            .w(px(320.))
+            .h(px(38.))
+            .rounded(px(8.))
+            .bg(t.fill)
+            .on_hover(cx.listener(|rip, hovered: &bool, _, cx| {
+                rip.player_hovered = *hovered;
+                cx.notify();
             }))
+            .map(|d| match song {
+                None => d
+                    .justify_center()
+                    .text_color(t.tertiary)
+                    .text_size(t.section)
+                    .child("◎"),
+                Some(song) => {
+                    let fraction = (player.elapsed / song.seconds().max(1.)).clamp(0., 1.);
+                    let subtitle = if self.player_hovered {
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(minutes(player.elapsed))
+                            .child(format!("−{}", minutes(song.seconds() - player.elapsed)))
+                    } else {
+                        div().truncate().child(
+                            [song.artist.as_str(), song.album_title.as_str()]
+                                .iter()
+                                .filter(|s| !s.is_empty())
+                                .copied()
+                                .collect::<Vec<_>>()
+                                .join(" — "),
+                        )
+                    };
+                    d.pl(px(3.))
+                        .child(cover(t, song.cover.clone(), 32., 5.))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .flex_1()
+                                .min_w_0()
+                                .px(px(10.))
+                                .gap(px(1.))
+                                .child(
+                                    div()
+                                        .flex()
+                                        .justify_center()
+                                        .truncate()
+                                        .text_size(t.small)
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .child(song.title.clone()),
+                                )
+                                .child(
+                                    subtitle
+                                        .text_size(px(10.))
+                                        .text_color(t.secondary)
+                                        .flex()
+                                        .justify_center(),
+                                )
+                                .child({
+                                    let bounds = self.progress.clone();
+                                    div()
+                                        .id("progress")
+                                        .relative()
+                                        .flex()
+                                        .items_center()
+                                        .h(px(6.))
+                                        .cursor_pointer()
+                                        .child(
+                                            canvas(move |b, _, _| bounds.set(b), |_, _, _, _| {})
+                                                .absolute()
+                                                .size_full(),
+                                        )
+                                        .child(
+                                            div()
+                                                .w_full()
+                                                .h(px(3.))
+                                                .rounded(px(2.))
+                                                .bg(t.fill)
+                                                .child(
+                                                    div()
+                                                        .h_full()
+                                                        .rounded(px(2.))
+                                                        .w(relative(fraction as f32))
+                                                        .bg(t.secondary),
+                                                ),
+                                        )
+                                        .on_mouse_down(
+                                            MouseButton::Left,
+                                            cx.listener(|rip, event: &MouseDownEvent, _, cx| {
+                                                let b = rip.progress.get();
+                                                let fraction = (event.position.x - b.origin.x)
+                                                    / b.size.width.max(px(1.));
+                                                rip.play_with(cx, |player| {
+                                                    player.seek(f64::from(fraction))
+                                                });
+                                            }),
+                                        )
+                                }),
+                        )
+                }
+            });
+        div()
+            .flex()
+            .items_center()
+            .gap_4()
+            .child(transport)
+            .child(display)
     }
 
     /// `MacRecords`: the records, each with its state.
@@ -780,7 +1028,7 @@ impl Rip {
                                     .child(self.actions(t, album, cx)),
                             ),
                     )
-                    .child(self.sides(t, album)),
+                    .child(self.sides(t, album, cx)),
             )
             .into_any_element()
     }
@@ -821,6 +1069,27 @@ impl Rip {
                     .child(div().text_size(t.small).child("Exporting…"))
                     .child(progress_bar(t, progress.as_ref(), 200.))
                     .into_any_element()
+            } else if matches!(album.export_state(), ExportState::Current { .. }) {
+                let id = album.id.clone();
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap_1()
+                    .child(button(
+                        t,
+                        "play-album",
+                        "▶\u{FE0E}  Play",
+                        true,
+                        true,
+                        cx.listener(move |rip, _, _, cx| rip.play_album(&id, 0, cx)),
+                    ))
+                    .child(
+                        div()
+                            .text_size(t.small)
+                            .text_color(t.secondary)
+                            .child("✓ Exported"),
+                    )
+                    .into_any_element()
             } else {
                 let id = album.id.clone();
                 let label = if album.last_export.is_none() {
@@ -858,13 +1127,21 @@ impl Rip {
             })
     }
 
-    fn sides(&self, t: &Theme, album: &Album) -> impl IntoElement {
+    fn sides(&self, t: &Theme, album: &Album, cx: &mut Context<Self>) -> impl IntoElement {
+        let current = self
+            .player
+            .current()
+            .filter(|song| song.album == album.id)
+            .map(|song| (song.side, song.start));
+        let mut first = 0;
         div()
             .flex()
             .flex_col()
             .gap(px(36.))
             .children(album.sides.iter().enumerate().map(|(s, side)| {
                 let name = side_name(s);
+                let offset = first;
+                first += side.tracks.len();
                 div()
                     .flex()
                     .flex_col()
@@ -891,7 +1168,35 @@ impl Rip {
                             .flex()
                             .flex_col()
                             .children(side.tracks.iter().enumerate().map(|(n, track)| {
-                                track_row(t, format!("{name}{}", n + 1), n, track, side.rate)
+                                let id = album.id.clone();
+                                track_row(
+                                    t,
+                                    format!("{name}{}", n + 1),
+                                    n,
+                                    track,
+                                    side.rate,
+                                    current == Some((s, track.start)),
+                                )
+                                .id(("track", offset + n))
+                                .on_click(cx.listener(move |rip, event: &ClickEvent, _, cx| {
+                                    if event.click_count() == 2 {
+                                        rip.play_album(&id, offset + n, cx)
+                                    }
+                                }))
+                                .child(
+                                    div()
+                                        .id(("play-track", offset + n))
+                                        .absolute()
+                                        .left(px(10.))
+                                        .text_color(gpui::transparent_black())
+                                        .group_hover("track", |s| s.text_color(t.accent))
+                                        .cursor_pointer()
+                                        .child("▶\u{FE0E}")
+                                        .on_click(cx.listener({
+                                            let id = album.id.clone();
+                                            move |rip, _, _, cx| rip.play_album(&id, offset + n, cx)
+                                        })),
+                                )
                             })),
                     )
             }))
@@ -1132,7 +1437,8 @@ fn track_row(
     number: usize,
     track: &Track,
     rate: u32,
-) -> impl IntoElement {
+    playing: bool,
+) -> Div {
     let title = if track.title.is_empty() {
         format!("Track {}", number + 1)
     } else {
@@ -1144,10 +1450,25 @@ fn track_row(
         .gap_3()
         .h(px(34.))
         .px(px(10.))
+        .relative()
+        .group("track")
         .rounded(px(6.))
         .hover(|s| s.bg(t.hover))
-        .child(div().w(px(32.)).text_color(t.secondary).child(position))
-        .child(div().flex_1().min_w_0().truncate().child(title))
+        .child(
+            div()
+                .w(px(32.))
+                .text_color(t.secondary)
+                .group_hover("track", |s| s.text_color(gpui::transparent_black()))
+                .child(position),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .when(playing, |d| d.text_color(t.accent))
+                .child(title),
+        )
         .child(
             div()
                 .w(px(36.))
