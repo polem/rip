@@ -19,7 +19,7 @@ use gpui::{
     anchored, canvas, deferred, div, img, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
-use rip_core::album::side_name;
+use rip_core::album::{side_name, track_position};
 use rip_core::ports::{Catalog, Fingerprints, Input};
 use rip_core::{Album, ExportProgress, ExportState, Format, LevelAdvice, Ripper, Status, Track};
 use store_files::Files;
@@ -82,7 +82,7 @@ struct Rip {
     /// Where the progress bar was drawn, to seek where it is clicked.
     progress: Rc<Cell<Bounds<Pixels>>>,
     /// Each side's levels in buckets, for its strip: by album and side.
-    strips: HashMap<(String, usize), Vec<f32>>,
+    strips: HashMap<String, Vec<Vec<f32>>>,
     /// The take in progress' levels, drawn again every second.
     live: Vec<f32>,
     /// The checklist before an album's first side, dismissed.
@@ -220,22 +220,16 @@ impl Rip {
 
     /// Reads the strips of the album's sides not read yet: their levels outlive their takes.
     fn load_strips(&mut self, id: &str) {
-        let Some(album) = self.album(id) else {
+        let Some(album) = self.albums.iter().find(|a| a.id == id) else {
             return;
         };
-        let missing: Vec<(usize, u64)> = album
-            .sides
-            .iter()
-            .enumerate()
-            .filter(|(s, _)| !self.strips.contains_key(&(id.to_string(), *s)))
-            .map(|(s, side)| (s, side.frames))
-            .collect();
-        for (s, frames) in missing {
-            let peaks = self
-                .ripper
-                .overview(id, s, 0, frames, STRIP_BUCKETS)
-                .unwrap_or_default();
-            self.strips.insert((id.to_string(), s), peaks);
+        let strips = self.strips.entry(id.to_string()).or_default();
+        for (s, side) in album.sides.iter().enumerate().skip(strips.len()) {
+            strips.push(
+                self.ripper
+                    .overview(id, s, 0, side.frames, STRIP_BUCKETS)
+                    .unwrap_or_default(),
+            );
         }
     }
 
@@ -430,6 +424,30 @@ fn unknown_artist(artist: &str) -> String {
     .to_string()
 }
 
+fn count(n: usize, noun: &str) -> String {
+    match n {
+        1 => format!("1 {noun}"),
+        n => format!("{n} {noun}s"),
+    }
+}
+
+fn track_title(track: &Track, index: usize) -> String {
+    match track.title.trim() {
+        "" => format!("Track {}", index + 1),
+        title => title.to_string(),
+    }
+}
+
+/// Where each track after the first starts, as a fraction of the side.
+fn cuts(tracks: &[Track], frames: u64) -> Vec<f32> {
+    let frames = frames.max(1) as f32;
+    tracks
+        .iter()
+        .skip(1)
+        .map(|t| t.start as f32 / frames)
+        .collect()
+}
+
 fn minutes(seconds: f64) -> String {
     let seconds = seconds.max(0.).round() as u64;
     format!("{}:{:02}", seconds / 60, seconds % 60)
@@ -449,6 +467,11 @@ fn button(
     enabled: bool,
     on_click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    let (hover, pressed) = if prominent {
+        (t.accent_hover, t.accent_hover.opacity(0.85))
+    } else {
+        (t.selection, t.pressed)
+    };
     let colour = match (prominent, enabled) {
         (_, false) => t.tertiary,
         (true, true) => gpui::white(),
@@ -473,15 +496,8 @@ fn button(
         })
         .when(enabled, |b| {
             b.cursor_pointer()
-                .map(|b| {
-                    if prominent {
-                        let (hover, pressed) = (t.accent_hover, t.accent_hover.opacity(0.85));
-                        b.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))
-                    } else {
-                        let (hover, pressed) = (t.selection, t.pressed);
-                        b.hover(move |s| s.bg(hover)).active(move |s| s.bg(pressed))
-                    }
-                })
+                .hover(move |s| s.bg(hover))
+                .active(move |s| s.bg(pressed))
                 .on_click(on_click)
         })
         .children(glyph.map(|g| icon(g, 14., colour)))
@@ -1225,10 +1241,7 @@ impl Rip {
             return unavailable(t, "disc", "No records yet", None);
         }
         let last = self.albums.len() - 1;
-        let count = match self.albums.len() {
-            1 => "1 record".to_string(),
-            n => format!("{n} records"),
-        };
+        let count = count(self.albums.len(), "record");
         div()
             .id("records-list")
             .size_full()
@@ -1305,11 +1318,10 @@ impl Rip {
         if matches!(album.export_state(), ExportState::Current { .. }) {
             return Some(icon("check-circle", 16., t.accent).into_any_element());
         }
-        let sides = match album.sides.len() {
-            0 => return None,
-            1 => "1 side".to_string(),
-            n => format!("{n} sides"),
-        };
+        if album.sides.is_empty() {
+            return None;
+        }
+        let sides = count(album.sides.len(), "side");
         Some(
             div()
                 .text_size(t.small)
@@ -1425,18 +1437,13 @@ impl Rip {
         id: &'static str,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let side = side_name(album.sides.len());
         let (label, target) = match self.taking() {
             Some(other) if other != album.id => {
                 ("Go to the recording".to_string(), other.to_string())
             }
-            Some(_) => (
-                format!("Recording side {}", side_name(album.sides.len())),
-                album.id.clone(),
-            ),
-            None => (
-                format!("Record side {}", side_name(album.sides.len())),
-                album.id.clone(),
-            ),
+            Some(_) => (format!("Recording side {side}"), album.id.clone()),
+            None => (format!("Record side {side}"), album.id.clone()),
         };
         button(
             t,
@@ -1561,13 +1568,13 @@ impl Rip {
                 }
                 let count = side.tracks.len();
                 let frames = side.frames.max(1) as f32;
-                let cuts: Vec<f32> = side.tracks.iter().skip(1).map(|t| t.start as f32 / frames).collect();
+                let cuts = cuts(&side.tracks, side.frames);
                 let played = current.filter(|(cs, ..)| *cs == s).map(|(_, start, rate)| {
                     let head = start as f32 + (elapsed as f32) * rate as f32;
                     (start as f32 / frames, head / frames)
                 });
-                let peaks = self.strips.get(&(album.id.clone(), s)).map(Vec::as_slice).unwrap_or(&[]);
-                let tracks = if count == 1 { "1 track".to_string() } else { format!("{count} tracks") };
+                let peaks = self.strips.get(&album.id).and_then(|sides| sides.get(s)).map(Vec::as_slice).unwrap_or(&[]);
+                let tracks = self::count(count, "track");
                 div()
                     .flex()
                     .flex_col()
@@ -1605,7 +1612,7 @@ impl Rip {
                     )
                     .child(div().flex().flex_col().children(side.tracks.iter().enumerate().map(|(n, track)| {
                         let row = self
-                            .track_row(t, format!("{name}{}", n + 1), n, track, side.rate, current == Some((s, track.start, side.rate)), take, n + 1 < count)
+                            .track_row(t, track_position(s, n, count), n, track, side.rate, current == Some((s, track.start, side.rate)), take, n + 1 < count)
                             .id(("track", s * 1000 + n));
                         if !take {
                             // A listener gives the row the hitbox it needs to stay still under the pointer.
@@ -1649,11 +1656,7 @@ impl Rip {
         playable: bool,
         divider: bool,
     ) -> Div {
-        let title = if track.title.is_empty() {
-            format!("Track {}", number + 1)
-        } else {
-            track.title.clone()
-        };
+        let title = track_title(track, number);
         let dim = if playable { t.secondary } else { t.tertiary };
         let hover = t.hover;
         div()
@@ -1885,13 +1888,7 @@ impl Rip {
 
         let mut levels = div().flex().flex_col().gap_3().px_3().py(px(14.));
         if let Some(status) = status.filter(|s| !s.armed) {
-            let frames = status.frames.max(1) as f32;
-            let cuts: Vec<f32> = status
-                .tracks
-                .iter()
-                .skip(1)
-                .map(|t| t.start as f32 / frames)
-                .collect();
+            let cuts = cuts(&status.tracks, status.frames);
             levels = levels
                 .child(
                     div()
@@ -1992,11 +1989,7 @@ impl Rip {
                                 let live = i + 1 == count && status.recording;
                                 let length =
                                     duration(track.end.saturating_sub(track.start), status.rate);
-                                let title = if track.title.is_empty() {
-                                    format!("Track {}", i + 1)
-                                } else {
-                                    track.title.clone()
-                                };
+                                let title = track_title(track, i);
                                 let trailing = if live {
                                     Some(
                                         div()
@@ -2013,7 +2006,7 @@ impl Rip {
                                     t,
                                     cover(t, art.clone(), 48., 10., "note"),
                                     title,
-                                    format!("{}{} · {length}", side_name(side), i + 1),
+                                    format!("{} · {length}", track_position(side, i, count)),
                                     trailing,
                                     i + 1 < count,
                                 )
