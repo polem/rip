@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use rip_core::album::{exported_artist, exported_title, track_position};
+use rip_core::album::{exported_artist, exported_title};
 use rip_core::{Album, Ripper};
 
 pub struct Song {
@@ -27,12 +27,13 @@ impl Song {
     }
 }
 
-/// The album's tracks in order, as songs.
-pub fn songs(album: &Album, cover: Option<PathBuf>) -> Vec<Song> {
+/// The album's tracks in order, as songs, but those of the sides whose take is not here (`takes`, by side).
+pub fn songs(album: &Album, cover: Option<PathBuf>, takes: &[bool]) -> Vec<Song> {
     album
         .sides
         .iter()
         .enumerate()
+        .filter(|(s, _)| takes[*s])
         .flat_map(|(s, side)| {
             let cover = cover.clone();
             side.tracks.iter().enumerate().map(move |(t, track)| Song {
@@ -42,7 +43,7 @@ pub fn songs(album: &Album, cover: Option<PathBuf>) -> Vec<Song> {
                 end: track.end,
                 rate: side.rate,
                 title: if track.title.is_empty() {
-                    format!("Track {}", track_position(s, t, side.tracks.len()))
+                    format!("Track {}", t + 1)
                 } else {
                     track.title.clone()
                 },

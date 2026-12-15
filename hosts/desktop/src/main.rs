@@ -15,7 +15,7 @@ use fingerprints_acoustid::AcoustId;
 use gpui::{
     AnyElement, App, Bounds, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, MouseButton,
     MouseDownEvent, ObjectFit, Pixels, SharedString, Stateful, Window, WindowBounds, WindowOptions,
-    canvas, div, img, prelude::*, px, relative, rgb, size,
+    anchored, canvas, deferred, div, img, prelude::*, px, relative, rgb, size,
 };
 use gpui_platform::application;
 use rip_core::album::side_name;
@@ -60,7 +60,10 @@ struct Rip {
     albums: Vec<Album>,
     page: Page,
     inputs: Vec<Input>,
-    input: usize,
+    /// The chosen input's id; the system's default when none.
+    input: Option<String>,
+    /// The input picker's menu is open.
+    picking: bool,
     phase: Phase,
     message: Option<SharedString>,
     player: Player,
@@ -116,7 +119,8 @@ impl Rip {
             albums: Vec::new(),
             page: Page::Records,
             inputs: Vec::new(),
-            input: 0,
+            input: None,
+            picking: false,
             phase: Phase::Idle,
             message: None,
         };
@@ -140,7 +144,13 @@ impl Rip {
     fn reload_inputs(&mut self) {
         match self.ripper.inputs() {
             Ok(inputs) => {
-                self.input = self.input.min(inputs.len().saturating_sub(1));
+                if self
+                    .input
+                    .as_ref()
+                    .is_some_and(|id| !inputs.iter().any(|i| &i.id == id))
+                {
+                    self.input = None;
+                }
                 self.inputs = inputs;
             }
             Err(e) => self.say(e),
@@ -149,6 +159,11 @@ impl Rip {
 
     fn album(&self, id: &str) -> Option<&Album> {
         self.albums.iter().find(|a| a.id == id)
+    }
+
+    /// Records copied from another device come without their takes: those sides show, but nothing plays or exports.
+    fn has_take(&self, album: &Album, side: &rip_core::Side) -> bool {
+        self.takes.join(&album.id).join(&side.file).exists()
     }
 
     fn cover(&self, album: &Album) -> Option<PathBuf> {
@@ -243,7 +258,12 @@ impl Rip {
         let Some(album) = self.album(id) else {
             return;
         };
-        let songs = player::songs(album, self.cover(album));
+        let takes: Vec<bool> = album
+            .sides
+            .iter()
+            .map(|side| self.has_take(album, side))
+            .collect();
+        let songs = player::songs(album, self.cover(album), &takes);
         self.play_with(cx, |player| player.play(songs, start));
     }
 
@@ -263,8 +283,7 @@ impl Rip {
             self.say(e);
         }
         self.reload_inputs();
-        let input = self.inputs.get(self.input).map(|i| i.id.as_str());
-        match self.ripper.start(&album, input, 0) {
+        match self.ripper.start(&album, self.input.as_deref(), 0) {
             Ok(()) => {
                 self.phase = Phase::Recording {
                     status: self.ripper.status(),
@@ -979,12 +998,32 @@ impl Rip {
                         div()
                             .flex()
                             .gap(px(28.))
-                            .child(div().shadow_lg().rounded(px(12.)).child(cover(
-                                t,
-                                self.cover(album),
-                                240.,
-                                12.,
-                            )))
+                            .child(
+                                div()
+                                    .shadow_lg()
+                                    .rounded(px(12.))
+                                    .child(match self.cover(album) {
+                                        Some(path) => cover(t, Some(path), 240., 12.),
+                                        // `AlbumView`'s own placeholder: a disc, not a note.
+                                        None => div()
+                                            .size(px(240.))
+                                            .rounded(px(12.))
+                                            .bg(t.content)
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .rounded(px(12.))
+                                                    .flex()
+                                                    .items_center()
+                                                    .justify_center()
+                                                    .bg(t.fill)
+                                                    .text_size(px(48.))
+                                                    .text_color(t.secondary)
+                                                    .child("◎"),
+                                            )
+                                            .into_any_element(),
+                                    }),
+                            )
                             .child(
                                 div()
                                     .flex()
@@ -1058,65 +1097,66 @@ impl Rip {
             )
             .into_any_element()
         };
-        let primary =
-            if taking.is_some() || album.sides.is_empty() {
-                record_link(true)
-            } else if let Some(progress) = self.exporting(&album.id) {
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(div().text_size(t.small).child("Exporting…"))
-                    .child(progress_bar(t, progress.as_ref(), 200.))
-                    .into_any_element()
-            } else if matches!(album.export_state(), ExportState::Current { .. }) {
-                let id = album.id.clone();
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(button(
-                        t,
-                        "play-album",
-                        "▶\u{FE0E}  Play",
-                        true,
-                        true,
-                        cx.listener(move |rip, _, _, cx| rip.play_album(&id, 0, cx)),
-                    ))
-                    .child(
-                        div()
-                            .text_size(t.small)
-                            .text_color(t.secondary)
-                            .child("✓ Exported"),
-                    )
-                    .into_any_element()
+        let primary = if taking.is_some() || album.sides.is_empty() {
+            record_link(true)
+        } else if let Some(progress) = self.exporting(&album.id) {
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(div().text_size(t.small).child("Exporting…"))
+                .child(progress_bar(t, progress.as_ref(), 200.))
+                .into_any_element()
+        } else if matches!(album.export_state(), ExportState::Current { .. }) {
+            let id = album.id.clone();
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(button(
+                    t,
+                    "play-album",
+                    "▶\u{FE0E}  Play",
+                    true,
+                    true,
+                    cx.listener(move |rip, _, _, cx| rip.play_album(&id, 0, cx)),
+                ))
+                .child(
+                    div()
+                        .text_size(t.small)
+                        .text_color(t.secondary)
+                        .child("✓ Exported"),
+                )
+                .into_any_element()
+        } else {
+            let id = album.id.clone();
+            let takes = album.sides.iter().all(|side| self.has_take(album, side));
+            let label = if album.last_export.is_none() {
+                "Export"
             } else {
-                let id = album.id.clone();
-                let label = if album.last_export.is_none() {
-                    "Export"
-                } else {
-                    "Export again"
-                };
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_1()
-                    .child(button(
-                        t,
-                        "export",
-                        label,
-                        true,
-                        matches!(self.phase, Phase::Idle),
-                        cx.listener(move |rip, _, _, cx| rip.export(id.clone(), cx)),
-                    ))
-                    .child(div().text_size(t.small).text_color(t.secondary).child(
-                        match album.format {
-                            Format::Flac => "FLAC",
-                            Format::Alac => "ALAC",
-                        },
-                    ))
-                    .into_any_element()
+                "Export again"
             };
+            div()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(button(
+                    t,
+                    "export",
+                    label,
+                    true,
+                    takes && matches!(self.phase, Phase::Idle),
+                    cx.listener(move |rip, _, _, cx| rip.export(id.clone(), cx)),
+                ))
+                .child(div().text_size(t.small).text_color(t.secondary).child(
+                    match (takes, album.format) {
+                        (false, _) => "Recordings not on this device",
+                        (true, Format::Flac) => "FLAC",
+                        (true, Format::Alac) => "ALAC",
+                    },
+                ))
+                .into_any_element()
+        };
         div()
             .flex()
             .items_start()
@@ -1133,6 +1173,7 @@ impl Rip {
             .current()
             .filter(|song| song.album == album.id)
             .map(|song| (song.side, song.start));
+        // Each playable track's place among the album's songs, which leave out the sides without their take.
         let mut first = 0;
         div()
             .flex()
@@ -1140,8 +1181,12 @@ impl Rip {
             .gap(px(36.))
             .children(album.sides.iter().enumerate().map(|(s, side)| {
                 let name = side_name(s);
+                let take = self.has_take(album, side);
                 let offset = first;
-                first += side.tracks.len();
+                if take {
+                    first += side.tracks.len();
+                }
+                let count = side.tracks.len();
                 div()
                     .flex()
                     .flex_col()
@@ -1149,7 +1194,7 @@ impl Rip {
                     .child(
                         div()
                             .flex()
-                            .items_baseline()
+                            .items_end()
                             .gap(px(6.))
                             .child(
                                 div()
@@ -1157,49 +1202,150 @@ impl Rip {
                                     .font_weight(FontWeight::BOLD)
                                     .child(format!("Side {name}")),
                             )
-                            .child(div().text_color(t.secondary).child(format!(
+                            .child(div().pb(px(1.)).text_color(t.secondary).child(format!(
                                 "· {} tracks · {}",
-                                side.tracks.len(),
+                                count,
                                 duration(side.frames, side.rate)
                             ))),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .children(side.tracks.iter().enumerate().map(|(n, track)| {
-                                let id = album.id.clone();
-                                track_row(
-                                    t,
-                                    format!("{name}{}", n + 1),
-                                    n,
-                                    track,
-                                    side.rate,
-                                    current == Some((s, track.start)),
-                                )
-                                .id(("track", offset + n))
-                                .on_click(cx.listener(move |rip, event: &ClickEvent, _, cx| {
-                                    if event.click_count() == 2 {
-                                        rip.play_album(&id, offset + n, cx)
-                                    }
-                                }))
-                                .child(
+                    .when(!take, |d| {
+                        d.child(
+                            div()
+                                .text_size(t.small)
+                                .text_color(t.secondary)
+                                .child("ⓘ  This side's recording isn't on this computer: it can't be played or exported here."),
+                        )
+                    })
+                    .child(div().flex().flex_col().children(side.tracks.iter().enumerate().map(
+                        |(n, track)| {
+                            let row = track_row(
+                                t,
+                                format!("{name}{}", n + 1),
+                                n,
+                                track,
+                                side.rate,
+                                current == Some((s, track.start)),
+                                take,
+                            )
+                            .id(("track", s * 1000 + n))
+                            .when(n + 1 < count, |r| {
+                                r.child(
                                     div()
-                                        .id(("play-track", offset + n))
                                         .absolute()
-                                        .left(px(10.))
-                                        .text_color(gpui::transparent_black())
-                                        .group_hover("track", |s| s.text_color(t.accent))
-                                        .cursor_pointer()
-                                        .child("▶\u{FE0E}")
-                                        .on_click(cx.listener({
-                                            let id = album.id.clone();
-                                            move |rip, _, _, cx| rip.play_album(&id, offset + n, cx)
-                                        })),
+                                        .bottom_0()
+                                        .left(px(54.))
+                                        .right_0()
+                                        .h(px(1.))
+                                        .bg(t.separator)
+                                        .group_hover("track", |s| s.opacity(0.)),
                                 )
-                            })),
-                    )
+                            });
+                            if !take {
+                                return row;
+                            }
+                            let id = album.id.clone();
+                            let play = album.id.clone();
+                            row.on_click(cx.listener(move |rip, event: &ClickEvent, _, cx| {
+                                if event.click_count() == 2 {
+                                    rip.play_album(&id, offset + n, cx)
+                                }
+                            }))
+                            .child(
+                                div()
+                                    .id(("play-track", s * 1000 + n))
+                                    .absolute()
+                                    .left(px(10.))
+                                    .opacity(0.)
+                                    .group_hover("track", |s| s.opacity(1.))
+                                    .text_color(t.accent)
+                                    .cursor_pointer()
+                                    .child("▶\u{FE0E}")
+                                    .on_click(cx.listener(move |rip, _, _, cx| {
+                                        rip.play_album(&play, offset + n, cx)
+                                    })),
+                            )
+                        },
+                    )))
             }))
+    }
+
+    /// The `Picker`'s menu button: the input chosen, the others in a menu under it, the system's default first.
+    fn input_picker(&self, t: &Theme, enabled: bool, cx: &mut Context<Self>) -> impl IntoElement {
+        let name = |id: &Option<String>| match id {
+            None => "Default".to_string(),
+            Some(id) => self
+                .inputs
+                .iter()
+                .find(|i| &i.id == id)
+                .map_or_else(|| "Default".to_string(), |i| i.name.clone()),
+        };
+        let choices: Vec<Option<String>> = std::iter::once(None)
+            .chain(self.inputs.iter().map(|i| Some(i.id.clone())))
+            .collect();
+        div()
+            .relative()
+            .child(
+                div()
+                    .id("input-picker")
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .px_2()
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .when(!enabled, |d| d.opacity(0.45))
+                    .when(enabled, |d| {
+                        d.cursor_pointer()
+                            .hover(|s| s.bg(t.hover))
+                            .on_click(cx.listener(|rip, _, _, cx| {
+                                rip.picking = !rip.picking;
+                                cx.notify();
+                            }))
+                    })
+                    .child(name(&self.input))
+                    .child(div().text_color(t.secondary).child("⌃⌄")),
+            )
+            .when(self.picking, |d| {
+                d.child(deferred(
+                    anchored().snap_to_window().child(
+                        div()
+                            .id("input-menu")
+                            .mt(px(26.))
+                            .min_w(px(200.))
+                            .p_1()
+                            .rounded(px(8.))
+                            .bg(t.bar)
+                            .border_1()
+                            .border_color(t.separator)
+                            .shadow_lg()
+                            .on_mouse_down_out(cx.listener(|rip, _, _, cx| {
+                                rip.picking = false;
+                                cx.notify();
+                            }))
+                            .children(choices.into_iter().enumerate().map(|(i, choice)| {
+                                let chosen = choice == self.input;
+                                let label = name(&choice);
+                                div()
+                                    .id(("input-choice", i))
+                                    .flex()
+                                    .items_center()
+                                    .gap_2()
+                                    .h(px(24.))
+                                    .px_2()
+                                    .rounded(px(4.))
+                                    .cursor_pointer()
+                                    .hover(|s| s.bg(t.accent).text_color(gpui::white()))
+                                    .child(div().w(px(12.)).child(if chosen { "✓" } else { "" }))
+                                    .child(label)
+                                    .on_click(cx.listener(move |rip, _, _, cx| {
+                                        rip.input = choice.clone();
+                                        rip.picking = false;
+                                        cx.notify();
+                                    }))
+                            })),
+                    ),
+                ))
+            })
     }
 
     /// `RecordView`: the input, the take's time and levels, and its tracks so far; the record button in the bar under.
@@ -1215,26 +1361,7 @@ impl Rip {
             .justify_between()
             .gap_3()
             .child("Input")
-            .child(div().flex().flex_wrap().justify_end().gap_1().children(
-                self.inputs.iter().enumerate().map(|(i, input)| {
-                    let chosen = i == self.input;
-                    div()
-                        .id(("input", i))
-                        .px_3()
-                        .py_1()
-                        .rounded(t.control_radius)
-                        .when(chosen, |d| d.bg(t.accent).text_color(gpui::white()))
-                        .when(!chosen, |d| d.bg(t.fill))
-                        .child(input.name.clone())
-                        .when(idle, |d| {
-                            d.cursor_pointer()
-                                .on_click(cx.listener(move |rip, _, _, cx| {
-                                    rip.input = i;
-                                    cx.notify();
-                                }))
-                        })
-                }),
-            ))
+            .child(self.input_picker(t, idle, cx))
             .into_any_element();
 
         let mut levels: Vec<AnyElement> = Vec::new();
@@ -1243,7 +1370,7 @@ impl Rip {
                 div()
                     .flex()
                     .justify_between()
-                    .items_baseline()
+                    .items_end()
                     .child(
                         div()
                             .text_size(px(44.))
@@ -1252,6 +1379,7 @@ impl Rip {
                     )
                     .child(
                         div()
+                            .pb(px(9.))
                             .text_size(t.small)
                             .text_color(t.secondary)
                             .child(format!("{} kHz · 24-bit", f64::from(status.rate) / 1000.)),
@@ -1438,6 +1566,7 @@ fn track_row(
     track: &Track,
     rate: u32,
     playing: bool,
+    playable: bool,
 ) -> Div {
     let title = if track.title.is_empty() {
         format!("Track {}", number + 1)
@@ -1456,9 +1585,10 @@ fn track_row(
         .hover(|s| s.bg(t.hover))
         .child(
             div()
+                .id(SharedString::from(format!("position-{position}")))
                 .w(px(32.))
                 .text_color(t.secondary)
-                .group_hover("track", |s| s.text_color(gpui::transparent_black()))
+                .when(playable, |d| d.group_hover("track", |s| s.opacity(0.)))
                 .child(position),
         )
         .child(
