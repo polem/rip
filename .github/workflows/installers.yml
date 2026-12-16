@@ -86,9 +86,8 @@ jobs:
           mkdir -p ../target/installers
           hdiutil create -volname Rip -srcfolder build/Build/Products/Release/Rip.app -format UDZO \
               "../target/installers/Rip-native_${version}_aarch64.dmg"
-          # Xcode 26's Swift crashes on the iPhone build compiled as a whole module.
           xcodebuild -project Rip.xcodeproj -scheme Rip -configuration Release -destination 'generic/platform=iOS' \
-              -derivedDataPath build CODE_SIGNING_ALLOWED=NO SWIFT_COMPILATION_MODE=singlefile -quiet build
+              -derivedDataPath build CODE_SIGNING_ALLOWED=NO -quiet build
           mkdir Payload
           cp -R build/Build/Products/Release-iphoneos/Rip.app Payload/
           zip -qry "../target/installers/Rip_${version}_unsigned.ipa" Payload

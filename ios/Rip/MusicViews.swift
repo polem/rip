@@ -466,7 +466,7 @@ private struct Scrubber: View {
         VStack(spacing: 8) {
             // Seeking as it moves: in a sheet's list, a drag drifting down is cancelled without ever ending the
             // slider's editing.
-            Slider(value: Binding(get: { player.elapsed }, set: player.seek), in: 0...max(song.duration, 1))
+            Slider(value: Binding(get: { player.elapsed }, set: { player.seek(to: $0) }), in: 0...max(song.duration, 1))
             HStack {
                 Text(minutes(player.elapsed))
                 Spacer()
