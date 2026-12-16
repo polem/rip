@@ -61,3 +61,37 @@ jobs:
             target/installers/*.exe
             target/installers/*.deb
             target/installers/*.AppImage
+
+  # The SwiftUI app, ad-hoc signed: it runs on Apple silicon Macs once allowed in Privacy & Security.
+  macos-native:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios,aarch64-apple-ios-sim,aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - run: brew install xcodegen
+      - run: ios/build-rust.sh
+        env:
+          DISCOGS_CONSUMER_KEY: ${{ secrets.DISCOGS_CONSUMER_KEY }}
+          DISCOGS_CONSUMER_SECRET: ${{ secrets.DISCOGS_CONSUMER_SECRET }}
+          ACOUSTID_CLIENT: ${{ secrets.ACOUSTID_CLIENT }}
+      - working-directory: ios
+        run: |
+          xcodegen -q
+          xcodebuild -project Rip.xcodeproj -scheme Rip -configuration Release -destination 'generic/platform=macOS' \
+              -derivedDataPath build CODE_SIGN_STYLE=Manual DEVELOPMENT_TEAM= CODE_SIGN_IDENTITY=- -quiet build
+          version=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' build/Build/Products/Release/Rip.app/Contents/Info.plist)
+          mkdir -p ../target/installers
+          hdiutil create -volname Rip -srcfolder build/Build/Products/Release/Rip.app -format UDZO \
+              "../target/installers/Rip-native_${version}_aarch64.dmg"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rip-macOS-native
+          path: target/installers/*.dmg
+          if-no-files-found: error
+      - if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: target/installers/*.dmg

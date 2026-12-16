@@ -1,6 +1,6 @@
 [package]
 name = "rip-desktop"
-version = "0.2.1"
+version = "0.2.2"
 edition = "2024"
 description = "The ripper as a desktop app for macOS, Windows and Linux, in gpui"
 
