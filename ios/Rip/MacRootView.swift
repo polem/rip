@@ -110,7 +110,7 @@ struct MacCommands: Commands {
     }
 }
 
-/// Music's window: the sidebar's sections, their content with the pages opened from it, and the player in the toolbar.
+/// Music's window: the sidebar's sections, their content with the pages opened from it, and the player floating at the bottom.
 struct MacRootView: View {
     @Environment(MacShell.self) private var shell
     @Environment(Library.self) private var library
@@ -161,6 +161,10 @@ struct MacRootView: View {
                         }
                     }
             }
+            // The stack sizes to its page otherwise, taking the player up from the window's bottom.
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .contentMargins(.bottom, 88, for: .scrollContent)
+            .overlay(alignment: .bottom) { MacPlayer() }
         }
         .searchable(text: $shell.query, placement: .sidebar, prompt: "Search")
         .searchFocused($searchFocused)
@@ -170,11 +174,6 @@ struct MacRootView: View {
                 shell.searching = false
             }
         }
-        .toolbar {
-            ToolbarItem(placement: .principal) { MacPlayer() }
-        }
-        // Music leaves the title out, for the player to fit the window's narrowest width.
-        .toolbar(removing: .title)
         // Lists and tables take Space before the menus do; text fields keep it, handling it first.
         .onKeyPress(.space) {
             guard player.current != nil else { return .ignored }
@@ -376,7 +375,7 @@ private struct QueueMenu: View {
     }
 }
 
-/// Music's toolbar player: the transport, the song with its progress, the volume and the queue.
+/// The player as a Liquid Glass capsule over the content, like Music's on iOS 26: the song with its progress, the transport, the volume and the queue.
 private struct MacPlayer: View {
     @Environment(Player.self) private var player
     @State private var queue = false
@@ -386,24 +385,10 @@ private struct MacPlayer: View {
         @Bindable var player = player
         let song = player.current
         HStack(spacing: 16) {
-            HStack(spacing: 14) {
-                Button("Shuffle", systemImage: "shuffle") { player.shuffle.toggle() }
-                    .foregroundStyle(player.shuffle ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
-                Button("Previous", systemImage: "backward.fill") { player.previous() }
-                Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") { player.toggle() }
-                    .font(.title2)
-                    .frame(width: 24)
-                Button("Next", systemImage: "forward.fill") { player.next() }
-                Button("Repeat", systemImage: player.repeatMode == .one ? "repeat.1" : "repeat") {
-                    player.repeatMode = switch player.repeatMode { case .off: .all; case .all: .one; case .one: .off }
-                }
-                .foregroundStyle(player.repeatMode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
-            }
-            .disabled(song == nil)
-            HStack(spacing: 0) {
+            HStack(spacing: 10) {
                 if let song {
-                    Cover(image: song.artwork.flatMap(Image.init(data:)), radius: 5).frame(width: 32, height: 32).padding(.leading, 3)
-                    VStack(spacing: 2) {
+                    Cover(image: song.artwork.flatMap(Image.init(data:)), radius: 8).frame(width: 40, height: 40)
+                    VStack(alignment: .leading, spacing: 2) {
                         Text(song.title).font(.subheadline.weight(.semibold))
                         if hovered {
                             HStack {
@@ -420,24 +405,44 @@ private struct MacPlayer: View {
                         Progress(duration: song.duration)
                     }
                     .lineLimit(1)
-                    .padding(.horizontal, 10)
                 } else {
-                    Image(systemName: "opticaldisc").font(.title3).foregroundStyle(.tertiary).frame(maxWidth: .infinity)
+                    Image(systemName: "opticaldisc").font(.title2).foregroundStyle(.tertiary).frame(width: 40, height: 40)
+                    Text("Not Playing").font(.subheadline).foregroundStyle(.secondary)
                 }
             }
-            .frame(width: 320, height: 38)
-            .background(.quaternary.opacity(0.6), in: .rect(cornerRadius: 8))
+            .frame(maxWidth: .infinity, alignment: .leading)
             .onHover { hovered = $0 }
-            HStack(spacing: 6) {
-                Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
-                Slider(value: $player.volume, in: 0...1).controlSize(.mini).frame(width: 72)
+            HStack(spacing: 18) {
+                Button("Shuffle", systemImage: "shuffle") { player.shuffle.toggle() }
+                    .foregroundStyle(player.shuffle ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                Button("Previous", systemImage: "backward.fill") { player.previous() }
+                Button(player.playing ? "Pause" : "Play", systemImage: player.playing ? "pause.fill" : "play.fill") { player.toggle() }
+                    .font(.title)
+                    .frame(width: 28)
+                Button("Next", systemImage: "forward.fill") { player.next() }
+                Button("Repeat", systemImage: player.repeatMode == .one ? "repeat.1" : "repeat") {
+                    player.repeatMode = switch player.repeatMode { case .off: .all; case .all: .one; case .one: .off }
+                }
+                .foregroundStyle(player.repeatMode == .off ? AnyShapeStyle(.secondary) : AnyShapeStyle(.tint))
             }
-            Button("Playing Next", systemImage: "list.bullet") { queue.toggle() }
-                .popover(isPresented: $queue, arrowEdge: .bottom) { QueuePopover() }
+            .font(.title3)
+            .disabled(song == nil)
+            HStack(spacing: 12) {
+                Image(systemName: "speaker.fill").font(.caption).foregroundStyle(.secondary)
+                Slider(value: $player.volume, in: 0...1).controlSize(.mini).frame(width: 80)
+                Button("Playing Next", systemImage: "list.bullet") { queue.toggle() }
+                    .popover(isPresented: $queue, arrowEdge: .top) { QueuePopover() }
+            }
+            .frame(maxWidth: .infinity, alignment: .trailing)
         }
         .labelStyle(.iconOnly)
         .buttonStyle(.borderless)
-        .padding(.horizontal, 8)
+        .padding(.leading, 10)
+        .padding(.trailing, 20)
+        .frame(height: 60)
+        .glass(in: Capsule())
+        .padding(.horizontal, 20)
+        .padding(.bottom, 14)
     }
 }
 
